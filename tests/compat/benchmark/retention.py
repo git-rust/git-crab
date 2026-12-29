@@ -20,6 +20,10 @@ def window(issued, expires, now):
                    and issued <= now < expires, "outside the retention window")
 
 
+def serial_inputs(args):
+    return dict(serial=args.serial, serial_lock=args.serial_lock, serial_receipt=args.serial_receipt)
+
+
 def manifest(args):
     """Use the independently planned run, including its unique ID, even on a repeated build."""
     for expected in (args.receipt, args.run_sha256, args.lock):
@@ -30,12 +34,20 @@ def manifest(args):
 
     # Rebuild from the primary observations. A digest over the submitted public
     # directory alone would also endorse an extra private file or an edited score.
-    files = publication.rebuild(args.ledger, args.receipt, args.scope, ingest.read(args.rules), args.lock)
+    files = publication.rebuild(args.ledger, args.receipt, args.scope, ingest.read(args.rules), args.lock,
+                                **serial_inputs(args))
     publication.check(args.report, files)
     members = {name: dict(bytes=len(data), sha256=ledger.digest(data)) for name, data in files.items()}
-    return ledger.encode(dict(version=1, scope="http-report-only", release=False, members=members,
-                              run_sha256=args.run_sha256, ledger_sha256=args.receipt, lock_sha256=args.lock,
-                              issued_at=args.issued_at, expires_at=args.expires_at))
+    record = dict(version=1, scope="http-report-only", release=False, members=members,
+                  run_sha256=args.run_sha256, ledger_sha256=args.receipt, lock_sha256=args.lock,
+                  issued_at=args.issued_at, expires_at=args.expires_at)
+    if args.serial is not None:
+        summary = ledger.decode(files["summary.json"])
+        performance = summary["performance"]
+        record.update(version=2, scope="http-with-serial", serial_lock_sha256=performance["lock"],
+                      serial_receipt_sha256=performance["receipt"], serial_budget_met=performance["serial_budget_met"],
+                      compatible=summary["decisions"]["compatibility"])
+    return record
 
 
 def store_metadata(args, record, revision):
@@ -94,14 +106,15 @@ def process(args):
                    "manifest must be separate")
     started = now()
     window(args.issued_at, args.expires_at, started)
-    expected = manifest(args)
+    record = manifest(args)
+    expected = ledger.encode(record)
     receipt = ledger.digest(expected)
     if args.mode in ("verify", "verify-store"):
         ledger.hexadecimal(args.manifest_sha256)
         ledger.require(receipt == args.manifest_sha256 and path.is_file() and path.read_bytes() == expected,
                        "different publication manifest")
     if args.mode == "verify-store":
-        check_store(args, ledger.decode(expected)["members"])
+        check_store(args, record["members"])
     completed = now()
     window(args.issued_at, args.expires_at, completed)
     ledger.require(completed >= started, "clock moved backwards")
@@ -109,7 +122,10 @@ def process(args):
         with path.open("xb") as out:
             out.write(expected)
     result = dict(manifest_sha256=receipt, expires_at=args.expires_at,
-                  current=True, scope="http-report-only", release=False)
+                  current=True, scope=record["scope"], release=False)
+    if args.serial is not None:
+        result.update(compatible=record["compatible"], serial_budget_met=record["serial_budget_met"],
+                      capacity_verified=False)
     if args.mode == "verify-store":
         result["store_verified"] = True
     return result
@@ -120,6 +136,9 @@ STORE_ERRORS = (OSError, ValueError, TypeError, KeyError, IndexError, AttributeE
 
 
 def parse_store(cli, argv, *, sharded=False):
+    cli.add_argument("--serial", type=Path)
+    cli.add_argument("--serial-lock")
+    cli.add_argument("--serial-receipt")
     store = {"metadata": Path, "archive": Path, "archive-sha256": str, "artifact-id": int,
              "workflow-run-id": int, "repository-id": int, "artifact-name": str}
     if sharded:
@@ -127,6 +146,9 @@ def parse_store(cli, argv, *, sharded=False):
     for name, kind in store.items():
         cli.add_argument("--" + name, type=kind)
     args = cli.parse_args(argv)
+    serial = serial_inputs(args).values()
+    if any(value is not None for value in serial) and None in serial:
+        cli.error("supply the series, serial lock and serial receipt together")
     for name in store:
         present = getattr(args, name.replace("-", "_")) is not None
         if present != (args.mode == "verify-store"):
@@ -153,7 +175,7 @@ def main(argv=None):
         print(json.dumps(dict(current=False, release=False)))
         return 2
     print(json.dumps(result, sort_keys=True))
-    return 0
+    return int(args.serial is not None and not (result["compatible"] and result["serial_budget_met"]))
 
 
 if __name__ == "__main__":

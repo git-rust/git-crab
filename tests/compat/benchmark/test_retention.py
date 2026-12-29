@@ -11,10 +11,11 @@ import ledger
 import retention
 import test_ledger
 import test_publication
+import test_reproduce
 
 
 class Retention(unittest.TestCase):
-    def prepare(self, name="local-trial", outcome="match"):
+    def prepare(self, name="local-trial", outcome="match", *, blocked_serial=False):
         fixture = test_publication.Publication()
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
@@ -22,7 +23,12 @@ class Retention(unittest.TestCase):
         inputs[0]["run_id"] = name
         with patch.object(test_ledger, "fixture", return_value=inputs):
             fixture.prepare([outcome])
-        fixture.command("write", 0 if outcome == "match" else 1)
+        if blocked_serial:
+            run = ledger.decode((fixture.home / "ledger/run.json").read_bytes())
+            serial = test_reproduce.series(run, fixture.home, memory=12, block="C")
+            for key, value in serial.items():
+                fixture.args.extend(["--" + key.replace("_", "-"), str(value)])
+        fixture.command("write", 0 if outcome == "match" and not blocked_serial else 1)
         options = dict(zip(fixture.args[::2], fixture.args[1::2]))
         options["--report"] = options.pop("--out")
         run = ledger.read_file(Path(options["--ledger"]), "run.json")
@@ -30,7 +36,7 @@ class Retention(unittest.TestCase):
                         "--manifest": str(fixture.home / "retention.json")})
         return options
 
-    def execute(self, args, *, receipt=None, at=1000, end=None, invalid=False):
+    def execute(self, args, *, receipt=None, at=1000, end=None, invalid=False, expected=0):
         argv = ["issue"] if receipt is None else ["verify", "--manifest-sha256", receipt]
         if "--metadata" in args:
             argv[0] = "verify-store"
@@ -40,13 +46,17 @@ class Retention(unittest.TestCase):
         with patch.object(retention, "now", side_effect=times), redirect_stdout(io.StringIO()) as stream:
             code = retention.main(argv)
         data = json.loads(stream.getvalue())
-        self.assertEqual(code, 2 if invalid else 0)
+        self.assertEqual(code, 2 if invalid else expected)
         self.assertFalse(data["release"])
         if invalid:
             self.assertEqual(data, dict(current=False, release=False))
             return None
         self.assertTrue(data["current"])
         self.assertIs(data.get("store_verified", False), "--metadata" in args)
+        if "--serial" in args:
+            self.assertFalse(data["capacity_verified"])
+            self.assertFalse(data["serial_budget_met"])
+            self.assertTrue(data["compatible"])
         return data["manifest_sha256"]
 
     def artifact(self, args):
@@ -73,6 +83,49 @@ class Retention(unittest.TestCase):
         self.assertEqual(self.execute(store, receipt=receipt, at=1999), receipt)
         self.execute(store, receipt=receipt, at=1999, end=2000, invalid=True)
         self.execute(store, receipt=receipt, at=2000, invalid=True)
+
+    def test_retained_serial_blocker_survives_the_store_round_trip(self):
+        args = self.prepare(blocked_serial=True)
+        receipt = self.execute(args, expected=1)
+        data = ledger.decode(Path(args["--manifest"]).read_bytes())
+        self.assertEqual((data["version"], data["scope"]), (2, "http-with-serial"))
+        self.assertEqual(data["serial_lock_sha256"], args["--serial-lock"])
+        self.assertEqual(data["serial_receipt_sha256"], args["--serial-receipt"])
+        self.assertEqual(len(data["members"]), 8)
+        self.assertIn("performance.csv", data["members"])
+        self.assertNotIn("series", data["members"])
+        store = self.artifact(args)
+        self.assertEqual(self.execute(store, receipt=receipt, expected=1), receipt)
+        self.execute(store, receipt=receipt, at=2000, invalid=True)
+        Path(args["--report"], "performance.csv").write_bytes(b"")
+        self.execute(store, receipt=receipt, invalid=True)
+
+    def test_no_downgrade_or_substituted_serial_inputs(self):
+        args = self.prepare(blocked_serial=True)
+        receipt = self.execute(args, expected=1)
+        for key in ("--serial-lock", "--serial-receipt"):
+            self.execute(args | {key: "9"*64}, receipt=receipt, invalid=True)
+        self.execute({k: v for k, v in args.items() if not k.startswith("--serial")}, receipt=receipt, invalid=True)
+        series = Path(args["--serial"])
+        data = ledger.decode(series.read_bytes())
+        data["results"]["A"].pop()
+        series.write_bytes(ledger.encode(data))
+        self.execute(args | {"--serial-receipt": ledger.digest(series.read_bytes())}, receipt=receipt, invalid=True)
+
+    def test_rehashed_seven_file_zip_cannot_replace_the_serial_archive(self):
+        args = self.prepare(blocked_serial=True)
+        receipt = self.execute(args, expected=1)
+        store = self.artifact(args)
+        archive, metadata = (Path(store[key]) for key in ("--archive", "--metadata"))
+        with zipfile.ZipFile(archive, "w") as bundle:
+            for path in Path(args["--report"]).iterdir():
+                if path.name != "performance.csv":
+                    bundle.write(path, path.name)
+        digest = ledger.digest(archive.read_bytes())
+        record = ledger.decode(metadata.read_bytes())
+        record.update(size_in_bytes=archive.stat().st_size, digest="sha256:" + digest)
+        metadata.write_bytes(ledger.encode(record))
+        self.execute(store | {"--archive-sha256": digest}, receipt=receipt, invalid=True)
 
     def test_unrelated_workflow_cannot_supply_a_valid_archive(self):
         args = self.prepare()
@@ -151,6 +204,8 @@ class Retention(unittest.TestCase):
         self.assertEqual(self.execute(args, receipt=result, at=1999), result)
         data = Path(args["--manifest"]).read_bytes()
         self.assertEqual(ledger.digest(data), result)
+        self.assertEqual(ledger.decode(data)["scope"], "http-report-only")
+        self.assertEqual(ledger.decode(data)["version"], 1)
         expected = {p.name: dict(bytes=p.stat().st_size, sha256=ledger.digest(p.read_bytes()))
                     for p in Path(args["--report"]).iterdir()}
         self.assertEqual(ledger.decode(data)["members"], expected)

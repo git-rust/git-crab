@@ -89,7 +89,7 @@ def retain(args, root, run, scope, profile, rules, batches, hashes):
     directory, report = root / "ledger", root / "report"
     if args.mode == "issue":
         receipt = ledger.seal(directory, run, scope, profile, ingest.collect(run, profile, batches))
-        files = publication.rebuild(directory, receipt, args.scope, rules, args.lock)
+        files = publication.rebuild(directory, receipt, args.scope, rules, args.lock, **retention.serial_inputs(args))
         report.mkdir(mode=0o700)
         for name, content in files.items():
             with (report / name).open("xb") as stream:
@@ -105,6 +105,7 @@ def retain(args, root, run, scope, profile, rules, batches, hashes):
         receipt=receipt, scope=args.scope, rules=args.rules,
         run_sha256=shards.digest(run), lock=args.lock, issued_at=args.issued_at, expires_at=args.expires_at,
         manifest=root / "retention.json", manifest_sha256=manifest_sha,
+        **retention.serial_inputs(args),
     ))
     shard_watch.check_ledger(directory, run, profile, batches)
     record = dict(version=1, schedule_sha256=args.schedule_sha256, deliveries=hashes,
@@ -251,7 +252,9 @@ def main(argv=None):
         print(ledger.encode(dict(current=False, release=False, store_verified=False)).decode().strip())
         return 2
     print(ledger.encode(result).decode().strip())
-    return 0 if result["current"] and result["compatible"] else 1
+    if not result["current"] or not result["compatible"]:
+        return 1
+    return int(args.serial is not None and not result["serial_budget_met"])
 
 
 if __name__ == "__main__":
