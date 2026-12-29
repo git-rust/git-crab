@@ -1,6 +1,6 @@
 """R00. Follow a merged contribution into W10 issue callbacks on a private receiver."""
 import argparse
-from contextlib import chdir
+from contextlib import ExitStack, chdir
 import os
 from pathlib import Path
 import shutil
@@ -14,11 +14,13 @@ import ce_sources
 import clients
 import contributor as c
 import contributor_local as local
+import contributor_mail as notice
 import contributor_publish as publish
 import effects
 import effects_local
 import effects_receiver as receiver
 import ledger
+import mail_effects
 import reviews
 import snapshot
 
@@ -62,8 +64,10 @@ def history(rows, first, statuses, durable):
     return ids
 
 
-def start(fault, *, publication=False):
-    if fault not in ("none", "wrong-issue") and not (publication and fault == "wrong-file"):
+def start(fault, *, publication=False, mail=False):
+    if mail and not publication or fault == "wrong-mail" and not mail:
+        raise ValueError("mail requires publication")
+    if fault not in ("none", "wrong-issue", "wrong-mail") and not (publication and fault == "wrong-file"):
         raise ValueError("unapproved callback control")
     result = c.start("none")
     result.update(mode="composed_contributor_hook", outcome="blocked",
@@ -71,6 +75,8 @@ def start(fault, *, publication=False):
     if publication:
         result["mode"] = "composed_publication_hook"
         result["hooks"]["delivered"] = {}
+    if mail:
+        result["mail"] = dict(verified=[], steps=[], requested_routes=[])
     return result
 
 
@@ -98,12 +104,15 @@ def summarize(result):
     sections = [result, result["hooks"]]
     if "publication" in result:
         sections.append(result["publication"])
+    if "mail" in result:
+        sections.append(result["mail"])
     for section in sections:
         section["requested_routes"] = sorted({row["route"] for row in section["steps"]})
 
 
 class Observer:
-    def __init__(self, report, sink, counts):
+    def __init__(self, report, sink, counts, mail=None):
+        self.mail = mail
         self.report, self.sink, self.counts = report, sink, counts
         self.durable = []
         self.publisher = publish.Observer("none") if "delivered" in report else None
@@ -186,6 +195,9 @@ class Observer:
         if self.publisher:
             # Verify the release first. The callback stops this process on the first phase.
             self.publisher(label, journey, origin, tokens, proc, root)
+        if self.mail:
+            fault = "wrong-file" if self.report["fault"] == "wrong-mail" else "none"
+            self.mail(label, journey, origin, marker(journey.merged, self.publisher.publication, fault))
         self.api = c.Journey(self.report, journey.routes)
         self.api.phase("hook." + label, journey.request)
         self.api.values = journey.values.copy()
@@ -219,6 +231,10 @@ def complete(result):
     if result["mode"] == "composed_publication_hook":
         publish.complete(result["publication"])
         linked(result)
+        if "mail" in result:
+            notice.complete(result["mail"], hooks["delivered"]["merged"], PHASES)
+            result["remaining"].remove("mail")
+            result["remaining"].append("other_notifications")
         result["remaining"].remove("release")
         result["remaining"].remove("packages")
         result["remaining"].extend(["other_package_formats", "release_policy", "restored_publication"])
@@ -230,6 +246,8 @@ def complete(result):
 
 def run(args, result):
     result["hooks"]["sources"] = anchors(args.ce_source)
+    if args.mail:
+        result["mail"]["sources"] = mail_effects.sources(args.ce_source)
     if args.publication:
         result["publication_sources"] = publish.anchors(args.ce_source)
     ledger.hexadecimal(args.source_sha, 40)
@@ -267,7 +285,7 @@ def run(args, result):
         env.update(HOME=raw, TMPDIR=raw, TZ="UTC", LC_ALL="C", FORGE_GRAVATAR_ENABLED="false",
                    PGHOST=str(root/"socket"), PGDATABASE="postgres", PGCONNECT_TIMEOUT="2",
                    GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0")
-        with receiver.receiver() as sink, local.t05.smoke.cluster(root, env) as dsn:
+        with ExitStack() as stack, receiver.receiver() as sink, local.t05.smoke.cluster(root, env) as dsn:
             env["FORGE_WEBHOOK_LOCAL_ORIGINS"] = sink.origin
             query = "SELECT current_setting('data_directory'), current_setting('listen_addresses'), current_setting('server_version_num')"
             metadata = snapshot.invoke(env, "psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-c", query).decode().strip()
@@ -280,10 +298,15 @@ def run(args, result):
             def counts():
                 return effects_local.queue(dsn, env)
 
-            observer = Observer(result["hooks"], sink, counts)
+            mail = None
+            if args.mail:
+                mail = stack.enter_context(notice.receiver(root, result["mail"], binary, env))
+            observer = Observer(result["hooks"], sink, counts, mail)
             local.exercise(root, env, binary, result, observer=observer)
             # Bound the no-extra-event assertion by the final application shutdown.
             observer.queue((0, 2))
+            if mail:
+                mail.verify()
         observer.receipts(3)
     complete(result)
 
@@ -296,8 +319,11 @@ def main():
     parser.add_argument("--binary-sha256", required=True)
     parser.add_argument("--lfs", action="store_true", help="Include an inert attachment via the pinned git-lfs.")
     parser.add_argument("--publication", action="store_true", help="bind the event to a released package file")
-    parser.add_argument("--fault", choices=("none", "wrong-issue", "wrong-file"), default="none")
+    parser.add_argument("--mail", action="store_true", help="check a local mention before and after revocation")
+    parser.add_argument("--fault", choices=("none", "wrong-issue", "wrong-file", "wrong-mail"), default="none")
     args = parser.parse_args()
+    if args.mail and not args.publication or args.fault == "wrong-mail" and not args.mail:
+        parser.error("use --publication with --mail and --fault wrong-mail")
     if args.fault == "wrong-file" and not args.publication:
         parser.error("use --publication with --fault wrong-file")
     if (args.out.resolve().is_relative_to(ledger.ROOT) or args.out.resolve().is_relative_to(args.ce_source.resolve())
@@ -306,7 +332,7 @@ def main():
         parser.error("use an isolated process and fresh output outside both source trees")
     os.umask(0o077)
     signal.signal(signal.SIGTERM, local.interrupt)
-    result = start(args.fault, publication=args.publication)
+    result = start(args.fault, publication=args.publication, mail=args.mail)
     with args.out.open("xb") as output:
         try:
             run(args, result)

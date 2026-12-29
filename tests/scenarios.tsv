@@ -131,8 +131,9 @@ compat.benchmark.mail_effects_smtp	tests/compat/benchmark/mail_effects_smtp.py	h
 compat.benchmark.mail_effects_local	tests/compat/benchmark/mail_effects_local.py	manual	1	benchmark-effects	temp	local,ce-source,git,postgres,python	-	--binary <forge-server> --binary-sha256 <digest> --source-sha <commit> --ce-source <checkout> --out <new-file>
 compat.benchmark.test_mail_effects	tests/compat/benchmark/test_mail_effects.py	pr	14	benchmark-effects	fixture	python	-	-
 compat.benchmark.test_effects	tests/compat/benchmark/test_effects.py	pr	15	benchmark-effects	fixture	python	-	-
+compat.benchmark.contributor_mail	tests/compat/benchmark/contributor_mail.py	helper	0	benchmark-effects	fixture	python	compat.benchmark.contributor_hook	-
 compat.benchmark.contributor_hook	tests/compat/benchmark/contributor_hook.py	manual	1	benchmark-effects	temp	local,ce-source,git,postgres,python	-	--binary <forge-server> --binary-sha256 <digest> --source-sha <commit> --ce-source <checkout> --out <new-file> --lfs
-compat.benchmark.test_contributor_hook	tests/compat/benchmark/test_contributor_hook.py	pr	16	benchmark-effects	fixture	python	-	-
+compat.benchmark.test_contributor_hook	tests/compat/benchmark/test_contributor_hook.py	pr	21	benchmark-effects	fixture	python	-	-
 compat.benchmark.clients	tests/compat/benchmark/clients.py	manual	1	benchmark-clients	files	ce-source,git,python	-	--ce-source <checkout> --out <new-file>
 compat.benchmark.test_oci_local	tests/compat/benchmark/test_oci_local.py	pr	12	benchmark-clients	fixture	python	-	-
 compat.benchmark.oci_local	tests/compat/benchmark/oci_local.py	manual	1	benchmark-clients	temp	local,git,python	-	--binary <forge-server> --binary-sha256 <digest> --source-sha <commit> --distribution <docker-registry> --skopeo <skopeo> --out <new-file>

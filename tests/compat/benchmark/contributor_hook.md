@@ -58,4 +58,26 @@ exit 1 at W10 `event_to_package`. This control tests the link across the two
 observations. Inspect the complete publication and hook schedules before
 attributing that failure. The existing `wrong-issue` control fails earlier.
 These are single-engine observations, with zero component votes. CI, registry
-publication, real deployments, mail and paired execution remain open.
+publication, real deployments and paired execution remain open.
+
+## Check the contributor notification
+
+Add `--publication --mail` to the first command. A second loopback receiver
+accepts one message to a fixed synthetic address. It never forwards mail.
+The developer gets that address only after the merge. The owner mentions
+the developer in a note containing the merged commit and file digest.
+The developer must read the same note before and after the first restart.
+The message must name that issue, link to that note and agree with the
+delivery record, including its payload digest.
+
+After revocation the owner posts two more mentions, one on each side
+of another restart. Check the three notes as owner, require 404 as the
+former developer and verify that neither the queue nor the receiver
+gained another message through shutdown. The report keeps the file
+digest and request outcomes. Mail content and addresses stay private.
+
+Repeat with a fresh output and `--fault wrong-mail`. The owner mentions
+the valid baseline file while the release and hook point to the merged
+file. Expect all four checkpoints and 17 mail requests followed by exit 1
+at W10 `mail_to_package`. This local check excludes external SMTP delivery,
+inbound mail and CE behavior.
