@@ -6,8 +6,10 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import sys
+import tempfile
 
 import conversion_stages as stages
 import ledger
@@ -29,7 +31,8 @@ def directory(name, parent=None):
         os.close(fd)
 
 
-def read(parent, name, *, small=False, required=False):
+@contextmanager
+def regular(parent, name, required=False):
     # Only fixed names or validated basenames are opened relative to a held directory.
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
     fd = os.open(name, flags, dir_fd=parent)
@@ -37,15 +40,19 @@ def read(parent, name, *, small=False, required=False):
         before = os.fstat(fd)
         ledger.require(stat.S_ISREG(before.st_mode) and before.st_nlink == 1, "not a private file")
         ledger.require(not required or before.st_size > 0, "empty input")
-        if small:
-            value = stream.read(LIMIT + 1)
-            ledger.require(len(value) <= LIMIT, "oversized index")
-        else:
-            value = hashlib.file_digest(stream, "sha256").hexdigest()
+        yield stream
         current = os.stat(name, dir_fd=parent, follow_symlinks=False)
         ledger.require(os.path.samestat(before, current) and before.st_ctime_ns == current.st_ctime_ns
                        and before.st_size == current.st_size, "input changed")
-    return value
+
+
+def read(parent, name, *, small=False, required=False):
+    with regular(parent, name, required) as stream:
+        if not small:
+            return hashlib.file_digest(stream, "sha256").hexdigest()
+        value = stream.read(LIMIT + 1)
+        ledger.require(len(value) <= LIMIT, "oversized index")
+        return value
 
 
 def manifest(parent, expected):
@@ -112,15 +119,59 @@ def verify(checkpoint, e8, source, binary, driver, attempt):
                 conversion_verified=False, behavioral_passes=0, release=False)
 
 
+def copy_group(folder, target, names):
+    for name in sorted(names):
+        with regular(folder, name) as src, (target / name).open("xb") as dst:
+            shutil.copyfileobj(src, dst)
+            os.fchmod(dst.fileno(), 0o400)
+
+
+def clone(checkpoint, destination, e8, source, binary, driver, attempt):
+    """Publish only the verified input set. Never stage a whole lab directory."""
+    pins = (e8, source, binary, driver, attempt)
+    result = verify(checkpoint, *pins)
+    root = checkpoint.absolute()
+    out = destination.absolute()
+    parent = out.parent
+    ledger.require(".." not in out.parts and parent.resolve(strict=True) == parent
+                   and not out.is_relative_to(root) and not out.is_relative_to(ledger.ROOT)
+                   and not out.exists() and not out.is_symlink(), "invalid copy destination")
+    info = parent.stat()
+    ledger.require(info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o700, "private parent required")
+    with tempfile.TemporaryDirectory(dir=parent) as work:
+        stage = Path(work) / "inputs"
+        stage.mkdir(mode=0o700)
+        for subdir in ("direct", "fence", "ce"):
+            (stage / subdir).mkdir(mode=0o700)
+        with directory(root) as folder, directory("direct", folder) as direct, \
+                directory("fence", folder) as fence, directory("ce", folder) as ce:
+            copy_group(folder, stage, ARCHIVES | {"SHA256SUMS"})
+            copy_group(direct, stage / "direct", {"SHA256SUMS", "ce.sql", "forge.sql"})
+            copy_group(fence, stage / "fence", {"queues", "watermark"})
+            exports = EXPORTS | project_exports(read(ce, "repositories", small=True))
+            if "artifact-locks.json" in os.listdir(ce):
+                exports.add("artifact-locks.json")
+            copy_group(ce, stage / "ce", exports)
+        ledger.require(verify(stage, *pins) == result and verify(root, *pins) == result, "copy mismatch")
+        out.mkdir(mode=0o700)
+        stage.rename(out / "inputs")
+    return dict(result, clone_verified=True)
+
+
 def main(argv=None):
     cli = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     for name in ("source", "binary", "driver", "attempt"):
         cli.add_argument("--" + name, required=True)
     cli.add_argument("--e8", nargs=2, metavar=("FILE", "SHA256"), required=True)
     cli.add_argument("--checkpoint", type=Path, required=True)
+    cli.add_argument("--clone-into", type=Path, help="new private directory for a verified inputs copy")
     args = cli.parse_args(argv)
     try:
-        result = verify(args.checkpoint, stages.read(args.e8), args.source, args.binary, args.driver, args.attempt)
+        pins = (stages.read(args.e8), args.source, args.binary, args.driver, args.attempt)
+        if args.clone_into:
+            result = clone(args.checkpoint, args.clone_into, *pins)
+        else:
+            result = verify(args.checkpoint, *pins)
     except (OSError, KeyError, TypeError, ValueError, AttributeError, RuntimeError):
         print(json.dumps(dict(invalid=True, release=False)))
         return 2
