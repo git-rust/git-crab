@@ -3742,7 +3742,7 @@ impl Mutation {
         &self,
         ctx: &Context<'_>,
         input: release_update::ReleaseDeleteInput,
-    ) -> Option<release_update::ReleaseUpdatePayload> {
+    ) -> Option<release_update::ReleaseDeletePayload> {
         mutation_payload(ctx, release_update::delete(ctx, input).await)
     }
 

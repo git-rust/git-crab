@@ -834,7 +834,7 @@ async fn edit(
     let writer = Writer::load(&app, &headers, &id).await?;
     edit_release(&app, &writer, &tag, changes)
         .await
-        .map(Json)
+        .map(|row| Json(row.data))
         .map_err(WriteFailure::http)
 }
 
@@ -888,7 +888,7 @@ pub(super) async fn edit_for_graphql(
     path: &str,
     tag: &str,
     changes: Changes,
-) -> Result<(), WriteFailure> {
+) -> Result<(Project, PublishedRelease), WriteFailure> {
     let writer = Writer::load(app, headers, path)
         .await
         .map_err(WriteFailure::Access)?;
@@ -896,8 +896,9 @@ pub(super) async fn edit_for_graphql(
         .await
         .map_err(WriteFailure::Access)?;
     changes.validate_edit()?;
-    edit_release(app, &writer, tag, changes).await?;
-    Ok(())
+    let mut row = edit_release(app, &writer, tag, changes).await?;
+    row.editable = true;
+    Ok((writer.project, row))
 }
 
 async fn edit_release(
@@ -905,7 +906,7 @@ async fn edit_release(
     writer: &Writer,
     tag: &str,
     changes: Changes,
-) -> Result<Value, WriteFailure> {
+) -> Result<PublishedRelease, WriteFailure> {
     let mut tx = app.db.begin().await.map_err(internal)?;
     writer.check(&mut tx, tag).await?;
     let full = format!("refs/tags/{tag}");
@@ -946,14 +947,15 @@ async fn edit_release(
     )
     .await?;
     tx.commit().await.map_err(internal)?;
-    Ok(result.data)
+    Ok(result)
 }
 async fn remove(
     State(app): State<App>,
     headers: HeaderMap,
     Path((id, tag)): Path<(String, String)>,
 ) -> WebResult<Json<Value>> {
-    Ok(Json(remove_release(&app, &headers, &id, &tag).await?))
+    let (_, row) = remove_release(&app, &headers, &id, &tag).await?;
+    Ok(Json(row.data))
 }
 
 pub(super) async fn remove_release(
@@ -961,7 +963,7 @@ pub(super) async fn remove_release(
     headers: &HeaderMap,
     id: &str,
     tag: &str,
-) -> WebResult<Value> {
+) -> WebResult<(Project, PublishedRelease)> {
     let writer = Writer::load(app, headers, id).await?;
     let mut tx = app.db.begin().await.map_err(internal)?;
     writer
@@ -975,14 +977,15 @@ pub(super) async fn remove_release(
         .execute(&mut *tx)
         .await
         .map_err(internal)?;
+    // Capture associated assets and milestones before cascade deletion.
+    let response = release
+        .detail(app, &writer.project, &writer.repo, &mut tx)
+        .await?;
     sqlx::query("DELETE FROM project_releases WHERE id=$1")
         .bind(release.id)
         .execute(&mut *tx)
         .await
         .map_err(internal)?;
-    let response = release
-        .detail(app, &writer.project, &writer.repo, &mut tx)
-        .await?;
     webhook::emit(
         app,
         &mut tx,
@@ -994,7 +997,7 @@ pub(super) async fn remove_release(
     .await?;
     tx.commit().await.map_err(internal)?;
     retire_pending(app, &writer.repo, release.id).await;
-    Ok(response.data)
+    Ok((writer.project, response))
 }
 
 // The caller holds the exclusive repository lock and has recorded the tag

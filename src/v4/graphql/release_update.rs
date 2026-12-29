@@ -1,4 +1,4 @@
-use super::{ApiRequest, DENIED, Time, graphql_error};
+use super::{ApiRequest, DENIED, Time, graphql_error, releases::Release};
 use crate::v4::releases::{Changes, edit_for_graphql};
 use async_graphql::{Context, Error, ID, InputObject, MaybeUndefined, Result, SimpleObject};
 
@@ -15,6 +15,7 @@ pub(super) struct ReleaseUpdateInput {
 
 #[derive(SimpleObject)]
 pub(super) struct ReleaseUpdatePayload {
+    release: Option<Release>,
     errors: Vec<String>,
     client_mutation_id: Option<String>,
 }
@@ -63,7 +64,7 @@ pub(super) async fn update(
         ..Changes::default()
     };
     let request = ctx.data::<ApiRequest>()?;
-    let message = match edit_for_graphql(
+    let (release, errors) = match edit_for_graphql(
         &request.app,
         &request.headers,
         project_path.as_str(),
@@ -72,15 +73,20 @@ pub(super) async fn update(
     )
     .await
     {
-        Ok(()) => None,
-        Err(error) => Some(
-            error
-                .graphql_message("Access Denied")
-                .map_err(graphql_error)?,
+        Ok((project, row)) => (
+            Some(Release::from_row(&request.app, &project, row)?),
+            Vec::new(),
         ),
+        Err(error) => {
+            let message = error
+                .graphql_message("Access Denied")
+                .map_err(graphql_error)?;
+            (None, vec![message.to_owned()])
+        }
     };
     Ok(ReleaseUpdatePayload {
-        errors: message.into_iter().map(str::to_owned).collect(),
+        release,
+        errors,
         client_mutation_id,
     })
 }
@@ -92,12 +98,19 @@ pub(super) struct ReleaseDeleteInput {
     client_mutation_id: Option<String>,
 }
 
+#[derive(SimpleObject)]
+pub(super) struct ReleaseDeletePayload {
+    release: Option<Release>,
+    errors: Vec<String>,
+    client_mutation_id: Option<String>,
+}
+
 pub(super) async fn delete(
     ctx: &Context<'_>,
     input: ReleaseDeleteInput,
-) -> Result<ReleaseUpdatePayload> {
+) -> Result<ReleaseDeletePayload> {
     let req = ctx.data::<ApiRequest>()?;
-    crate::v4::releases::remove_release(
+    let (project, row) = crate::v4::releases::remove_release(
         &req.app,
         &req.headers,
         &input.project_path,
@@ -105,7 +118,8 @@ pub(super) async fn delete(
     )
     .await
     .map_err(graphql_error)?;
-    Ok(ReleaseUpdatePayload {
+    Ok(ReleaseDeletePayload {
+        release: Some(Release::from_row(&req.app, &project, row)?),
         errors: vec![],
         client_mutation_id: input.client_mutation_id,
     })

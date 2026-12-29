@@ -255,6 +255,75 @@ fn original_release_mutations_preserve_authorization_and_writes() {
     }
 }
 
+fn release_project(api: super::Api) -> String {
+    let project = api.post("/api/v4/projects", json!({"name":"lab","visibility":"private","initialize_with_readme":true,"default_branch":"main"}));
+    let path = format!("/api/v4/projects/{}", project["id"]);
+    api.post(&format!("{path}/releases"),json!({"name":"demo","tag_name":"v1","ref":"main","description":"test","released_at":"2040-03-01T12:00:00Z"}));
+    path
+}
+
+fn graphql(api: super::Api, query: &str, variables: Value) -> Value {
+    let body = api.expect(
+        "POST",
+        "/api/graphql",
+        Some(json!({"query":query,"variables":variables})),
+        200,
+    );
+    let response: Value = serde_json::from_str(&body).expect("GraphQL response");
+    assert!(response.get("errors").is_none(), "{response}");
+    response["data"].clone()
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn graphql_release_changes_return_the_affected_release() {
+    let dir = tempfile::tempdir().expect("test directory");
+    let db = Postgres::start(dir.path());
+    let (app, base) = serve(db.forge(), dir.path());
+    let owner = super::GitAccount::create(&db, dir.path(), &base, "owner");
+    let api = super::Api::new(&base, &owner);
+    let path = format!("{}/releases", release_project(api));
+    api.post(&path, json!({"name":"second","tag_name":"v2","ref":"main"}));
+    let id = |tag: &str| {
+        graphql(
+            api,
+            r#"query($tag:String!){project(fullPath:"owner/lab"){release(tagName:$tag){id}}}"#,
+            json!({"tag":tag}),
+        )["project"]["release"]["id"]
+            .clone()
+    };
+    let first = id("v1");
+    let second = id("v2");
+    assert!(first.is_string() && second.is_string() && first != second);
+    let update = graphql(
+        api,
+        "mutation($input:ReleaseUpdateInput!){releaseUpdate(input:$input){errors release{id tagName name}}}",
+        json!({"input":{"projectPath":"owner/lab","tagName":"v1","name":"renamed"}}),
+    );
+    assert_eq!(
+        update["releaseUpdate"],
+        json!({"errors":[],"release":{"id":first,"tagName":"v1","name":"renamed"}})
+    );
+    let delete = graphql(
+        api,
+        "mutation($input:ReleaseDeleteInput!){releaseDelete(input:$input){errors release{id tagName name}}}",
+        json!({"input":{"projectPath":"owner/lab","tagName":"v2"}}),
+    );
+    assert_eq!(
+        delete["releaseDelete"],
+        json!({"errors":[],"release":{"id":second,"tagName":"v2","name":"second"}})
+    );
+    let verify = |base: &str| {
+        let api = super::Api::new(base, &owner);
+        assert_eq!(api.get(&format!("{path}/v1"))["name"], "renamed");
+        api.expect("GET", &format!("{path}/v2"), None, 404);
+    };
+    verify(&base);
+    drop(app);
+    let (_app, base) = serve(db.forge(), dir.path());
+    verify(&base);
+}
+
 fn response_header<'a>(headers: &'a str, name: &str) -> Option<&'a str> {
     headers.lines().find_map(|line| {
         let (key, value) = line.split_once(':')?;
