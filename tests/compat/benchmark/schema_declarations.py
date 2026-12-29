@@ -62,7 +62,8 @@ def identity(line):
     kind = kind.lower()
     ledger.require(kind in KINDS, "unknown declaration")
     if kind in ("table", "view", "sequence"):
-        return (kind, *qualified(name), "")
+        namespace, relation = qualified(name)
+        return kind, namespace, relation, ""
     if kind == "function":
         match = re.match(r"CREATE FUNCTION ([^(]+)(\([^()]*\)) RETURNS ", line)
         ledger.require(match, "unsupported function signature")
@@ -71,7 +72,8 @@ def identity(line):
     parent = re.search(r" ON (?:ONLY )?(\S+)", line)
     ledger.require(parent and re.fullmatch(r'(?:[a-z_][a-z_0-9]*|"[a-zA-Z_][a-zA-Z_0-9]*")', name),
                    "unsupported index or trigger")
-    return (kind, *qualified(parent[1]), name.strip('"'))
+    namespace, relation = qualified(parent[1])
+    return kind, namespace, relation, name.strip('"')
 
 
 def declarations(raw):
