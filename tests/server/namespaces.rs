@@ -669,3 +669,31 @@ fn project_share_destinations_filter_unavailable_and_linked_groups() {
         assert_eq!(list("target-team"), json!([]));
     });
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn new_group_creation_levels_persist_defaults_and_explicit_restrictions() {
+    let dir = tempfile::tempdir().expect("group test directory");
+    let pg = Postgres::start(dir.path());
+    let owner = auth_for(&pg, "owner");
+    let (_app, base) = serve(pg.forge(), dir.path());
+    for (name, projects, subgroups) in [
+        ("defaults", "developer", "maintainer"),
+        ("restricted", "maintainer", "owner"),
+    ] {
+        let mut input = json!({"name":name,"path":name,"visibility":"private"});
+        if name == "restricted" {
+            input["project_creation_level"] = json!(projects);
+            input["subgroup_creation_level"] = json!(subgroups);
+        }
+        let created = api(&base, "/api/v4/groups", &owner, "POST", Some(input), 201);
+        assert_eq!(created["access_level"], 50);
+        for selector in [created["id"].to_string(), name.to_owned()] {
+            let path = format!("/api/v4/groups/{selector}?with_projects=false");
+            let detail = api(&base, &path, &owner, "GET", None, 200);
+            assert_eq!(detail["id"], created["id"]);
+            assert_eq!(detail["project_creation_level"], projects);
+            assert_eq!(detail["subgroup_creation_level"], subgroups);
+        }
+    }
+}

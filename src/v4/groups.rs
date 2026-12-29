@@ -829,7 +829,7 @@ async fn create(
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO namespaces(kind,path,name,parent_id,project_creation_level,subgroup_creation_level,visibility,setup_for_company,jobs_to_be_done,require_two_factor_authentication,two_factor_grace_period,description,lfs_enabled,
             shared_runners_enabled,allow_descendants_override_disabled_shared_runners)
-         VALUES('group',$1,$2,$3,coalesce($4,'maintainer'),coalesce($5,'owner'),$6,$7,$8,$9,coalesce($10,48),$11,coalesce($12,true),$13,$14) RETURNING id",
+         VALUES('group',$1,$2,$3,coalesce($4,'developer'),coalesce($5,'maintainer'),$6,$7,$8,$9,coalesce($10,48),$11,coalesce($12,true),$13,$14) RETURNING id",
     )
     .bind(input.path)
     .bind(input.name)
