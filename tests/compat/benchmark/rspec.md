@@ -162,6 +162,71 @@ Users API translations and the twelve E8 assignments retain their IDs.
 Product attempts and behavioral passes remain zero. This mode does not
 evaluate the application runner's runtime filters or boot Rails.
 
+## Full QA registration using a limited set of modules
+
+Use [rspec_modules.py](rspec_modules.py) to resolve the 56 IDs that lack
+dependencies in the extended mode. The full catalog includes all 312
+previous declarations and verifies their separate digest. It loads the
+original FOSS edition hooks, QA contexts, helper classes, Parallel and
+the parameterized DSL. It does not initialize the application, invoke
+service managers, generate keys, execute hooks or run test bodies.
+
+| Family | Native IDs | Smoke | Outside this collector |
+| --- | ---: | ---: | ---: |
+| API | 93 | 12 | 0 |
+| Browser | 275 | 59 | 0 |
+| Total | 368 | 71 | 0 |
+
+All 212 original spec files, 22 QA helpers and two edition files are
+bound by a source manifest. Every ID, example location, title, flag
+and shared inclusion must match the pinned registration. Six examples
+point to an npm shared context at line 36. Each retains the definition
+blob separately from the spec and its inclusion. The independent
+[QA table parser](rspec_parameters.py) reconciles 17 examples including
+16 named datasets. The 71 shared inclusions and 71 smoke selections
+are different subsets. A dry run cannot observe conditional skips in
+the example body. The metrics skip stays visible in the report.
+
+### Prepare a private cache
+
+Use Linux with Ruby 3.4, RubyGems, the matching development headers, a
+C compiler, make and an executable temporary directory. The local
+registration control used Ruby 3.4.5. The full QA environment above still
+requires its own pinned Ruby and Bundler. This collector installs 24 gems
+from a verified cache into a fresh private directory on every invocation.
+It does not load the rest of the bundle. RubyGems runs offline and builds
+native extensions, including Prism, inside the temporary directory.
+The separate source table parser uses the Prism bundled with Ruby.
+
+List the exact archives and expected SHA-256 values before staging
+them in `GEM_CACHE`. Supply the original files from the pinned QA cache.
+Use the same CE checkout and F01 inventory for all runs.
+
+```bash
+set -euo pipefail
+umask 077
+b=tests/compat/benchmark
+git -C "$CE_CHECKOUT" show 1d622aeef067af01274e9569ac3760c8c15c7e1d:qa/Gemfile.lock |
+  PYTHONPATH="$b" python3 -B -c '
+import sys, rspec_modules as qa
+lines = sys.stdin.read().split("\nCHECKSUMS\n", 1)[1].splitlines()
+for name, digest in sorted(qa.pins(lines, qa.GEMS).items()):
+    print(digest, name + ".gem")
+'
+python3 -B scripts/compat.py run compat.benchmark.test_rspec_modules --timeout 90
+args=(--ce-source "$CE_CHECKOUT" --scope "$SCOPE_DIR" --scope-receipt "$SCOPE_RECEIPT"
+      --gem-cache "$GEM_CACHE" --out "$OUT/full-qa.json")
+python3 -B "$b/rspec_modules.py" write "${args[@]}"
+python3 -B "$b/rspec_modules.py" verify "${args[@]}"
+```
+
+Use a new private report path for each filter and give both commands
+the same option. `--tag smoke` selects 71 IDs, `--tag metrics` selects
+three and `--tag no_match` retains all 368 filtered IDs and returns 1.
+A missing archive, changed catalog or mismatched replay returns 2.
+A successful unfiltered run confirms registration only. It leaves 368
+results at `not_run`, all transfer legs blocked and zero behavioral passes.
+
 ## Named QA datasets
 
 The [parameter check](rspec_parameters.py) reads all six feature specs with

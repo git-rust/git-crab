@@ -72,6 +72,8 @@ compat.benchmark.rspec_shared	tests/compat/benchmark/rspec_shared.py	manual	1	be
 compat.benchmark.test_rspec_shared	tests/compat/benchmark/test_rspec_shared.py	pr	10	benchmark-rspec	fixture	python	-	-
 compat.benchmark.rspec_catalog	tests/compat/benchmark/rspec_catalog.py	helper	0	benchmark-rspec	fixture	python	compat.benchmark.rspec_shared	-
 compat.benchmark.test_rspec_catalog	tests/compat/benchmark/test_rspec_catalog.py	pr	12	benchmark-rspec	fixture	python	-	-
+compat.benchmark.rspec_modules	tests/compat/benchmark/rspec_modules.py	manual	1	benchmark-rspec	temp	ce-source,git,python,ruby	compat.benchmark.rspec_shared	<write|verify> --ce-source <checkout> --scope <inventory-dir> --scope-receipt <digest> --gem-cache <cache-dir> --out <new-file> [--tag <smoke|no_match|all|metrics>]
+compat.benchmark.test_rspec_modules	tests/compat/benchmark/test_rspec_modules.py	pr	7	benchmark-rspec	fixture	python	-	-
 compat.benchmark.rspec_controls	tests/compat/benchmark/rspec_controls.py	helper	0	benchmark-rspec	fixture	python	compat.benchmark.rspec	-
 compat.benchmark.test_rspec_controls	tests/compat/benchmark/test_rspec_controls.py	pr	10	benchmark-rspec	fixture	python	-	-
 compat.benchmark.rspec_users	tests/compat/benchmark/rspec_users.py	helper	0	benchmark-rspec	fixture	python	compat.benchmark.rspec	-
