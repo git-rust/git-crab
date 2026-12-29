@@ -50,6 +50,18 @@ def pipeline_template(page, project, base):
     page.set_viewport_size(desktop)
     page.goto(project.web_url + "/-/pipelines")
     expect(page.get_by_role("heading", name="Get started with GitCrab CI/CD")).to_be_visible()
+    names = page.get_by_test_id("template-name")
+    expect(names).to_have_count(32)
+    cpp = page.get_by_role("listitem").filter(has=page.get_by_text("C++", exact=True))
+    expect(cpp.get_by_test_id("template-link")).to_have_attribute("href", re.compile(r"template=C%2B%2B$"))
+    rust = page.get_by_role("listitem").filter(has=page.get_by_text("Rust", exact=True))
+    logo = rust.get_by_test_id("template-logo")
+    expect(logo).to_have_js_property("complete", True)
+    assert logo.evaluate("img => img.naturalWidth") > 0
+    rust.get_by_role("link", name="Use template").click()
+    expect(page).to_have_url(project.web_url + "/-/ci/editor?template=Rust")
+    expect(page.locator(".monaco-editor").first).to_contain_text("rust:latest")
+    page.goto(project.web_url + "/-/pipelines")
     with page.expect_popup() as popup:
         page.get_by_role("link", name="Try test template").click()
     editor = popup.value

@@ -54,6 +54,11 @@ pub(in crate::v4) async fn index(
         project_id = project.api_id,
         branch = escape(&project.default_branch),
         has_ci = has_ci,
+        templates = if can_create && !has_ci {
+            escape(include_str!("../../../web/ci_templates.json"))
+        } else {
+            "[]".to_owned()
+        },
         can_create = can_create,
         id_type = if iid { "iid" } else { "id" },
         reset_path = if can_create {

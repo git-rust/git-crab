@@ -40,6 +40,11 @@ selected ref by author and date.
 ### Pipeline editor
 
 Open **Build → Pipeline editor** or choose **Try test template** on an empty pipelines page.
+For a language or framework, choose **Use template** next to its name. The
+[suggestions](../web/ci_templates.json) follow the CE `Ci::PipelinesHelper` order and
+use the icons from the pinned image. GitCrab includes the 32 suggestions with matching
+files in its [template catalog](../src/v4/templates/gitlab_ci_ymls.json). The CE suggestion
+named `Terraform` has no corresponding file in this version.
 The editor uses the CE bundle and the [GitCrab CI validator](../src/v4/ci_lint.rs).
 It edits the project's `.gitlab-ci.yml`. It can start from a bundled template, check YAML,
 simulate a pipeline and commit to the current branch or a new branch. The editor requires
