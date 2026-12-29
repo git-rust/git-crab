@@ -1209,3 +1209,39 @@ fn subgroup_developer_cannot_write_public_parent_files_or_commits() {
         }
     });
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn push_discovery_explains_denial_only_for_readable_projects() {
+    with_public_parent_project(|_, child, parent, _, restarted| {
+        let discovery =
+            |project: &str| format!("/fixture/{project}.git/info/refs?service=git-receive-pack");
+        let body = child.expect("GET", &discovery("sample"), None, 403);
+        assert_eq!(body, "You are not allowed to push code to this project.");
+        for project in ["hidden", "absent"] {
+            child.expect("GET", &discovery(project), None, 404);
+        }
+        let (status, _) = super::request_bytes(
+            parent.base,
+            &discovery("nested/sample"),
+            &["--header", &parent.user.basic],
+        );
+        assert_eq!(status, 200);
+        if !restarted {
+            let work = tempfile::tempdir().expect("public clone");
+            let remote = format!("{}/fixture/sample.git", child.base);
+            checked(child.user.git(work.path()).args(["clone", &remote, "."]));
+            let push = child
+                .user
+                .git(work.path())
+                .args(["push", "origin", "HEAD:refs/heads/denied"])
+                .output()
+                .expect("push");
+            assert!(!push.status.success());
+            assert!(
+                String::from_utf8_lossy(&push.stderr)
+                    .contains("You are not allowed to push code to this project.")
+            );
+        }
+    });
+}
