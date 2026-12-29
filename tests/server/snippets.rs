@@ -1538,3 +1538,51 @@ fn snippet_blob_cursors_and_raw_metadata_survive_a_restart() {
         assert_eq!(last["fileName"], "a.txt");
     }
 }
+
+fn private_snippet(api: super::Api) -> (String, String) {
+    let project = api.post(
+        "/api/v4/projects",
+        json!({"name":"samples","visibility":"private","snippets_enabled":true}),
+    );
+    let collection = format!("/api/v4/projects/{}/snippets", project["id"]);
+    let snippet = api.post(&collection,json!({"title":"demo","visibility":"private","files":[{"file_path":"a.txt","content":"changes"}]}));
+    let item = format!("{collection}/{}", snippet["id"]);
+    (collection, item)
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn project_snippet_invalid_actions_leave_content_unchanged() {
+    let root = tempfile::tempdir().expect("test directory");
+    let db = Postgres::start(root.path());
+    let (app, base) = serve(db.forge(), root.path());
+    let owner = super::GitAccount::create(&db, root.path(), &base, "owner");
+    let api = super::Api::new(&base, &owner);
+    let (_, path) = private_snippet(api);
+    let raw = format!("{path}/raw");
+    let before = api.get(&path);
+    for invalid in [
+        json!({"action":"update","file_path":"a.txt"}),
+        json!({"action":"move","file_path":"b.txt"}),
+        json!({"action":"move","previous_path":"a.txt","file_path":"a.txt"}),
+    ] {
+        let data = json!({"title":"Invalid","files":[invalid]});
+        let body = api.expect("PUT", &path, Some(data), 422);
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).expect("error body"),
+            json!({"message":{"error":"Snippet actions have invalid data"}})
+        );
+        assert_eq!(api.expect("GET", &raw, None, 200), "changes");
+        assert_eq!(api.get(&path), before);
+    }
+    api.put(
+        &path,
+        json!({"files":[{"action":"update","file_path":"a.txt","content":"edited"}]}),
+    );
+    drop(app);
+    let (_app, base) = serve(db.forge(), root.path());
+    assert_eq!(
+        super::Api::new(&base, &owner).expect("GET", &raw, None, 200),
+        "edited"
+    );
+}

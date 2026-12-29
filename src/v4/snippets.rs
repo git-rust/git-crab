@@ -10,7 +10,7 @@ mod web;
 use super::{
     Pagination, bad_request,
     files::edit::oid,
-    input::NestedInput,
+    input::{NestedInput, WriteResult},
     issues::{forbidden, snapshot, validate_text},
     profiles, require_unmodified_since, viewer,
 };
@@ -524,12 +524,16 @@ async fn edit(
     Path(params): Path<Route>,
     global: Option<Extension<GlobalApi>>,
     NestedInput(body): NestedInput<Edit>,
-) -> WebResult<Json<Value>> {
+) -> WriteResult<Json<Value>> {
     let route = params.project_path();
     let scope = LookupScope::for_route(route.as_deref(), global.is_some());
-    edit_in(&app, &headers, params.id, scope, body)
-        .await
-        .map(Json)
+    match edit_in(&app, &headers, params.id, scope, body).await {
+        Ok(value) => Ok(Json(value)),
+        Err(WebError(status @ StatusCode::UNPROCESSABLE_ENTITY, message)) => {
+            Err((status, Json(json!({"message":{"error":message}}))).into())
+        }
+        Err(error) => Err(error.into()),
+    }
 }
 
 async fn edit_in(

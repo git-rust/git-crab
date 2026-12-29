@@ -1,5 +1,5 @@
 use crate::{
-    access::{WebResult, internal},
+    access::{WebError, WebResult, internal},
     commit_identity::Identity,
     projects::git,
     repository::{Repo, clean_path, tree_entries},
@@ -129,9 +129,7 @@ impl Files {
                         .as_deref()
                         .is_some_and(|previous| previous != path)
                     {
-                        return Err(bad_request(
-                            "Update must keep the existing snippet file path",
-                        ));
+                        return Err(invalid_action());
                     }
                     self.remove(&path)?;
                     self.add(path, new_content(content)?)?;
@@ -140,7 +138,7 @@ impl Files {
                     let previous = required_path(previous_path)?;
                     let path = path.unwrap_or_else(|| default_path(&mut last_default));
                     if previous == path {
-                        return Err(bad_request("Move must change the snippet file path"));
+                        return Err(invalid_action());
                     }
                     let blob = self.remove(&previous)?;
                     let content = content.filter(|text| !text.trim().is_empty());
@@ -269,13 +267,20 @@ fn default_path(last: &mut u64) -> String {
     format!("snippetfile{last}.txt")
 }
 
+fn invalid_action() -> WebError {
+    WebError(
+        axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+        "Snippet actions have invalid data",
+    )
+}
+
 fn required_path(path: Option<String>) -> WebResult<String> {
     path.filter(|path| !path.is_empty())
-        .ok_or_else(|| bad_request("Supply a snippet file path"))
+        .ok_or_else(invalid_action)
 }
 
 fn new_content(content: Option<String>) -> WebResult<Blob> {
-    let text = content.ok_or_else(|| bad_request("Supply snippet file content"))?;
+    let text = content.ok_or_else(invalid_action)?;
     validate_text(&text, MAX_CONTENT, true)?;
     Ok(Blob::New(text))
 }
