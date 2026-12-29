@@ -200,8 +200,10 @@ class Restore(unittest.TestCase):
     def test_interrupted_receiver_reopens_only_the_original(self):
         barrier, pg, _ = self.offline()
         identity = restore.local.identity(self.tree)
+        receiver = Mock(side_effect=KeyboardInterrupt)
         with self.assertRaises(KeyboardInterrupt), barrier as proof:
-            raise KeyboardInterrupt
+            receiver(proof)
+        receiver.assert_called_once_with(proof)
         self.assertEqual(set(proof), {"before_restore"})
         self.assertEqual(restore.local.identity(self.tree), identity)
         self.assertEqual(pg.call_args.args[1], "ALTER DATABASE postgres ALLOW_CONNECTIONS true")
