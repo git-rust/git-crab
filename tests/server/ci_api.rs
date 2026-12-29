@@ -1471,3 +1471,60 @@ fn project_pipeline_order_fields_sort_by_public_values_in_both_directions() {
         owner.expect("GET", &format!("{list}&order_by=not_a_field"), None, 400);
     });
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn project_pipeline_filters_apply_before_counting_and_pagination() {
+    project(GATE, |owner, _, p| {
+        let start = || owner.post(&format!("{p}/pipeline"), json!({"ref":"main"}));
+        let first = start();
+        let second = start();
+        let third = start();
+        let list = format!("{p}/pipelines?source=api");
+        let filtered = |query: &str| owner.get(&format!("{list}&{query}"));
+        let selected = filtered(&format!("ids={},{}", first["id"], third["id"]));
+        assert_eq!(selected.as_array().expect("pipeline IDs").len(), 2);
+        assert_eq!(selected[0]["id"], third["id"]);
+        assert_eq!(selected[1]["id"], first["id"]);
+        let file = tempfile::NamedTempFile::new().expect("headers");
+        for page in [1, 2] {
+            let path = format!("{list}&iids={}&per_page=1&page={page}", second["iid"]);
+            let (status, headers, body) = super::request_with_headers(
+                owner.base,
+                &path,
+                &["--header", &owner.user.private],
+                file.path(),
+            );
+            assert_eq!(status, 200);
+            assert_eq!(super::header_value(&headers, "x-total"), Some("1"));
+            assert_eq!(super::header_value(&headers, "x-next-page"), Some(""));
+            let rows: Vec<Value> = serde_json::from_str(&body).expect("filtered pipelines");
+            if page == 1 {
+                assert_eq!(rows.len(), 1);
+                assert_eq!(rows[0]["id"], second["id"]);
+            } else {
+                assert!(rows.is_empty());
+            }
+        }
+        for query in [
+            "username=absent-qa-actor",
+            "name=no-such-pipeline",
+            "scope=running",
+            "yaml_errors=true",
+            "created_before=2000-01-01T00:00:00Z",
+            "updated_before=2000-01-01T00:00:00Z",
+            "created_after=2040-01-01T00:00:00Z",
+            "updated_after=2040-01-01T00:00:00Z",
+            "ref=not-a-branch",
+            "status=running",
+        ] {
+            assert_eq!(filtered(query), json!([]), "{query}");
+        }
+        let matches = filtered(
+            "username=owner&yaml_errors=false&created_after=2000-01-01T00:00:00Z&updated_before=2040-01-01T00:00:00Z",
+        );
+        assert_eq!(matches.as_array().expect("matching filters").len(), 3);
+        assert_eq!(filtered("scope=branches"), json!([matches[0]]));
+        owner.expect("GET", &format!("{list}&ids=broken"), None, 400);
+    });
+}
