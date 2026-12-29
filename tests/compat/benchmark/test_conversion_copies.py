@@ -1,14 +1,39 @@
 """Independent pins for inputs consumed by an E8 conversion."""
 import contextlib
+import hashlib
 import io
 import os
 from pathlib import Path
+import tarfile
 import tempfile
 import unittest
 
 import conversion_copies as copies
 import ledger
 import test_conversion_stages
+
+
+PAYLOAD = hashlib.shake_256(b"e701234567-lfs\n").digest(65536)
+OID = hashlib.sha256(PAYLOAD).hexdigest()
+MEMBERS = {
+    "./ce.tar": f"gitlab-rails/shared/lfs-objects/{OID[:2]}/{OID[2:4]}/{OID[4:]}",
+    "./forge.tar": f"repos/11111111-aaaa-bbbb-cccc-222222222222.git/forge-lfs/{OID[:2]}/{OID[2:]}",
+}
+
+
+def archive(*entries):
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w", format=tarfile.GNU_FORMAT) as out:
+        for path, data in entries:
+            info = tarfile.TarInfo(path)
+            if isinstance(data, str):
+                info.type = tarfile.SYMTYPE
+                info.linkname = data
+                out.addfile(info)
+            else:
+                info.size = len(data)
+                out.addfile(info, io.BytesIO(data))
+    return raw.getvalue()
 
 
 def sums(values):
@@ -18,6 +43,8 @@ def sums(values):
 def fixture(folder):
     pins, _, raw = test_conversion_stages.fixtures()
     raw["rounds"]["B"] = None
+    for state in raw["rounds"]["A"]["state"].values():
+        state["supplemental"] = dict(lfs=dict(passed=True, content_sha256=OID, commit="a"*40))
     exchange = raw["exchange"]
     del exchange["resume"]
     exchange["round_b"] = "blocked before writes"
@@ -29,6 +56,10 @@ def fixture(folder):
                  "ce/pipelines", "ce/branches-11", "ce/branches-7", "ce/branches-12", "ce/branches-5",
                  "fence/queues", "fence/watermark"):
         content = b"" if name == "ce/grants" else ("private-" + name).encode()
+        if name in MEMBERS:
+            content = archive((MEMBERS[name], PAYLOAD))
+        if name == "ce/lfs":
+            content = f"{OID}\t65536\n".encode()
         if name == "ce/repositories":
             content = b"11 @hashed/aa\n5 @hashed/bb\n7 @hashed/cc\n12 @hashed/dd\n"
         (folder / name).write_bytes(content)
@@ -74,6 +105,66 @@ class CheckpointInputs(unittest.TestCase):
         self.assertFalse(result["release"])
         self.assertEqual(result["behavioral_passes"], 0)
         self.assertNotIn(b"private-", ledger.encode(result))
+
+    def repin(self, name, data):
+        (self.root / name).write_bytes(data)
+        self.index[name] = ledger.digest(data)
+        (self.root / "SHA256SUMS").write_text(sums(self.index))
+
+    def test_lfs_both_origins_without_payload_or_object_names_in_report(self):
+        result = self.verify()
+        self.assertEqual((result["lfs_origins_verified"], result["lfs_bytes_per_origin"]), (2, 65536))
+        self.assertNotIn(OID, str(result))
+        for name in MEMBERS.values():
+            self.assertNotIn(name, str(result))
+
+    def test_rehashed_wrong_bytes_and_wrong_size_stay_blocked(self):
+        for name, member in MEMBERS.items():
+            for changed in (PAYLOAD[:-1], b"!"*65536):
+                self.repin(name, archive((member, changed)))
+                self.reject()
+            self.repin(name, archive((member, PAYLOAD)))
+            self.verify()
+
+    def test_rehashed_wrong_layout_and_indirect_members(self):
+        for name, member in MEMBERS.items():
+            parent = member.rsplit("/", 1)[0]
+            for entries in ([(member + ".other", PAYLOAD)], [(member, "private")],
+                            [(parent, "other"), (member, PAYLOAD)], [(member, PAYLOAD)] * 2,
+                            [("other", PAYLOAD)], [("../" + member, PAYLOAD)]):
+                self.repin(name, archive(*entries))
+                self.reject()
+            self.repin(name, archive((member, PAYLOAD)))
+
+    def test_truncated_or_concatenated_tar(self):
+        name = "./ce.tar"
+        data = archive((MEMBERS[name], PAYLOAD))
+        for bad in (data[:495], data[:65536], data.rstrip(b"\0"), data + data, data + b"hidden"):
+            self.repin(name, bad)
+            self.reject()
+
+    def test_alias_in_other_project_does_not_prove_single_object(self):
+        name = "./forge.tar"
+        path = MEMBERS[name]
+        self.repin(name, archive((path, PAYLOAD), (path.replace("11111111", "22222222", 1), PAYLOAD)))
+        self.reject()
+
+    def test_sql_export_must_name_only_the_expected_object(self):
+        data = (self.root / "ce/lfs").read_bytes()
+        for changed in (b"", data * 2, data.replace(b"65536", b"65535"), data.replace(OID.encode(), b"0"*64)):
+            self.repin("ce/lfs", changed)
+            self.reject()
+
+    def test_source_lfs_must_be_bound_to_both_clients_and_round_a(self):
+        for state in self.raw["rounds"]["A"]["state"].values():
+            item = state["supplemental"]["lfs"]
+            for change in (dict(passed=1), dict(commit="bad"), dict(content_sha256="0"*64)):
+                state["supplemental"]["lfs"] = item | change
+                self.reject()
+            state["supplemental"]["lfs"] = item
+        for state in self.raw["rounds"]["A"]["state"].values():
+            state["supplemental"]["lfs"]["content_sha256"] = "0"*64
+        self.reject()
 
     def test_direct_migration_success_is_not_required_or_forbidden(self):
         direct = self.exchange["ce_to_forge"]["direct"]

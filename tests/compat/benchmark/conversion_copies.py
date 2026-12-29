@@ -9,6 +9,7 @@ import re
 import shutil
 import stat
 import sys
+import tarfile
 import tempfile
 
 import conversion_stages as stages
@@ -20,6 +21,10 @@ EXPORTS = {"traces.sha256", "keys", "members", "grants", "accounts", "repositori
 ARCHIVES = {"ce.tar", "ce-registry.tar", "forge.tar"}
 FENCE = {"fence/queues", "fence/watermark"}
 LIMIT = 16384
+LFS_SIZE = stages.E8.PROFILE["fixture"]["lfs_new_bytes_per_round"]
+MAX_TAIL = tarfile.RECORDSIZE + tarfile.BLOCKSIZE
+LFS_ROOT = "gitlab-rails/shared/lfs-objects"
+FORGE_REPO = r"repos/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.git"
 
 
 @contextmanager
@@ -77,7 +82,52 @@ def project_exports(data):
     return {"branches-" + key for key in projects}
 
 
-def storage(root, pins):
+def lfs_receipt(raw):
+    first = raw["rounds"]["A"]
+    stages.E8.check_lfs(first, raw["run_id"], "A")
+    for side in ("ce", "forge"):
+        ledger.hexadecimal(first["state"][side]["supplemental"]["lfs"]["commit"], 40)
+    return first["state"]["ce"]["supplemental"]["lfs"]["content_sha256"]
+
+
+def lfs_member(stream, archive, oid):
+    """Read only the pinned round A payload, with no filesystem extraction."""
+    ce = archive == "ce.tar"
+    expected = (f"{LFS_ROOT}/{oid[:2]}/{oid[2:4]}/{oid[4:]}" if ce
+                else f"{FORGE_REPO}/forge-lfs/{oid[:2]}/{oid[2:]}")
+    found = False
+    seen = set()
+    with tarfile.open(fileobj=stream, mode="r:") as items:
+        for item in items:
+            path = item.name
+            parts = path.split("/")
+            ledger.require(not {"", ".", ".."}.intersection(parts), "ambiguous archive path")
+            if ce:
+                ancestor = LFS_ROOT.startswith(path + "/")
+                relevant = path == LFS_ROOT or path.startswith(LFS_ROOT + "/")
+            else:
+                ancestor = path == "repos" or re.fullmatch(FORGE_REPO, path)
+                relevant = "forge-lfs" in parts
+            if ancestor or relevant:
+                ledger.require(path not in seen, "duplicate LFS member")
+                seen.add(path)
+            if ancestor or (relevant and item.isdir()):
+                ledger.require(item.isdir(), "indirect LFS directory")
+            elif relevant:
+                ledger.require(not found and re.fullmatch(expected, path)
+                               and item.type in (tarfile.REGTYPE, tarfile.AREGTYPE) and item.sparse is None
+                               and item.size == LFS_SIZE, "wrong or ambiguous LFS entry")
+                with items.extractfile(item) as source:
+                    ledger.require(hashlib.file_digest(source, "sha256").hexdigest() == oid, "LFS digest changed")
+                found = True
+        end = items.offset
+    stream.seek(end)
+    trailer = stream.read(MAX_TAIL + 1)
+    ledger.require(found and 1024 <= len(trailer) <= MAX_TAIL and len(trailer) % 512 == 0
+                   and not any(trailer), "missing LFS member or unexpected archive tail")
+
+
+def storage(root, pins, oid):
     with directory("ce", root) as ce, directory("fence", root) as fence:
         data = read(ce, "repositories", small=True)
         ledger.require(ledger.digest(data) == pins["ce/repositories"], "wrong repository index")
@@ -88,12 +138,22 @@ def storage(root, pins):
         manifest(root, pins)
         ledger.require(set(os.listdir(ce)) == files, "unexpected export")
         ledger.require({p for p in os.listdir(root) if p.endswith(".tar")} == ARCHIVES, "unexpected tar")
-        for name in files - {"repositories"}:
+        exported = read(ce, "lfs", small=True, required=True)
+        ledger.require(ledger.digest(exported) == pins["ce/lfs"]
+                       and exported == f"{oid}\t{LFS_SIZE}\n".encode(), "different LFS export")
+        for name in files - {"repositories", "lfs"}:
             ledger.require(read(ce, name) == pins["ce/" + name], "wrong export")
         for name in FENCE:
             ledger.require(read(fence, name.split("/")[1], required=True) == pins[name], "wrong fence")
         for name in ARCHIVES:
-            ledger.require(read(root, name, required=True) == pins["./" + name], "wrong archive")
+            with regular(root, name, required=True) as stream:
+                ledger.require(hashlib.file_digest(stream, "sha256").hexdigest() == pins["./" + name], "wrong archive")
+                if name in ("ce.tar", "forge.tar"):
+                    stream.seek(0)
+                    try:
+                        lfs_member(stream, name, oid)
+                    except (tarfile.TarError, OverflowError, RecursionError) as error:
+                        raise ValueError("invalid checkpoint archive") from error
 
 
 def verify(checkpoint, e8, source, binary, driver, attempt):
@@ -114,8 +174,9 @@ def verify(checkpoint, e8, source, binary, driver, attempt):
         ledger.require({p for p in os.listdir(direct) if p.endswith(".sql")} == sql.keys(), "extra SQL")
         for name, expected in sql.items():
             ledger.require(read(direct, name, required=True) == expected, "wrong dump")
-        storage(folder, pins)
+        storage(folder, pins, lfs_receipt(raw))
     return dict(version=1, e8_receipt=e8[1], storage_files=len(pins), sql_files=len(sql), inputs_match=True,
+                lfs_bytes_per_origin=LFS_SIZE, lfs_origins_verified=2,
                 conversion_verified=False, behavioral_passes=0, release=False)
 
 
