@@ -190,8 +190,9 @@ def propose(sources, roots, schema, declared, mounted, reviewed, *, methods=None
     return proposals, evidence, skipped
 
 
-def draft(args):
-    lock, prior, reviews, reviewed, rows = ruby_sources.draft(args, ("ce_graphql", "graphql_roots", "ce_library", "ce_method"))
+def draft(args, *, extra_kinds=()):
+    kinds = ("ce_graphql", "graphql_roots", "ce_library", "ce_method", *extra_kinds)
+    lock, prior, reviews, reviewed, rows = ruby_sources.draft(args, kinds)
     pinned, validated, context = graphql_inventory.read_plan(args.scope, args.ce_source)
     schema = fields(context["schema"])
     ledger.require(lock == pinned and schema.keys() == {k for k in validated if k.startswith("Mutation.")},

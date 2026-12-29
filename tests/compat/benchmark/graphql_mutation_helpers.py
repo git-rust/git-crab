@@ -125,7 +125,7 @@ def private_calls(body, ancestors):
                 queue.append((name, chain + [edge]))
 
 
-def replay(files, roots, schema, trees, trace=private_calls):
+def mounted_resolvers(files, roots, schema, trees):
     registry = defaultdict(list)
     standalone = set()
 
@@ -152,9 +152,24 @@ def replay(files, roots, schema, trees, trace=private_calls):
                 or roots[proof["target"][1]]["routing_hint"] == "unclassified"):
             continue
         ancestors = {base: registry[base][0][1] for base in chain[1:]}
-        for calls in trace(registry[owner][0][1], ancestors):
-            yield path, originals[path], dict(proof, graphql_name_line=proof["line"], resolver_line=resolvers[path],
-                                               ancestry=chain, calls=calls, line=calls[-1]["line"])
+        anchor = dict(proof, graphql_name_line=proof["line"], resolver_line=resolvers[path], ancestry=chain)
+        yield path, originals[path], anchor, registry[owner][0][1], ancestors
+
+
+def reviewed_resolver(path, original, proof, files, methods, names, reviewed):
+    resolver = path + "#resolve@1"
+    source = ce_sources.source_row("method", resolver, path, proof["resolver_line"])
+    link = dict(disposition="linked", target=proof["target"])
+    return (inventory.key(original) in reviewed and inventory.key(source) in reviewed
+            and files[path] == inventory.review(original, link, {})
+            and names[path+"#resolve"] == 1 and methods.get(resolver) == inventory.review(source, link, {})
+            and source["routing_hint"] not in ("reviewed", "unclassified") and source["domain"] == proof["family"])
+
+
+def replay(files, roots, schema, trees, trace=private_calls):
+    for path, original, proof, body, ancestors in mounted_resolvers(files, roots, schema, trees):
+        for calls in trace(body, ancestors):
+            yield path, original, dict(proof, calls=calls, line=calls[-1]["line"])
 
 
 def propose(files, methods, roots, schema, trees, reviewed, *, trace=private_calls):
@@ -171,11 +186,7 @@ def propose(files, methods, roots, schema, trees, reviewed, *, trace=private_cal
         target = proof["target"]
         link = dict(disposition="linked", target=target)
         resolver = path + "#resolve@1"
-        source = ce_sources.source_row("method", resolver, path, proof["resolver_line"])
-        if (inventory.key(original) not in reviewed or inventory.key(source) not in reviewed
-                or files[path] != inventory.review(original, link, {})
-                or names[path+"#resolve"] != 1 or methods.get(resolver) != inventory.review(source, link, {})
-                or source["routing_hint"] in ("reviewed", "unclassified") or source["domain"] != proof["family"]):
+        if not reviewed_resolver(path, original, proof, files, methods, names, reviewed):
             skipped["no_reviewed_resolver"] += 1
             continue
         method = ce_sources.source_row("method", key, path, proof["line"])

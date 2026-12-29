@@ -204,6 +204,51 @@ T01 request specs, T02 routes and T03 contracts stay unchanged. These
 source links prove no actual authorization or execution. All six legs
 still require behavioral evidence.
 
+## Link a T01 mutation spec to one reviewed T03 field
+
+Use a draft containing both the class and resolver reviews above. Keep
+the original review stream and full profile. Select a fresh private output
+directory and supply both independently recorded receipts.
+
+```bash
+umask 077
+b=tests/compat/benchmark
+args=(--scope "$SCOPE" --scope-receipt "$SCOPE_RECEIPT" --ce-source "$CE"
+      --reviews "$REVIEWS" --e8 "$E8" --profile "$PROFILE"
+      --profile-receipt "$PROFILE_RECEIPT" --out "$PRIVATE/mutation-specs")
+python3 -B "$b/graphql_mutation_specs.py" write "${args[@]}"
+python3 -B "$b/graphql_mutation_specs.py" verify "${args[@]}"
+python3 -B scripts/compat.py run compat.benchmark.test_graphql_mutation_specs --timeout 90
+```
+
+The pass parses `spec/graphql/mutations/**/*_spec.rb` with Ruby Ripper.
+It checks the pinned spec helpers and matcher. Each file must describe
+one literal mutation class and match its implementation path and domain.
+Replay the unique mount, ancestry, schema input and payload, then require
+both earlier reviews to point to that same six-leg field.
+
+Inspect the spec and implementation blobs, owner, mount, resolver and
+expectation lines in `source-links.jsonl`. Two forms qualify.
+
+* A spec using `GraphqlHelpers` must reference `resolve` directly on
+  `described_class.new(...)` or through a single outer `let(:mutation)`
+  or `subject(:mutation)` constructor. Check every recorded call and
+  constructor line. Literal checks on `described_class.graphql_name` must
+  agree with the mutation. Shared examples, shadowed factories and
+  other receivers remain open.
+* A file containing only a permission example must pass the same literal
+  symbol to `require_graphql_authorizations` as its class passes to
+  `authorize`. For example, the tag creation spec on line 6 checks
+  `create_repository_tag` against line 40 of
+  `app/graphql/mutations/repositories/tags/create.rb`. The evidence records
+  the matcher and directive under `authorization` and leaves `calls` empty.
+
+Rebuild F01 against the input scope and check that only the proposed
+`ce_spec` keys changed. The links preserve T01 ownership, all existing
+cases and every required T03 leg. Expectation lines locate source
+declarations. The review runs zero RSpec examples and zero requests.
+It cannot validate assertions, dynamic dispatch or CE parity.
+
 ## Review direct CE query resolvers
 
 Use the same inputs as the mutation review, with a fresh output directory.
