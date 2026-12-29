@@ -9,12 +9,16 @@ import rename_data as d
 
 
 class Journey:
-    def __init__(self, client, ids):
+    def __init__(self, client, ids, *, with_lfs=False, fault="none"):
+        ledger.require(fault == "none" or (with_lfs and fault == "wrong-fork-lfs"), "bad control")
         self.client = client
         self.ids = ids
+        self.with_lfs = with_lfs
+        self.fault = fault
         self.rows = []
         self.prefix = "seed"
         self.tracked = {}
+        self.transfer_attempted = False
 
     def record(
         self, label, domain, status, route=None, expected=None, actor="owner", extension=None
@@ -108,16 +112,16 @@ class Journey:
         self.issue = self.api(
             "active", "W04", "issue", self.pid, data=dict(title=d.TITLE), expected=201
         )
-        removed = self.api(
+        self.removed = self.api(
             "remove.create",
             "W04",
             "issue",
             self.pid,
-            data=dict(title="Pending removed"),
+            data=dict(title=d.REMOVED),
             expected=201,
         )
-        self.deleted = removed["iid"]
-        self.check(distinct=self.deleted != self.issue["iid"] and removed["id"] != self.issue["id"])
+        self.deleted = self.removed["iid"]
+        self.check(distinct=self.deleted != self.issue["iid"] and self.removed["id"] != self.issue["id"])
         self.api("remove", "W04", "remove", self.pid, self.deleted, expected=204)
         self.api(
             "wiki",
@@ -151,8 +155,24 @@ class Journey:
         self.copy = fork["id"]
         self.check(distinct=self.copy != self.pid)
 
-    def transfer(self):
+    def transfer(self, *, disconnect=False, wrong_readback=False):
+        ledger.require(not self.transfer_attempted and (disconnect or not wrong_readback), "invalid transfer attempt")
+        self.transfer_attempted = True
         self.prefix = "handoff"
+        if disconnect:
+            namespace = self.tracked[d.TARGET]
+            self.client.disconnect_transfer(self.pid, namespace)
+            self.record("transfer", "W02", "unobserved", d.ROUTES["transfer"])
+            project = self.api("recover", "W02", "read", self.copy if wrong_readback else self.pid)
+            if wrong_readback:
+                ledger.require(d.matches(project, dict(id=self.copy, path_with_namespace=d.FORK, visibility="private")),
+                               "control did not read back the seeded fork")
+            self.check(
+                project=d.matches(project, dict(id=self.pid, path_with_namespace=d.MOVED, visibility="private")),
+                namespace=isinstance(project, dict) and d.matches(project.get("namespace"), dict(id=namespace)),
+            )
+            return not self.rows[-1]["differences"]
+
         # The recorder observes HTTP status. Recovery deliberately gets no acknowledgement.
         self.api(
             "transfer",
@@ -162,6 +182,7 @@ class Journey:
             data=dict(namespace=self.tracked[d.TARGET]),
             discard=True,
         )
+        return None
 
     def rename(self):
         self.prefix = "handoff"
@@ -223,16 +244,21 @@ class Journey:
                 )
 
     def search(self, scope):
-        route = f"/api/v4/projects/{self.pid}/search?scope={scope}&search=R00needle"
+        hits = self.search_results("search." + scope, self.pid, scope, "R00needle")
+        return self.one(hits)
+
+    def search_results(self, label, project, scope, term):
+        ledger.require(d.positive(project), "unbound project search")
+        route = f"/api/v4/projects/{project}/search?scope={scope}&search={term}"
         result = self.client.request("GET", route)
         self.record(
-            "search." + scope,
+            label,
             "W06",
             result["status"],
             expected=200,
             extension="GET /projects/:id/search",
         )
-        return self.one(result["body"])
+        return result["body"]
 
     def one(self, data):
         ok = isinstance(data, list) and len(data) == 1 and isinstance(data[0], dict)
@@ -241,6 +267,48 @@ class Journey:
 
     def pinned(self, key, value):
         self.check(stable=d.positive(value) and self.tracked.setdefault(key, value) == value)
+
+    def snapshots(self, graph, path):
+        for key, project, repo in (("clone", "project", path), ("fork.clone", "fork", d.FORK)):
+            wrong = (
+                self.fault == "wrong-fork-lfs"
+                and self.prefix == "restart.verify"
+                and project == "fork"
+            )
+            options = dict(lfs_head=self.head, wrong_lfs=wrong) if self.with_lfs else {}
+            snapshot = graph[key] = self.client.clone(repo, **options)
+            self.record(key, "W03", "observed")
+            self.check(
+                snapshot=d.matches(
+                    snapshot,
+                    dict(head=self.head, content_sha256=ledger.digest(d.PROOF), pointer=True),
+                )
+            )
+            if not self.with_lfs:
+                continue
+            label = project + ".lfs.client"
+            fetch = snapshot.get("lfs")
+            if fetch is None:
+                self.record(label, "W03", "blocked")
+                continue
+            ledger.fields(fetch, ("repository", "fetch", "fsck", "size", "sha256"))
+            self.record(label, "W03", "observed")
+            self.rows[-1].update(fetch, head=snapshot["head"])
+            actual = fetch["repository"]
+            self.check(
+                fetch=d.matches(fetch, dict(fetch=0)),
+                fsck=d.matches(fetch, dict(fsck=0)),
+                bytes=d.matches(fetch, dict(size=len(d.BLOB), sha256=ledger.digest(d.BLOB))),
+                project=d.matches(
+                    graph[project],
+                    dict(
+                        id=self.copy if project == "fork" else self.pid,
+                        path_with_namespace=repo,
+                        http_url_to_repo=f"{self.client.base}/{repo}.git",
+                    ),
+                ),
+                repository=d.matches(graph[project], dict(path_with_namespace=actual)),
+            )
 
     def verify(self, prefix, index):
         self.prefix = prefix
@@ -295,15 +363,7 @@ class Journey:
         )
         listing = self.one(self.api("forks", "W03", "forks", pid))
         self.check(copy=d.matches(listing, dict(id=self.copy, path_with_namespace=d.FORK)))
-        for key, repo in (("clone", path), ("fork.clone", d.FORK)):
-            graph[key] = self.client.clone(repo)
-            self.record(key, "W03", "observed")
-            self.check(
-                snapshot=d.matches(
-                    graph[key],
-                    dict(head=self.head, content_sha256=ledger.digest(d.PROOF), pointer=True),
-                )
-            )
+        self.snapshots(graph, path)
         self.lfs(path, "download")
         for key, name, domain in (("pipeline", "pipelines", "W07"), ("job", "jobs", "W07R")):
             item = graph[key] = self.one(self.api(name, domain, name, pid))

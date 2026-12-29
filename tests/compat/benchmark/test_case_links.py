@@ -166,6 +166,25 @@ class DirectTests(unittest.TestCase):
         profile, calls = self.convert()
         self.assertEqual([route for route, _, _ in links.complete(profile, calls)], [ROUTE])
 
+        plan = [["edit.readback", "owner", ROUTE, 200],
+                ["null.put", "owner", "PUT /projects/:id", None],
+                ["null.readback", "owner", ROUTE, 200],
+                ["off.readback", "owner", ROUTE, 200]]
+        pin = (*links.DIRECT["projects"][:3], ledger.digest(ledger.encode(plan)))
+        rows = [(n, dict(selector=s, id=k, step="http", state="called", current=True))
+                for n, (s, _, k, _) in enumerate(plan, 1)]
+        for review in ({}, {"review": "unconfirmed-null-semantics"}, {"review": "approved"}):
+            steps = [dict(selector=s, role=r, route=k, expected_status=c,
+                          **(review if s.startswith("null.") else {})) for s, r, k, c in plan]
+            with self.subTest(review=review), patch.dict(links.DIRECT, projects=pin):
+                profile, indexed = links.direct("projects", {"steps": steps}, rows)
+                self.assertEqual([c["case_id"] for c in profile], ["w02.edit.readback", "w02.off.readback"])
+                self.assertEqual([c["steps"][0]["kind"] for c in profile], ["readback", "readback"])
+                self.assertEqual([lines for _, _, lines in links.complete(profile, indexed)], [[1], [4]])
+                self.assertEqual([r["state"] for _, r in rows], ["called"] * 4)
+                with self.assertRaisesRegex(ValueError, "incomplete direct index"):
+                    links.direct("projects", {"steps": steps}, rows[:1] + rows[3:])
+
 
 class RunnerTests(unittest.TestCase):
     def test_protocol_actors_are_not_guest_reads(self):
@@ -185,14 +204,17 @@ class RunnerTests(unittest.TestCase):
 
     def test_pipeline_is_owned_by_w07_and_claims_are_writes(self):
         plan = [["queued", "owner", "GET /projects/:id/pipelines/:pipeline_id", 200],
-                ["busy", "anonymous", "POST /jobs/request", 204]]
+                ["busy", "anonymous", "POST /jobs/request", 204],
+                ["running", "owner", "GET /projects/:id/jobs/:job_id", 200],
+                ["recovered", "owner", "GET /projects/:id/jobs/:job_id", 200],
+                ["recovered-prefix", "owner", "GET /projects/:id/jobs/:job_id/trace", 200]]
         data = dict(steps=[dict(selector=s, role=r, route=k, expected_status=c) for s, r, k, c in plan])
         calls = [(n, dict(selector=s, id=k, step="http")) for n, (s, _, k, _) in enumerate(plan, 1)]
         pin = (*links.DIRECT["runner"][:3], ledger.digest(ledger.encode(plan)))
         with patch.dict(links.DIRECT, runner=pin):
             profile, rows = links.direct("runner", data, calls)
-        self.assertEqual(len(profile), 1)
-        self.assertEqual(rows[0][0], 2)
+        self.assertEqual([line for line, _ in rows], [2, 3, 4, 5])
+        self.assertEqual([c["steps"][0]["kind"] for c in profile], ["write", "read", "readback", "readback"])
         self.assertEqual(profile[0]["role"], "runner-token")
         self.assertEqual(profile[0]["steps"], [dict(id="http", kind="write")])
 
@@ -205,6 +227,35 @@ class SnapshotTests(unittest.TestCase):
                     steps=[dict(selector=s, route=k, status=200) for s, k in plan])
         calls = [(n, dict(selector=s, id=k, step="http")) for n, (s, k) in enumerate(plan, 1)]
         return data, calls, ledger.digest(ledger.encode(plan))
+
+    def test_reviewed_series_admin_snapshot(self):
+        data, calls, digest = self.settings()
+        data["driver_sha"] = links.ADMIN_SERIES_REV
+        with patch.object(links, "ADMIN_PLAN", digest):
+            profile, _ = links.admin_profile(data, calls)
+        self.assertEqual(profile[1]["role"], "member")
+
+    def test_extended_membership_does_not_infer_authority_from_fixture_names(self):
+        plan = [["before", "maintainer", ROUTE, 404],
+                ["null.put", "owner", "PUT /projects/:id", None],
+                ["null.readback", "owner", ROUTE, 200],
+                ["restart.after", "outsider", ROUTE, 200]]
+        fingerprint = ledger.digest(ledger.encode(plan))
+        data = dict(steps=[dict(selector=s, role=r, route=k, expected_status=status)
+                           for s, r, k, status in plan])
+        calls = [(n, dict(selector=s, id=k, step="http", current=True,
+                          state="blocked" if s == "restart.after" else "called"))
+                 for n, (s, _, k, _) in enumerate(plan, 1)]
+        with patch.dict(links.W02_PLANS, {fingerprint: ("lifecycle", "mixed")}):
+            profile, rows = links.direct("projects", data, calls)
+            self.assertEqual([x["role"] for x in profile], ["fixture-maintainer", "fixture-outsider"])
+            self.assertEqual({x["config"] for x in profile}, {"lifecycle"})
+            self.assertEqual(len(list(links.complete(profile, rows))), 1)
+            with self.assertRaisesRegex(ValueError, "changed direct plan"):
+                links.direct("planning", data, calls)
+            data["steps"][0]["role"] = "owner"
+            with self.assertRaisesRegex(ValueError, "changed direct plan"):
+                links.direct("projects", data, calls)
 
     def test_operator_role_comes_from_script_not_http_status(self):
         data, calls, digest = self.settings()
@@ -240,6 +291,12 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual({case["role"] for case in profile}, {"reporter", "outsider", "anonymous"})
         self.assertEqual(sum(case["steps"][0]["kind"] == "write" for case in profile), 3)
 
+    def test_previous_wiki_driver_keeps_its_bindings(self):
+        data, rows = self.wiki()
+        data["implementation_sha256"] = links.adapters.PREVIOUS_WIKI_SHA
+        profile, indexed = links.wiki_profile(data, rows)
+        self.assertEqual(len(list(links.complete(profile, indexed))), 9)
+
     def test_wiki_unobserved_denial_never_counts_as_called(self):
         data, rows = self.wiki()
         rows[0][1].update(state="blocked")
@@ -261,6 +318,51 @@ class SnapshotTests(unittest.TestCase):
                 calls.append(calls[-1])
             with self.assertRaises(ValueError):
                 links.wiki_profile(data, calls)
+
+
+class ContributorTests(unittest.TestCase):
+    def trace(self):
+        domain, route = links.journey_scope.ROUTES["remove"]
+        entry = dict(client="core", selector="restart.remove.43", role="owner",
+                     domain=domain, id=route, response="success")
+        return dict(current=True, driver_sha=SOURCE, observations=[entry],
+                    comparison=dict(journey_only=[route]))
+
+    def test_exact_core_observation_and_required_legs(self):
+        data = self.trace()
+        key = data["observations"][0]["id"]
+        grouped, active = {}, set()
+        links.supplement(data, BINARY, grouped, active)
+        self.assertEqual(active, {("rest", key)})
+        [(spec, proof)] = grouped[key]
+        self.assertEqual(spec["steps"], [dict(id="http", kind="write")])
+        self.assertEqual(spec["legs"], list(ledger.LEGS))
+        self.assertEqual(proof["report_sha256"], BINARY)
+        self.assertEqual(proof["observation"], 1)
+
+    def test_current_overlap_does_not_vote_twice(self):
+        data = self.trace()
+        data["comparison"]["journey_only"] = []
+        grouped, active = {}, set()
+        links.supplement(data, BINARY, grouped, active)
+        self.assertEqual((grouped, active), ({}, set()))
+
+    def test_undisclosed_overlap_and_stale_build(self):
+        data = self.trace()
+        key = data["observations"][0]["id"]
+        for grouped, active in (({key: []}, set()), ({}, {("rest", key)})):
+            with self.assertRaisesRegex(ValueError, "overlapping"):
+                links.supplement(data, BINARY, grouped, active)
+        with self.assertRaisesRegex(ValueError, "historical"):
+            links.supplement(dict(data, current=False), BINARY, {}, set())
+
+    def test_browser_role_or_selector_substitution(self):
+        for change in (dict(client="browser"), dict(role="reporter"), dict(response="access_denied"),
+                       dict(domain="W04"), dict(selector="restart.related_mrs.43")):
+            data = self.trace()
+            data["observations"][0].update(change)
+            with self.assertRaises(ValueError):
+                links.supplement(data, BINARY, {}, set())
 
 
 if __name__ == "__main__":

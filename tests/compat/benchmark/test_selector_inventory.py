@@ -1,11 +1,14 @@
 """Offline selector attribution and denominator controls."""
 
+from copy import deepcopy
 import json
 from pathlib import Path
 import tempfile
 import unittest
 
 import ledger
+import rest_local
+import rest_requests
 import selector_inventory as s
 import selector_inventory_formats as f
 import users
@@ -45,7 +48,94 @@ def profile():
     )
 
 
+def repository_report():
+    data = report()
+    del data["requested_routes"], data["steps"]
+    rows = []
+    for case, role, _, spec, address in rest_local.requests("1" * 40, 1):
+        key, _ = rest_requests.CASES[case]
+        row = dict(id=key, role=role, route=address, step=spec["id"], status=spec["status"],
+                   schema_valid=True if "/schema_valid" in spec["fields"] else None, differences=[])
+        if spec["status"] >= 400:
+            row["observed_error"] = spec["fields"]["/body"]["value"] or "other"
+        rows.append(row)
+    return dict(data, mode="single_engine", routes=list(rest_requests.ROUTES), format_version=1,
+                request_plan_sha256=rest_local.request_plan_sha256(), postgres="17.12", commit="1" * 40,
+                initial=rows, reloaded=deepcopy(rows), unchanged=True, outcome="local_match")
+
+
 class TestSelectors(unittest.TestCase):
+    def test_t02_restart_and_extra_roles_are_distinct(self):
+        data = repository_report()
+        parsed = f.parse("rest", data)
+        self.assertEqual(len(parsed["declared"]), 10)
+        self.assertEqual(len(parsed["steps"]), 110)
+        self.assertEqual(len({(r["selector"], r["step"]) for r in parsed["steps"]}), 110)
+        self.assertEqual(sum(r["state"] == "called" for r in parsed["steps"]), 110)
+        self.assertEqual(sum(r["local_difference"] for r in parsed["steps"]), 0)
+        self.assertEqual(sum(".maintainer." in r["selector"] for r in parsed["steps"]), 4)
+        self.assertEqual(sum(r["selector"].endswith(".id") for r in parsed["steps"]), 4)
+
+    def test_t02_legacy_driver_and_version_pins(self):
+        data = repository_report()
+        for change in (dict(format_version=True), dict(format_version=2),
+                       dict(request_plan_sha256="b" * 64), dict(routes=data["routes"][::-1]),
+                       dict(mock=True), dict(unchanged=1), dict(outcome="difference")):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                f.parse("rest", data | change)
+        del data["format_version"], data["request_plan_sha256"]
+        with self.assertRaises(ValueError):
+            f.parse("rest", data)
+        data["driver_sha"] = "af47d8ef7614ef75fa40ed140b07397af92da39e"
+        self.assertEqual(len(f.parse("rest", data)["steps"]), 110)
+
+    def test_t02_missing_reordered_or_relabelled_call(self):
+        for phase in ("initial", "reloaded"):
+            data = repository_report()
+            data.update(unchanged=False, outcome="difference")
+            for mutation in (lambda rows: rows.pop(), lambda rows: rows.reverse(),
+                             lambda rows: rows.append(rows[0]), lambda rows: rows[0].update(role="outsider"),
+                             lambda rows: rows[0].update(step="last"), lambda rows: rows[0].update(route="id"),
+                             lambda rows: rows[0].update(id=rest_requests.HEAD), lambda rows: rows[0].pop("status"),
+                             lambda rows: rows[0].update(status=True), lambda rows: rows[0].update(status="blocked"),
+                             lambda rows: rows[0].update(status=404), lambda rows: rows[0].update(schema_valid=False),
+                             lambda rows: rows[0].update(differences=["/invalid"]),
+                             lambda rows: rows[0].update(mock=True)):
+                changed = deepcopy(data)
+                mutation(changed[phase])
+                with self.subTest(phase=phase), self.assertRaises(ValueError):
+                    f.parse("rest", changed)
+
+    def test_t02_difference_remains_a_call_and_old_binary_is_historical(self):
+        data = repository_report()
+        data["reloaded"][0]["differences"] = ["/headers/link"]
+        with self.assertRaises(ValueError):
+            f.parse("rest", data)
+        data.update(unchanged=False, outcome="difference")
+        routes = dict.fromkeys(data["routes"], "W03")
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work)
+            (folder / "rest-v1.json").write_bytes(ledger.encode(data))
+            current, rows, steps = s.collect(routes, folder, "1" * 40, "2" * 64)
+            self.assertEqual(current["counts"], {"current_called": 10})
+            self.assertEqual(current["reports"][0]["local_differences"], 1)
+            self.assertEqual(sum(row["current_steps"] for row in rows), 110)
+            self.assertEqual([r["step"] for r in steps if r["local_difference"]], ["reloaded.first"])
+            self.assertEqual(current["behavioral_passes"], 0)
+            old, _, _ = s.collect(routes, folder, "1" * 40, "3" * 64)
+            self.assertEqual(old["counts"], {"historical_called": 10})
+            self.assertEqual(old["current_states"], {})
+            (folder / "rest.json").write_bytes(ledger.encode(data))
+            with self.assertRaises(ValueError):
+                s.collect(routes, folder, "1" * 40, "2" * 64)
+
+    def test_optional_t02_preserves_earlier_indexes(self):
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work)
+            (folder / "projects.json").write_bytes(ledger.encode(report()))
+            summary, _, _ = s.collect({A: "W01"}, folder, "1" * 40, "2" * 64)
+            self.assertNotIn("rest", summary["absent_modules"])
+
     def test_exact_identity(self):
         data = report()
         data["steps"].append(dict(route="GET /users/:other", selector="other", status=200))
@@ -179,6 +269,20 @@ class TestSelectors(unittest.TestCase):
         )
         with self.assertRaises(ValueError):
             f.parse("users", users_data, review[:1])
+
+    def test_reviewed_wiki_clients_preserve_denial_observations(self):
+        client = Path(__file__).with_name("collaboration_wiki.py")
+        self.assertEqual(ledger.digest(client.read_bytes()), f.WIKI_SHA)
+        data = dict(selectors=list(f.WIKI))
+        for phase in ("initial", "revised", "restart"):
+            data[phase] = dict(reporter_post=403, private_outsider_get=404, anonymous_get=404)
+        for sha in (f.WIKI_SHA, f.PREVIOUS_WIKI_SHA):
+            data["implementation_sha256"] = sha
+            steps = f.parse("wiki", data)["steps"]
+            self.assertEqual(len(steps), 9)
+            self.assertEqual({row["state"] for row in steps}, {"called"})
+        data["implementation_sha256"] = "0" * 64
+        self.assertEqual(f.parse("wiki", data)["steps"], [])
 
     def test_wiki_declaration_vs_saved_status(self):
         data = dict(

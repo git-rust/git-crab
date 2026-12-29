@@ -1,7 +1,9 @@
 pub(crate) mod pages;
 pub(super) mod write;
 
-use super::{Pagination, Project, bad_request, readable_repository};
+use super::{
+    Pagination, Project, bad_request, parameter_error, project_error, readable_repository,
+};
 use crate::{
     App,
     access::{Permission, WebResult, internal, missing},
@@ -11,7 +13,7 @@ use crate::{
 use axum::{
     extract::{FromRequest, OriginalUri, Path, Query, Request, State},
     http::{HeaderMap, StatusCode},
-    response::Response,
+    response::{IntoResponse, Response},
 };
 use chrono::{DateTime, SecondsFormat};
 use regex::RegexBuilder;
@@ -400,7 +402,17 @@ pub(super) async fn branches(
     Path(id): Path<String>,
     Query(q): Query<RefQuery>,
 ) -> WebResult<Response> {
-    let (project, repo) = readable_repository(&app, &headers, &id).await?;
+    let (project, repo) = readable_repository(&app, &headers, &id)
+        .await
+        .map_err(project_error)?;
+    // CE distinguishes non-integer input from an integer outside the allowed range.
+    if q.pagination
+        .per_page
+        .as_deref()
+        .is_some_and(|s| s.parse::<i64>().is_err())
+    {
+        return Ok(parameter_error("per_page is invalid").into_response());
+    }
     let page = q.pagination.validate()?;
     let sort = branch_sort(q.sort.as_deref().unwrap_or("name_asc"))?;
     let items = references(&repo, "refs/heads/", sort, q.search.as_deref()).await?;

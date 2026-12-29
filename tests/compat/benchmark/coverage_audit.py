@@ -15,6 +15,7 @@ import ledger
 import publication
 import scoring
 import selector_inventory
+import selector_inventory_formats as adapters
 import users
 
 
@@ -68,6 +69,10 @@ def real_transport(data):
 
 def adapter(module, data):
     real_transport(data)
+    if module == "rest":
+        selector_inventory.pins(module, data)
+        adapters.repository(data)
+        return "t02-http"
     ledger.require(module in selector_inventory.MODULES and module != "oci", "no REST adapter")
     if module == "runner":
         ledger.require(data["executor"] == "none" and data["runner"] == "protocol-only",
@@ -145,10 +150,15 @@ def selectors(summary, clients, raw, source, binary):
             status = step["http_status"]
             ledger.require(type(status) is int and 200 <= status <= 599, "missing response")
             modules[report["module"]] += 1
-            live[key].append(dict(line=line, report=step["name"], client=clients[step["name"]],
-                                  case=step["selector"], step=step["step"]))
+            ref = dict(line=line, report=step["name"], client=clients[step["name"]],
+                       case=step["selector"], step=step["step"])
+            if report["module"] == "rest":
+                ledger.require(type(step.get("local_difference")) is bool, "missing T02 outcome")
+                ref["local_difference"] = step["local_difference"]
+            live[key].append(ref)
+    expected = set(selector_inventory.MODULES) | {r["module"] for r in reports.values()}
     return dict(live=live, historical=past, incomplete=incomplete,
-                empty_modules=sorted(set(selector_inventory.MODULES) - modules.keys()),
+                empty_modules=sorted(expected - modules.keys()),
                 current_steps=modules)
 
 
@@ -200,6 +210,8 @@ def assess(row, index, ce_source):
     if active:
         item["local_http"] = active
         blockers.append("local_only")
+        if any(s.get("local_difference") for s in active):
+            blockers.append("local_difference")
         if not row["scenario_ids"] or not set(row["scenario_ids"]) <= {s["case"] for s in active}:
             blockers.append("no_bound_case")
     else:

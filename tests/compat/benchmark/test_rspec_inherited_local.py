@@ -131,6 +131,49 @@ class InheritedLocal(unittest.TestCase):
         self.read("restart")
         self.assertEqual(runner.verdict(self.report), "difference")
 
+    def test_difference_cannot_hide_missing_later_observations(self):
+        self.simulate(404)
+        self.read("initial")
+        self.read("restart")
+        last = self.report["cases"][self.names[123]]
+        for obj, key in ((last, "reads"), (last, "restart"), (last["reads"]["path"], "main"),
+                         (self.report, "stable_refs")):
+            with self.subTest(key=key), patch.dict(obj), self.assertRaises((ValueError, KeyError)):
+                del obj[key]
+                runner.verdict(self.report)
+
+    def test_invalid_observations_are_not_comparable(self):
+        self.simulate()
+        self.read("initial")
+        self.read("restart")
+        row = self.report["cases"][self.names[45]]
+        for obj, key, value in ((row, "expected", 403), (row, "status", 201.0),
+                                (row, "reason", "not_found"), (row, "initial", 1),
+                                (row["reads"]["id"], "project_status", 200.0),
+                                (row["reads"]["path"], "main", None),
+                                (self.report, "stable_refs", "true")):
+            with self.subTest(key=key), patch.dict(obj, {key: value}), self.assertRaises(ValueError):
+                runner.verdict(self.report)
+
+    def test_earlier_failed_read_does_not_skip_the_second_path(self):
+        self.simulate()
+        self.read("initial")
+        self.read("restart")
+        checks = self.report["cases"][self.names[45]]["reads"]
+        checks["id"]["main"] = False
+        del checks["path"]["branch_status"]
+        with self.assertRaises((KeyError, ValueError)):
+            runner.verdict(self.report)
+
+    def test_denial_flag_cannot_override_the_recorded_message(self):
+        self.simulate()
+        self.read("initial")
+        self.read("restart")
+        row = self.report["cases"][self.names[123]]
+        for value in ("not_found", "forbidden", "unknown", None):
+            with self.subTest(value=value), patch.dict(row, reason=value), self.assertRaises(ValueError):
+                runner.verdict(self.report)
+
     def test_absence_or_change_cannot_pass(self):
         self.simulate()
         self.read("initial")

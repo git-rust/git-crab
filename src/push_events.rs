@@ -249,6 +249,7 @@ async fn process(app: &App, repo: &Repo, path: &Path, event: Push) -> Result<()>
                     open_merge_requests: None,
                 },
                 event.skip_ci,
+                !review_targets.is_empty(),
             )
             .await?;
             if !event.tag {

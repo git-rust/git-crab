@@ -9,6 +9,7 @@ import sys
 import ce_sources as ce
 import inventory
 import ledger
+import ui_topic as topic
 
 SIZES = {"desktop": (1440, 900), "mobile": (390, 844)}
 CLIENTS = [
@@ -170,6 +171,15 @@ def catalog(selected, web):
                     item["assertions"].append("page_script")
                 if key in ("wiki/page", "repository/text"):
                     item["assertions"].append("visible_unobstructed_anchor")
+                if key == topic.STATE:
+                    item.update(
+                        status="local_probe",
+                        local_dataset=topic.DATASET,
+                        variants=list(topic.CASES),
+                    )
+                    item["assertions"].extend(
+                        ["pagination", "filter", "anonymous_visibility", "localization"]
+                    )
             yield item
 
 
@@ -273,7 +283,13 @@ def main():
     parser.add_argument("--scope", type=Path, required=True)
     parser.add_argument("--ce-source", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--local", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--local", action="store_true")
+    mode.add_argument(
+        "--local-topics",
+        action="store_true",
+        help="probe the anonymous project topic directory",
+    )
     args = parser.parse_args()
     ledger.require(
         not args.out.resolve().is_relative_to(inventory.ROOT),
@@ -292,6 +308,7 @@ def main():
         scope_gitcrab_sha=scope["gitcrab_sha"],
         catalog_sha256=ledger.digest(raw),
         status=Counter(row["status"] for row in rows),
+        observed_web_states={},
         without_page_script=sum(entry(s) is None for s in web.values()),
         paired=0,
         behavioral_passes=0,
@@ -301,19 +318,39 @@ def main():
         local="not_requested",
     )
     path = args.out / "ui.json"
-    if args.local:
+    if args.local or args.local_topics:
         report["local"] = "incomplete"
         path.write_bytes(ledger.encode(report))
         from ui_browser import run
 
-        report["local"] = evaluate(run(args.out, CLIENTS), web, scope)
+        if args.local_topics:
+            report["topic_source"] = topic.sources(args.ce_source, web[topic.STATE])
+            data = run(args.out, CLIENTS, topic_source=report["topic_source"])
+            failed = topic.evaluate(data, CLIENTS, scope["plan_sha256"])
+            report.update(
+                local=data,
+                component_votes=0,
+                outcome="difference" if failed else "local_match",
+                ce_copy_differences=Counter(
+                    key
+                    for row in data["observations"]
+                    for step in ("opened", "refreshed")
+                    for key in row[step].get("ce_copy_differences", [])
+                ),
+            )
+        else:
+            report["local"] = evaluate(run(args.out, CLIENTS), web, scope)
+        report["observed_web_states"] = Counter(
+            row["id"] for row in report["local"]["observations"]
+        )
     path.write_bytes(ledger.encode(report))
     print(report["status"])
+    return int(report.get("outcome") == "difference")
 
 
 if __name__ == "__main__":
     try:
-        main()
+        sys.exit(main())
     except Exception as exc:
         print("UI diagnostic incomplete", type(exc).__name__, file=sys.stderr)
-        sys.exit(1)
+        sys.exit(2 if "--local-topics" in sys.argv else 1)

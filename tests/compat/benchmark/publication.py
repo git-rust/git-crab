@@ -4,7 +4,6 @@ import csv
 import io
 import json
 from pathlib import Path
-import re
 import sys
 
 import ingest
@@ -27,15 +26,22 @@ def table(headers, rows):
     return stream.getvalue().encode()
 
 
-def public_summary(report, receipt):
+def provenance(run):
+    # The ledger validates all revision/digest shapes. Runtime identifiers may contain private labels.
+    keys = ("driver_sha", "image_sha256", "machine_sha256", "config_sha256", "fixture_sha256", "plan_sha256")
+    return dict(driver="contract", **{k: run[k] for k in keys},
+                **{k: alias(run[k]) for k in ("run_id", "runtime", "clock", "fixture_seed")})
+
+
+def public_summary(report, receipt, run):
     # Never export arbitrary labels, request URLs, field values, or text supplied by a driver.
     approved = ("version", "ce_version", "ce_sha", "gitcrab_sha", "binary_sha256",
                 "scope_sha256", "profile_sha256", "lock_sha256", "provisional",
                 "execution", "full", "directions", "decisions")
     summary = {k: report[k] for k in approved}
-    summary.update(receipt=receipt, review={alias(k): v for k, v in report["review"].items()},
-                   domains={k if re.fullmatch("W[0-9]{2}[A-Z]?", k) else alias(k): v
-                            for k, v in report["domains"].items()},
+    summary.update(receipt=receipt, provenance=provenance(run),
+                   review={alias(k): v for k, v in report["review"].items()},
+                   domains={report_details.public_domain(k): v for k, v in report["domains"].items()},
                    performance="not_evaluated", transfer_integrity="not_evaluated",
                    blockers=len(report["blockers"]))
     ledger.require(summary["decisions"]["release"] is False, "HTTP evidence cannot grant release")
@@ -50,6 +56,9 @@ def markdown(data):
              else "See the separate serial performance decision below.", "",
              f"GitLab FOSS {data['ce_version']} at `{data['ce_sha']}`",
              f"GitCrab at `{data['gitcrab_sha']}`", f"Ledger `{data['receipt']}`", "",
+             "## Run and environment", "",
+             *(f"- {name} `{value}`" for name, value in data["provenance"].items()), "",
+             "## Results", "",
              "| Scope | Required | Matched | Different | Unresolved | Confirmed | Resolved | Among resolved |",
              "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
     groups = {"All required legs": data["full"], **data["directions"]}
@@ -68,8 +77,8 @@ def markdown(data):
     return "\n".join(lines).encode() + extra + history
 
 
-def render(report, receipt, performance=None, comparison=None, *, details):
-    summary = public_summary(report, receipt)
+def render(report, receipt, performance=None, comparison=None, *, details, run):
+    summary = public_summary(report, receipt, run)
     extra = {"differences.csv": table(report_details.COLUMNS, details),
              "details.html": report_details.page(details)}
     if comparison is not None:
@@ -136,7 +145,7 @@ def rebuild(directory, receipt, scope, rules, lock, *, serial=None, serial_lock=
     if any(v is not None for v in inputs):
         ledger.require(all(inputs), "missing serial input")
         performance = serial_report.evaluate(run, ingest.read(serial), serial_lock, serial_receipt)
-    return render(report, receipt, performance, comparison, details=details)
+    return render(report, receipt, performance, comparison, details=details, run=run)
 
 
 def check(directory, files):
@@ -145,8 +154,7 @@ def check(directory, files):
                    "report does not reproduce")
 
 
-def main(argv=None):
-    cli = argparse.ArgumentParser(description=__doc__)
+def arguments(cli):
     cli.add_argument("mode", choices=("write", "verify"))
     for name in ("ledger", "scope", "rules", "out"):
         cli.add_argument("--" + name, type=Path, required=True)
@@ -157,17 +165,26 @@ def main(argv=None):
     cli.add_argument("--serial-receipt")
     for name in ("ledger", "scope", "rules", "receipt", "lock"):
         cli.add_argument("--previous-" + name, type=str if name in ("receipt","lock") else Path)
+
+
+def from_args(args):
+    prior = (args.previous_ledger, args.previous_receipt, args.previous_scope, args.previous_rules,
+             args.previous_lock)
+    previous = None
+    if any(value is not None for value in prior):
+        ledger.require(all(prior), "incomplete previous evidence")
+        previous = (*prior[:3], ingest.read(args.previous_rules), args.previous_lock)
+    return rebuild(args.ledger, args.receipt, args.scope, ingest.read(args.rules), args.lock,
+                    serial=args.serial, serial_lock=args.serial_lock, serial_receipt=args.serial_receipt,
+                    previous=previous)
+
+
+def main(argv=None):
+    cli = argparse.ArgumentParser(description=__doc__)
+    arguments(cli)
     args = cli.parse_args(argv)
     try:
-        prior = (args.previous_ledger, args.previous_receipt, args.previous_scope, args.previous_rules,
-                 args.previous_lock)
-        previous = None
-        if any(value is not None for value in prior):
-            ledger.require(all(prior), "incomplete previous evidence")
-            previous = (*prior[:3], ingest.read(args.previous_rules), args.previous_lock)
-        files = rebuild(args.ledger, args.receipt, args.scope, ingest.read(args.rules), args.lock,
-                        serial=args.serial, serial_lock=args.serial_lock, serial_receipt=args.serial_receipt,
-                        previous=previous)
+        files = from_args(args)
         if args.mode == "write":
             args.out.mkdir(mode=0o700)
             for name, content in files.items():

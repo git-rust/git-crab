@@ -1,4 +1,4 @@
-"""T02 static REST v4 register and private branch contract replay. No HTTP client."""
+"""T02 static REST v4 register and private repository contract replay. No HTTP client."""
 
 import argparse
 from collections import Counter, defaultdict
@@ -14,6 +14,7 @@ import ce_sources
 import inventory
 import ledger
 import rest_branches as branches
+import rest_requests as plan
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import rest_contract_catalog as catalog
@@ -29,13 +30,24 @@ def git_blob(repo, rev, path):
 
 
 def check_ce(checkout):
-    """Check exact mount and route, schema closure and the source of the F01 anchor."""
+    """Check the repository reads, fixture schemas and source of the F01 anchor."""
     entries = ce_sources.tree(checkout)
-    anchors = [("lib/api/api.rb", 255, "mount ::API::Branches"),
-               ("lib/api/branches.rb", 81, "get ':id/repository/branches', urgency: :low do")]
-    for path, line, text in anchors:
-        if git_blob(checkout, ledger.CE, path).decode().splitlines()[line - 1].strip() != text:
-            raise ValueError("unexpected CE branch route")
+    anchors = {
+        "api": {255: "mount ::API::Branches", 274: "mount ::API::Commits"},
+        "branches": {81: "get ':id/repository/branches', urgency: :low do",
+                     115: "resource ':id/repository/branches/:branch', requirements: BRANCH_ENDPOINT_REQUIREMENTS do",
+                     126: "head do", 138: "get '/', urgency: :low do"},
+        "commits": {294: "get ':id/repository/commits', urgency: :low do"},
+    }
+    commit_routes = {454: ("", " do"), 478: ("/diff", ", urgency: :low do"), 502: ("/comments", " do"),
+                     527: ("/sequence", " do"), 679: ("/refs", ", urgency: :low do"), 811: ("/merge_requests", ",")}
+    for line, (suffix, tail) in commit_routes.items():
+        anchors["commits"][line] = (f"get ':id/repository/commits/:sha{suffix}', "
+                                    f"requirements: ::API::COMMIT_ENDPOINT_REQUIREMENTS{tail}")
+    for name, lines in anchors.items():
+        source = git_blob(checkout, ledger.CE, f"lib/api/{name}.rb").decode().splitlines()
+        if any(source[line - 1].strip() != text for line, text in lines.items()):
+            raise ValueError("unexpected CE repository route")
     for name, spec in branches.schemas().items():
         path = "spec/fixtures/api/schemas/public_api/v4/" + name
         actual = ledger.decode(git_blob(checkout, ledger.CE, path))
@@ -43,7 +55,7 @@ def check_ce(checkout):
             if "required" in obj:
                 obj["required"].sort()
         if ledger.encode(actual) != ledger.encode(spec):
-            raise ValueError("unexpected branch schema")
+            raise ValueError("unexpected repository schema")
     return entries["lib/api/api.rb"]
 
 
@@ -106,7 +118,7 @@ def reconcile(scope, rows, capture, assignments, mount):
 
 
 def index(directory, checkout, e8):
-    scope = ledger.check_inventory(directory, branches.profile())
+    scope = ledger.check_inventory(directory, plan.profile())
     locked = locked_rows(directory, scope)
     base, _ = inventory.catalogs({})
     wanted = {(kind, k) for kind, keys in base.items() if inventory.EXPECTED[kind][1] is not None for k in keys}
@@ -139,43 +151,52 @@ def index(directory, checkout, e8):
                          db_swap=sorted(cases[row["matrix_id"]]), indirect=indirect,
                          rust="mounted" if signature in common else "dispatcher" if indirect else "not_found",
                          required_legs=row["required_legs"], scenario_ids=row["scenario_ids"],
-                         adapter="rest_branches" if key == branches.ROUTE else None))
+                         adapter="rest_branches" if key in plan.ROUTES else None))
     return scope, locked, rows, ledger.digest(matrix)
 
 
 def bound(row):
-    return (row["exclusion"] is None
-            and all(row.get(k) == v for k, v in branches.review().items()))
+    route = row["id"]
+    return (route in plan.ROUTES and row["exclusion"] is None
+            and all(row.get(k) == v for k, v in plan.review(route).items()))
 
 
-def capture(directory, run, get, out):
+def capture(directory, run, request, out):
     """Run the reviewed diagnostic profile through a lab-owned, role-aware transport."""
-    workload = branches.profile()
+    workload = plan.profile()
     scope = ledger.check_inventory(directory, workload)
     ledger.validate_run(run, scope, workload)
     rows = locked_rows(directory, scope)
-    row = rows.get(branches.ROUTE)
-    if (rows.keys() != set(inventory.catalogs({})[0]["rest"]) or not bound(row)
-            or row["matrix_id"] != inventory.normalize(branches.ROUTE)
-            or row["route_catalog"] != CAPTURE or row["required_legs"] != list(ledger.LEGS)
-            or row["disposition"] != "required" or row["suite"] != "T02"
-            or scope["inputs"][CAPTURE] != CAPTURE_SHA):
-        raise ValueError("unapproved T02 binding")
+    if (rows.keys() != set(inventory.catalogs({})[0]["rest"]) or scope["inputs"][CAPTURE] != CAPTURE_SHA):
+        raise ValueError("unexpected T02 inventory")
+    for route in plan.ROUTES:
+        row = rows[route]
+        if (not bound(row) or row["matrix_id"] != inventory.normalize(route)
+                or row["route_catalog"] != CAPTURE or row["required_legs"] != list(ledger.LEGS)
+                or row["disposition"] != "required" or row["suite"] != "T02"):
+            raise ValueError("unapproved T02 binding")
     if out.exists() or out.is_symlink():
         raise ValueError("destination already exists")
-    return ledger.seal(out, run, scope, workload, branches.collect(run["run_id"], get))
+    return ledger.seal(out, run, scope, workload, branches.collect(run["run_id"], request))
 
 
 def summary(scope, rows, digest, mapped, result=None):
-    if result is not None and not mapped:
-        raise ValueError("branch adapter absent from F01 review")
-    ids = [row["id"] for row in rows]
+    ids = {row["id"] for row in rows}
+    matched = set()
+    if result is not None:
+        cases = {item["case_id"]: item for item in result["cases"]}
+        if (mapped != plan.ROUTES.keys() or not mapped <= ids or cases.keys() != plan.CASES.keys()
+                or len(cases) != len(result["cases"])
+                or any(case["leg"] != "A" or case["attempt"] != 1 for case in cases.values())):
+            raise ValueError("incomplete T02 review or case set")
+        matched = {route for route in mapped if all(cases[name]["status"] == "match"
+                                                   for name in plan.review(route)["scenario_ids"])}
     phases = {}
     for leg in ledger.LEGS:
-        assigned = {branches.ROUTE} if leg == "A" and mapped else set()
-        matched = assigned if result and result["slice_match"] else set()
-        phases[leg] = {"unassigned": sorted(set(ids) - assigned), "slice_matches": sorted(matched),
-                       "uncovered": sorted(set(ids) - matched)}
+        assigned = mapped if leg == "A" else set()
+        covered = assigned & matched
+        phases[leg] = {"unassigned": sorted(ids - assigned), "slice_matches": sorted(covered),
+                       "uncovered": sorted(ids - covered)}
     return dict(ce_sha=scope["ce_sha"], gitcrab_sha=scope["gitcrab_sha"], plan_sha256=scope["plan_sha256"],
                 scope_approved=scope["approved"], capture_sha256=CAPTURE_SHA, db_cases_sha256=digest,
                 routes=len(rows), examples=sum(bool(r["ce_examples"]) for r in rows),
@@ -205,11 +226,12 @@ def main():
         origins = dict(reference=args.reference_origin, candidate=args.candidate_origin)
         result = branches.evaluate(args.bundle, args.receipt, scope, origins, args.commit)
         result.update(receipt=args.receipt, commit=args.commit)
-    report = summary(scope, rows, digest, bound(locked[branches.ROUTE]), result)
+    mapped = {route for route in plan.ROUTES if bound(locked[route])}
+    report = summary(scope, rows, digest, mapped, result)
     args.out.mkdir(mode=0o700)
     (args.out / "rest.jsonl").write_bytes(b"".join(ledger.encode(r) for r in rows))
-    (args.out / "review.jsonl").write_bytes(ledger.encode(branches.review()))
-    (args.out / "profile.json").write_bytes(ledger.encode(branches.profile()))
+    (args.out / "review.jsonl").write_bytes(b"".join(ledger.encode(plan.review(key)) for key in plan.ROUTES))
+    (args.out / "profile.json").write_bytes(ledger.encode(plan.profile()))
     (args.out / "status.json").write_bytes(ledger.encode(report))
     print("REST routes:", len(rows), "static:", dict(report["registrations"]), "behavioral passes: 0")
     return int(result is not None and not result["slice_match"])

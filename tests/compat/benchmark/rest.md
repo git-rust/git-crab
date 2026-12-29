@@ -1,10 +1,15 @@
-# REST v4 registration and the T02 branch contract
+# REST v4 registration and the T02 branch and commit contracts
 
 The [register](rest.py) reconciles all 1,544 exact method and template IDs with
 the CE 19.6.2 route capture, an [F01 lock](inventory.md), the pinned E8 export,
 the DB Swap case map and the Rust routes at the lock's GitCrab commit. The CE
 source pin is `1d622aeef067af01274e9569ac3760c8c15c7e1d`. Read all inputs
-from local files or Git objects. No service is contacted.
+from local files or Git objects. No service is contacted. The
+[registration export procedure](../README.md#rest-routes) uses
+`tools/ce/api/ce_routes.rb` from the pinned
+[compatibility helpers](https://github.com/git-rust/git-crab-compat/blob/e8a5aad39cfd9b90ae951d9daa8569bb7de272bd/api/ce_routes.rb).
+The offline register checks the exported fixture checksum and reads CE
+sources and schemas directly from the pinned FOSS commit.
 
 ## Build the register
 
@@ -24,12 +29,15 @@ python3 -B "$b/rest.py" --scope "$scope" --ce-source "$ce" --e8 "$e8" --out "$wo
   request spec references where located, E8 intent and static Rust dispatch
   hints. A dispatcher can still reject the operation. Missing static hits
   need live investigation. CE registration originates in the pinned capture,
-  without reloading Rails. Static checking of individual Ruby route definitions
-  in this adapter is limited to the branch listing.
-* `review.jsonl` proposes one F01 mapping. `profile.json` describes its three
-  role cases. Review the mapping and merge it once with other F01 reviews by
-  exact key. Do not edit the existing lock. Recompile from a clean checkout
-  of the intended candidate. An incomplete F01 lock exits 1 with blockers.
+  without reloading Rails. The adapter checks both mounts and ten Ruby
+  declarations for the repository reads below.
+* `review.jsonl` proposes ten F01 mappings. `profile.json` describes their 30
+  role cases. Review each mapping and merge it once with other F01 reviews by
+  exact key. Resolve duplicate proposals such as the W03 branch detail
+  contract before compiling. This profile requires all ten exact bindings.
+  A previous branch-only lock or receipt cannot supply the new observations.
+  Keep the existing lock and recompile from a clean candidate checkout.
+  An incomplete F01 lock exits 1 with blockers.
 * `status.json` lists the unassigned and uncovered IDs for this adapter in each
   phase. E8 registration and the legacy DB Swap map give no execution credit.
   Even a complete diagnostic slice records zero global behavioral passes.
@@ -41,37 +49,56 @@ python3 -B "$b/inventory.py" --ce-source "$ce" --e8 "$e8" \
 
 ## Run the read-only slice
 
-The [branch adapter](rest_branches.py) needs an isolated A pair, private
+The [repository adapter](rest_branches.py) needs an isolated A pair, private
 project `swap-lab/sample`, default branch `main` and exactly one other branch
-`zulu`, both at the same known synthetic commit. Use Reporter, authenticated
-nonmember and anonymous sessions. Set `use_new_branches_finder_api` and
+`zulu`. Both point at the same known, empty root commit. Use no tags, comments,
+pipelines or merge requests. Keep merge requests and the repository enabled.
+Use Reporter, authenticated nonmember and anonymous sessions.
+Set `use_new_branches_finder_api` and
 `branch_list_keyset_pagination` off and `only_positive_pagination_values` on.
 Confirm these preconditions independently on both instances before recording
 `fixture_ok`. Let the owning lab remove its disposable data. This adapter
 creates no project, identity, token or repository.
 
-The lab calls `rest.capture(reviewed_directory, run, get, bundle_directory)`.
+The lab calls `rest.capture(reviewed_directory, run, request, bundle_directory)`.
 Use `pathlib.Path` arguments, a fresh destination and [F02 run metadata](ledger.md)
 bound to the new scope, fixture, configuration and exact profile. Keep the
 returned receipt independently. The trusted callback
-`get(side, role, relative_target)` performs one GET against the selected
-disposable loopback origin with redirects disabled. Keep credentials inside
-the transport. Return an [F05 observation](oracle.md) with status, parsed
-JSON, contract headers, transport and setup flags, and observed effects.
+`request(side, role, relative_target, method)` performs one GET or HEAD against
+the selected disposable loopback origin with redirects disabled. Keep
+credentials inside the transport. Return an [F05 observation](oracle.md) with
+the actual `method`, relative target in `request`, status, parsed JSON, contract
+headers, transport and setup flags, and observed effects. An empty HEAD
+response has a null body.
 Include Content-Type, Link, X-Page, X-Per-Page, X-Prev-Page, X-Next-Page,
 X-Total, X-Total-Pages and any Location when present. Preserve missing headers,
 repeated values, nulls and real HTTP errors. Exclude secrets, Date and request
 IDs. Do not invent a successful response on transport errors. Raise
 `OSError` for connectivity failures.
 
-The Reporter walks both offset pages, a search matching only the second
-branch, an empty filter, page zero and malformed per_page. Each other session
-checks the 404 envelope. Expected page links are computed independently.
-The comparator validates filter retention, page identities, totals, both
-absolute URL origins and exact body types. It rechecks the three compiled CE
-schemas against their Git blobs before CLI replay. The full commit object
-remains in private evidence. The driver records the five other legs as
-blocked. Only one attempt is supported.
+The [request plan](rest_requests.py) sends 52 requests per side, 32 for the
+Reporter and ten for each denied session. All project paths use the escaped
+namespace. Each denied GET must return the private project 404 envelope.
+HEAD compares the status and absence of a client-visible response body.
+
+| Route under `/projects/:id/repository` | Reporter controls |
+| --- | --- |
+| GET `branches` | Two pages, search for the second branch, empty search result, zero page and malformed page size |
+| GET and HEAD `branches/:branch` | Both names, missing name, malformed ref on GET, 204 on successful HEAD |
+| GET `commits` | One full offset page, empty continuation and a page size of 100 |
+| GET `commits/:sha` | Default zero statistics, omitted statistics through the other branch, stable positive project ID, null pipeline and status |
+| GET `commits/:sha/refs` | Both pages of branches, empty tag filter |
+| GET `commits/:sha/sequence` | Count one with default and first-parent traversal |
+| GET `commits/:sha/diff`, `comments`, `merge_requests` | Empty lists with pagination headers |
+
+The six individual commit routes also check an unknown ref. The comparator
+checks link origins, target paths, filter retention and page identities.
+Commits and refs omit both totals and the last link. A full commit page
+advertises one more page even at the end of history. Replay rechecks six
+compiled CE schemas against their Git blobs. Only the null pipeline variant
+of commit detail is supported. Preserve the full commit object in private
+evidence. The driver records the five other legs as blocked. Only one
+attempt is supported.
 
 ```bash
 python3 -B "$b/rest.py" --scope "$work/reviewed" --ce-source "$ce" --e8 "$e8" \
@@ -82,8 +109,10 @@ python3 -B "$b/rest.py" --scope "$work/reviewed" --ce-source "$ce" --e8 "$e8" \
 Exit 0 means the register was built or every role in the requested A slice
 matched. Exit 1 preserves an unsuccessful slice, including invalid controls
 and lab errors. Exit 2 reports unavailable or inconsistent inputs. Inspect the
-case states before attributing a discrepancy. One differing role leaves the
-route uncovered. The [offline controls](test_rest.py) inject a transport,
+case states before attributing a discrepancy. One differing role leaves its
+route uncovered and keeps independent routes visible. Even a full match here
+leaves 1,534 routes outside this adapter and all transfer legs unverified.
+The [offline controls](test_rest.py) inject a transport,
 tamper with one role, mutate a field, drop a filter and reject bad schemas.
 They do not demonstrate live parity.
 
@@ -95,10 +124,16 @@ They do not demonstrate live parity.
 * [Escaped path and anonymous denial](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/spec/requests/api/branches_spec.rb#L385-409)
 * [Pagination headers](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/lib/gitlab/pagination/offset_header_builder.rb#L20-73)
 * [Schema root](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/spec/fixtures/api/schemas/public_api/v4/branches.json)
+* [Branch GET and HEAD checks](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/spec/requests/api/branches_spec.rb#L697-738)
+* [Commit offset continuation](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/lib/api/commits.rb#L353-359)
+* [Reference filters and omitted totals](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/spec/requests/api/commits_spec.rb#L2970-3075)
+* [Commit detail](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/spec/requests/api/commits_spec.rb#L3105-3127)
+* [Commit subresources](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/lib/api/commits.rb#L454-535)
+* [Merge requests for a commit](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/lib/api/commits.rb#L811-825)
 
 ## Focused HTTP client
 
-[rest_client.pair](rest_client.py) supplies the GET callback for the lab.
+[rest_client.pair](rest_client.py) supplies the GET and HEAD callback for the lab.
 Inside the owning F03 supervisor, pass dictionaries keyed by `reference` and
 `candidate`. An origin has an immutable F04-style lease with `base`, `owner`,
 `database` and `repositories`, and an independent `verify()` method checking
@@ -108,8 +143,8 @@ under `reporter`, `outsider` and `anonymous` (empty). A trusted
 effects list. Never replace the observer with a constant on a live run.
 
 ```python
-get = rest_client.pair(origins, credentials, observe)
-receipt = rest.capture(reviewed_directory, run, get, bundle_directory)
+request = rest_client.pair(origins, credentials, observe)
+receipt = rest.capture(reviewed_directory, run, request, bundle_directory)
 ```
 
 The transport rechecks the lease before each request. It uses direct HTTP
@@ -123,7 +158,7 @@ cluster over a Unix socket and starts a loopback GitCrab twice. It uses
 synthetic accounts and a private repository. It pushes both branches over
 Git HTTP and checks their exact heads and membership before and after each
 read batch. A restart reuses the same PostgreSQL, repository and port. The
-second run opens fresh connections. It compares all 11 status, selected
+second run opens fresh connections. It compares all 55 status, selected
 header and parsed body observations with the first batch. No capture is
 promoted to a CE control.
 
@@ -142,6 +177,12 @@ BASE_URL, DATABASE_URL and FORGE_REPOS. Exit 0 indicates local agreement
 with the assertions and stable reads. Exit 1 indicates a local discrepancy.
 Exit 2 indicates unavailable prerequisites or a blocked run.
 
+For the [selector inventory](selector_inventory.md), retain the finished
+report as `rest.json` or `rest-<label>.json` in the private evidence directory.
+Version 1 includes the SHA-256 of the ordered plan with fixed placeholders for
+the fixture commit and project ID. The [coverage audit](coverage_audit.md)
+can reproduce all 110 local calls without assigning parity credit.
+
 Two additional controls use the numeric ID that the CE request spec uses
 by default. A Maintainer also checks malformed per_page by escaped path.
 The [disabled flag cases](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/spec/requests/api/branches_spec.rb#L280-302)
@@ -150,6 +191,458 @@ to the enabled flag. The
 [offset helper](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/lib/gitlab/pagination/offset_pagination.rb#L113-118)
 requires at least one page even for zero results.
 
-Live paired execution, the remaining route fixtures, keyset and omitted
-totals, write verification, multipart, binary and conditional requests,
+Live paired execution, the remaining route fixtures, keyset pagination,
+write verification, multipart, binary and conditional requests,
 retries, transfer witnesses and performance checks remain separate work.
+
+### Check private tag pagination separately
+
+Add `--tag-pages` to the GitCrab-only command with a fresh `--out` path.
+Keep this diagnostic outside the selector inventory. Its mode, fixture
+and plan digest differ from the branch and commit evidence. The run
+pushes five lightweight tags to the empty root in one atomic Git push
+and rechecks the exact remote refs before and after each HTTP batch.
+
+Each batch sends 24 fixed GET requests. It uses both the numeric project
+ID and escaped path, with ten Reporter pages and two denied reads each.
+The assertions cover a short final page, exhaustion, anchored search
+before slicing, empty results, two cursor transitions, private access,
+the exact tag targets and nested commit IDs. The client checks Link
+relations against the owned origin and query parameters without following
+any returned URL. Reports contain status and differing field names.
+Raw headers and bodies stay in memory for the restart comparison.
+
+CE 19.6.2 defines the route at `lib/api/tags.rb:56`. The examples in
+`spec/requests/api/tags_spec.rb:86-241` include the project ID in Link
+queries, keep the page parameter in keyset links and omit a previous
+page beyond the bounded offset. See also `app/finders/tags_finder.rb`
+and `lib/gitlab/pagination/gitaly_keyset_pager.rb`. The extra path
+and filter combinations are source-derived expectations pending a CE
+run. No list request earns paired credit or covers the W03 tag detail.
+
+### Bind the tag list capture to an F01 draft
+
+Run this separately from the ten-route empty-repository slice. Retain the
+original SHA-256 of the private `--tag-pages` report and the clean driver
+commit independently. Provide an unapproved F01 inventory with its prior
+reviews and profile. The exact tag list route must still be unbound. The
+output must be a fresh private directory outside both checkouts.
+
+```bash
+set -eu
+b=tests/compat/benchmark
+args=(--scope "$SCOPE" --scope-receipt "$SCOPE_SHA256" --ce-source "$CE_SRC"
+      --profile "$PROFILE" --profile-receipt "$PROFILE_SHA256" --reviews "$REVIEWS"
+      --capture "$TAG_REPORT" --receipt "$TAG_SHA256" --driver-sha "$DRIVER_SHA"
+      --source-sha "$BUILD_SHA" --binary-sha256 "$BINARY_SHA256" --out "$DRAFT")
+python3 -B "$b/rest_tag_bindings.py" write "${args[@]}"
+python3 -B "$b/rest_tag_bindings.py" verify "${args[@]}"
+python3 -B scripts/compat.py run compat.benchmark.test_rest_tag_bindings --timeout 90
+```
+
+Both commands check two ordered batches of 24 calls. Inspect `selectors.jsonl`
+for the zero-based request index in the named batch and the status and differences
+for each call. The six cases separate numeric and escaped project addressing
+for Reporter, outsider and anonymous sessions. A single failure survives the
+roll-up. A changed raw response can also make the restart unstable even if
+the projected rows match. The digest binds the existing report. The adapter
+cannot reconstruct discarded response bodies or authenticate the recorder.
+
+Exit 0 confirms the draft matches the capture, including any differences.
+Exit 2 rejects an inconsistent capture, pin or package. Recompile the resulting
+`reviews.jsonl` against the [prior inventory](inventory.md) and check the diff.
+Only the tag list ID should change. None of the six legs earns behavioral credit.
+
+### Unsigned commits and lightweight tags
+
+Run the single-engine command with `--unsigned-refs` on a new disposable
+fixture. This mode and `--tag-pages` are mutually exclusive. The driver
+checks the unsigned root, the pushed heads and the five lightweight tags.
+It requests commit signatures by SHA and branch, the signature of one
+existing tag and both missing-object controls. Each batch covers numeric
+and escaped project paths as Reporter, outsider and anonymous. It repeats
+all 30 calls after restarting the application.
+
+For a Reporter, distinguish the exact 404 messages for a missing signature,
+commit or tag. For private denials expect the project error. These expectations
+come from the pinned CE request specs and the private project contract.
+Check status, JSON media type, unexpected contract headers and the full
+error envelope. Retain only known message classes and header names.
+
+Use the same binding commands as above with `--unsigned-refs` added to
+**both** write and verify. Supply the new report, matching pins, an unbound
+pair of signature routes and a fresh output path. Review the expected and
+observed message classes for each call in `selectors.jsonl`. No successful
+signature response is exercised in this fixture. A matching local result
+still needs paired CE replay.
+
+```bash
+python3 -B scripts/compat.py run compat.benchmark.test_rest_signatures --timeout 90
+```
+
+## Private file and blame metadata
+
+Use `--file-head` on a fresh single-engine run, then on both
+`rest_tag_bindings.py` commands. Supply a new output path and matching
+receipts each time you prepare a draft. The tag and signature modes use
+a different Git fixture and cannot share this capture.
+
+The driver pushes one non-executable text file under a directory. It checks
+the tree mode, blob ID and exact path before the push. For both file and
+blame HEAD, send a percent-encoded path with an encoded slash and space.
+Read by branch and full commit SHA, omit the required ref, request a missing
+file and a missing ref, then check denial as outsider and anonymous. Run
+each set using the numeric project ID and the escaped namespace path.
+Repeat all 28 calls after restarting the application.
+
+CE 19.6.2 `lib/api/files.rb` defines the media type, blob fields and HEAD
+handlers. The driver compares status, JSON media type, redirect and
+pagination headers and all ten metadata fields, including the Git blob ID,
+content digest and last commit. Denied and invalid requests must omit
+metadata. Retain only field names and comparison results. The HTTP client
+exposes an empty body on HEAD by design, so this probe cannot detect
+extraneous bytes on the wire. Check CE behavior on the isolated pair
+before interpreting a local difference.
+
+```bash
+python3 -B scripts/compat.py run compat.benchmark.test_rest_file_head --timeout 90
+```
+
+## External commit status history
+
+Pass `--commit-statuses` to the single-engine driver and to both binding
+commands above. Start with a fresh private project and output directory.
+The owner posts four terminal statuses on the same commit and pipeline.
+The final failed scan supersedes the first successful one. Stop before
+reading if the POSTs do not yield distinct increasing IDs and the expected
+pipeline, author, state, ref, timestamps and commit. These writes prepare
+the fixture only. They do not cover the POST route.
+
+For the numeric ID and escaped project path, read all pages of the three
+latest statuses in ascending order. Include retries and traverse all four
+attempts in reverse order with a pipeline ID tie. Filter the two scans
+before taking one row per page. Also check pipeline, ref and stage filters,
+a branch name instead of a literal SHA, malformed parameters, an unknown
+commit, outsider and anonymous access. Compare each body against the setup
+IDs and expected order. Never follow a response Link. Restart and repeat
+all 34 requests. The capture keeps only status codes, header difference
+names and body verdicts for each step.
+
+See CE 19.6.2 `lib/api/commit_statuses.rb:22-72`,
+`lib/api/entities/commit_status.rb:5-39` and
+`spec/requests/api/commit_statuses_spec.rb:142-196`. Link expectations
+use the request parameters including project ID, SHA and default
+`order_by` from `lib/gitlab/pagination/offset_header_builder.rb:59-66`
+and the route definition. Validate these source-derived expectations
+on the paired instance before attributing differences to either server.
+
+```bash
+python3 -B scripts/compat.py run compat.benchmark.test_rest_statuses --timeout 90
+```
+
+## Project Markdown uploads across restart
+
+Use `--markdown-uploads` in the [local command](#run-the-read-only-slice)
+and in both `rest_tag_bindings.py` commands in the
+[review procedure](#bind-the-tag-list-capture-to-an-f01-draft).
+Use new paths and the upload report digest. The flag selects a separate
+**writable** disposable fixture. It never accepts an existing server URL.
+
+The Reporter sends three multipart files to one private project. Compare
+the ID, link, caption and Markdown, then list newest first as Maintainer.
+After two refused Reporter deletions, read the corresponding bytes as
+Maintainer by ID and as Reporter by secret and filename. Delete one file
+by each address as Maintainer and repeat each deletion. A third binary
+has 524,289 bytes, including a final zero byte beyond two 256 KiB chunks.
+
+Repeat the last 16 of 32 requests after restarting the application.
+Check the surviving bytes, list membership and deleted references as
+well as Reporter, outsider and anonymous access. The summary contains
+status and comparison flags. Raw addresses, upload secrets, bodies and
+tokens stay out of the capture. A failed setup or unusable upload identity
+blocks the run. A different comparison produces a draft with differences.
+
+The six T02 routes belong to W06. Each case needs the same ordered
+fixture operations. Preserve both phases when reviewing the 48 selectors.
+CE 19.6.2 sources include `lib/api/markdown_uploads.rb` lines 83–221
+and `spec/requests/api/markdown_uploads_spec.rb` lines 181–489.
+Repeated deletion, denial envelopes and binary media types are hypotheses
+for paired testing. Workhorse authorization remains separate.
+
+```bash
+python3 -B scripts/compat.py run compat.benchmark.test_rest_uploads --timeout 90
+```
+
+## Group Markdown uploads and isolation
+
+Select `--group-uploads` in the same local and review commands. The group
+plan has its own digest, six REST routes, 19 case IDs and a distinct
+fixture. It does not accept the project report or project proposal IDs.
+The driver creates two private groups with the same Owner, Maintainer
+and Reporter. It checks their paths, visibility and complete memberships
+before and after each phase. Only the first group receives files.
+
+Run the same byte, metadata, role and deletion checks with group routes
+and the `/-/group/<id>/uploads/` prefix. The Maintainer also attempts to
+read and delete the surviving file through the empty sibling group by
+both addresses. Expect 404 for each and an empty list in the sibling.
+Check the original file again. Repeat the last 19 of 37 requests across
+restart, including both sibling reads and the empty list. The two sibling
+deletes occur only in the first phase.
+
+A server may refuse an anonymous or unauthorized multipart request before
+reading all bytes. If the write breaks, inspect the actual response on the
+same connection. Never resend the upload. Missing or incomplete replies
+and successful statuses after a broken write block the run.
+
+Review all 56 observations against CE 19.6.2
+`lib/api/markdown_uploads.rb` lines 232–415 and
+`spec/requests/api/markdown_uploads_spec.rb` lines 535–806. The sibling
+checks are local isolation expectations. A passing capture gives no CE
+or transfer credit.
+
+## Group and project badges
+
+Use the same private binary, FOSS 19.6.2 and F01 inputs as for group uploads.
+Pass `--badges` to `rest_local.py` and to both `write` and `verify` on
+`rest_tag_bindings.py`. Start each run in a new private folder. Run
+`python3 -B scripts/compat.py run compat.benchmark.test_rest_badges --timeout 90`
+for the offline controls.
+
+Create a private group with a single private project. Its Reporter inherits
+read access. An Owner previews, creates, edits and deletes badges. Repeat an
+update and a delete. Check that the group's badge is visible in project
+lists but project detail and write routes cannot address it. Test both
+directions of the ID mismatch, numeric and encoded paths, separate
+anonymous, outsider and Reporter decisions, missing image URL validation,
+case-sensitive name filters and all pages at one badge per page.
+
+The initial 57 requests end in 33 reads. Repeat those reads after a server
+restart using the original IDs. Compare response bytes and contract headers
+across processes. Keep only status, differing header names and verdicts in
+the capture. No badge link or image is fetched. The scratch database and
+repositories disappear on teardown. A failure to create a required badge
+blocks the run instead of creating a placeholder identity.
+
+Source expectations come from `lib/api/badges.rb`, its helpers and entities,
+`app/models/badge.rb` and the request specs. The Link checks retain the
+route ID from the merged request parameters, as in
+`lib/gitlab/pagination/offset_header_builder.rb:59-66`. The missing field
+check expects a Grape error naming `image_url`. Keep Link and error envelope
+differences visible until checked on the paired CE instance. A locally
+reproduced draft can include differences and grants no behavior credit.
+
+## Group and project labels
+
+Use the same pinned inputs and fresh private output directories as for
+badges. Select `--labels` on `rest_local.py` and both `rest_tag_bindings.py`
+commands. Run the offline checks with
+`python3 -B scripts/compat.py run compat.benchmark.test_rest_labels --timeout 90`.
+
+The Owner creates a private group and project. An inherited Reporter and a
+Guest have separate credentials. Verify their membership levels, an outsider
+and an anonymous reader. Six project labels are fixture setup. Keep the
+existing W04 cases for `POST /projects/:id/labels` unchanged. The review
+proposes cases for the other 19 label routes.
+
+Exercise path and collection edits and deletes, duplicate creation, invalid
+parameters, forbidden writes, repeated subscription changes and both forms
+of label promotion. Expect new group identities after promotion based on
+`app/services/labels/promote_service.rb` lines 14–18 and 101–107. Check the
+old IDs, group and project views, encoded names, inheritance, archive state,
+subscription visibility, filters, totals and pagination through the first
+empty page. Verify the four upstream schema files under
+`spec/fixtures/api/schemas/public_api/v4/labels` and compare full typed
+responses including counts and nullable fields.
+
+Run 112 requests and repeat the last 56 reads after restart. Preserve
+mismatches in the private capture even when both processes return the same
+response. Keep tokens, response bodies and raw identifiers out of the report.
+The disposable databases and repositories are discarded on exit. These
+expectations still require execution against a live CE instance.
+
+## Group and project milestones
+
+Use the same private capture, write and verify commands as for labels,
+selecting `--milestones` in all three. Use fresh output paths. Run
+`python3 -B scripts/compat.py run compat.benchmark.test_rest_milestones --timeout 90`.
+The disposable project has a README, default branch main and builds disabled.
+The owner prepares three project milestones. The group and project each have
+a milestone with one issue and one open MR, plus another with neither.
+The existing W04 project creation and deletion cases stay separate. The
+review binds 11 W04 routes and two W05 merge request lists.
+
+The 110 calls cover five actors, group creation and deletion, invalid
+parameters, closing and reactivation, promotion and retry, numeric and
+encoded project paths, date ordering, state, date and text filters,
+inheritance and pages through the first empty result. Repeat the final 77
+reads after restarting the application. Check IDs, scope, state, links,
+dates, timestamps and typed milestone fields. For nested issue and MR
+lists, check the exact linked IDs, project, title, state and milestone.
+Preserve status, body, media and paging differences, including old
+project IDs that still resolve after promotion. The CE promotion service
+creates a separate group milestone and destroys the originals.
+
+The two date checks deliberately report separate results. The pinned
+`lib/api/milestone_responses.rb` lines 13–14 describe date-only inputs.
+Check their round trip as calendar dates. The pinned
+`spec/fixtures/api/schemas/public_api/v4/milestone.json` requires the
+`date-time` format for non-null dates. Check this independently on
+successful milestone objects and pages. A body match can have a schema
+difference. Related issues and MRs use the field checks above. Do not infer
+CE runtime behavior from these source expectations or count a restart as
+a paired result. Only synthetic selectors and comparison outcomes appear
+in the capture.
+
+## Project and group boards
+
+Use `--boards` in both `rest_local.py` and the `rest_tag_bindings.py`
+write and verify commands above. The local operator creates a private
+group and project, grants Reporter and Guest access and creates the
+single group board through GraphQL. The GraphQL call and six label
+creates are setup only. The SSH listener uses an ephemeral loopback
+port. The advertised clone port is fixed at 2222 so the restart can
+compare complete response bytes. No SSH connection is made by this plan.
+
+Exercise all 18 board and list REST routes. Keep two project boards,
+rename the first and remove a third. On each parent create three label
+lists, move the last to the front and remove the middle one. Read each
+survivor through its own URL, in individual pages and in the enclosing
+board. Check the empty page, removed IDs, unrelated parents, clone URLs,
+visibility flags, label identity, order and positions. Repeat all 79
+reads after restarting the process. Include Guest, anonymous and outsider
+write attempts alongside the owner's writes.
+
+Compare each response against the CE 19.6.2 source assumptions pinned in
+[rest_boards.py](rest_boards.py). The public v4 board schema supplies the
+embedded list definition for both embedded and direct list responses.
+Keep schema findings separate from fixture values. In particular, check
+the nested duplicate-label error from `render_api_error!` separately
+from Grape's missing-name error. Pagination links and the previous page
+on an out-of-range request still need confirmation on the paired CE host.
+
+The private summary groups differing steps by route, phase and role case
+in `route_gaps`. A role-specific failure survives successful reads by
+other users. Check `unchanged` separately for byte-level restart drift.
+Local matches confer no paired credit. Run the offline controls with
+`python3 -B scripts/compat.py run compat.benchmark.test_rest_boards --timeout 90`.
+
+Five project routes already have reviewed W04 cases using the
+`two-projects` fixture. Preserve those exact case IDs and assignments.
+The board review puts observations for those routes in `additional.json`
+and keeps their failures in the overall verdict and route gaps. Only
+previously unbound routes extend the F01 profile and selectors. Other
+existing assignments block the draft for review.
+
+## Inactive pipeline schedules
+
+Select `--schedules` for both the local capture and binding commands above.
+Use fresh private output and a clean driver. Check the CE API, permission
+policy, finder, request specs, entities and three schema pins in
+[rest_schedules.py](rest_schedules.py). Run
+`python3 -B scripts/compat.py run compat.benchmark.test_rest_schedules --timeout 90`
+for the offline controls.
+
+The owner creates two inactive schedules on a private project with an
+initial branch and Auto DevOps disabled. Exercise ownership by the current
+owner, rename, variable creation, edits, deletion and repeated deletion.
+Only use synthetic variable values. The play requests cover denial and
+a deleted ID. Successful execution and scheduling still need a separate
+isolated worker. Check all 12 routes with the owner, Reporter, outsider
+and anonymous client. Repeat 23 reads after a process restart, including
+scope filters, a terminal page, empty history, the encoded project path,
+revoked visibility of deleted objects and the remaining variable through
+both detail endpoints. Reporter must receive neither inputs nor variables
+in the schedule detail.
+
+Keep shape and fixture comparisons separate. The pinned CE schedule
+schema requires a string owner avatar URL. The fixture also checks owner
+identity, activation, ref, UTC timestamps, cron and the exact variable.
+The CE entity conditions for inputs and variables use the supplied user
+option. Only the list and detail reads supply it. Check the error field
+on invalid inputs separately from the status. These expectations and
+pagination headers require confirmation against running CE. Review
+`route_gaps` by phase and role and check the separate restart comparison.
+No paired leg receives credit here.
+
+## Task integrations and service aliases
+
+Select `--task-integrations` in both `rest_local.py` and
+`rest_tag_bindings.py`. Run the offline controls with
+`python3 -B scripts/compat.py run compat.benchmark.test_rest_integrations --timeout 90`.
+
+Use an empty private project inside a private group. The owner configures
+Asana, Assembla and Pivotal Tracker, updates the project settings through
+the legacy services alias, disables selected settings and restores Asana
+inheritance. All keys are synthetic. Do not push commits or trigger
+deliveries to these integrations. Check each of the 18 method and path
+keys as owner, Reporter, outsider and anonymous. Repeat the last 48
+reads after process restart. The capture retains projected checks only.
+
+The CE list schema references `integration.json` with additional properties
+forbidden. The CE list entity omits the optional vulnerability flag. The
+detail and update handlers use the extended entity with `properties`.
+Check its one public option separately and reject leaked credentials.
+The update service sets `inherit_from_id` on the existing project row
+and propagates the parent settings. Compare the immediate restore response
+and subsequent reads separately. Both project paths must keep the original
+project integration ID, distinct from the group ID. Review the individual
+`route_gaps` and compare the restart snapshot even on a failed response
+check. These source-derived expectations still need live CE verification.
+
+## CI variables
+
+Use `--ci-variables` for both `rest_local.py` and `rest_tag_bindings.py`.
+Run `python3 -B scripts/compat.py run compat.benchmark.test_rest_variables --timeout 90`
+for the offline controls. This fixture creates an additional administrator
+in the disposable PostgreSQL cluster only. Verify the operator identity
+and the private group and project memberships before and after each pass.
+No pipeline runs. Variable values are synthetic and stay out of captures.
+
+Use the same key with distinct values at instance, group and project level.
+Only the operator can manage instance variables. Test the group owner,
+Reporter, outsider and anonymous client for the two private resources.
+Create protected files, require hidden values to be null, check duplicate
+and absent keys, edit a scoped value without changing the wildcard value,
+and repeat deletion. Check each single-item page, the first empty page,
+pagination links and the encoded path after restart. A missing scope must
+not select another row. An ambiguous key must point the caller to the
+environment filter.
+
+Use the CE CI variable entity and the three REST request specs for response
+shape. The generic `variable.json` requires an ID and a string value.
+The entity has no ID and returns null for a hidden value. The generic
+`variables.json` requires a wrapper while these endpoints return arrays.
+Pin both schema files to detect upstream changes. The fixture's shape
+verdict checks the entity fields. It does not certify conformance to those
+generic schemas. Verify the order, conflict messages, links and each
+role against live CE before assigning any paired credit.
+
+## Personal and project snippets
+
+Use `--snippet-files` in both `rest_local.py` and `rest_tag_bindings.py`.
+Run `python3 -B scripts/compat.py run compat.benchmark.test_rest_snippets --timeout 90`
+for offline controls. Work only on the disposable local fixture.
+
+Give three snippets the same title. Keep one public personal snippet,
+one private personal snippet and one private project snippet. Check
+creation by different authors, rejection of missing files, edit and
+delete permissions, repeated deletion and a moved nested file. Compare
+the exact UTF-8 bytes including the last newline. Check the original and
+moved paths, the first blob, an absent ref and both project and global
+lookups. Verify clone and file URLs against the local origin. The public
+SSH port in the responses is fixed for the restart comparison. The actual
+listener still uses an ephemeral port.
+
+Read each visible page and the first empty page as the owner, Reporter
+and outsider. Probe anonymous access separately. Repeat 85 reads after
+restarting the process. A successful response for another snippet must
+still fail the case and its route. Only projected checks leave the fixture.
+
+The CE `BasicSnippet` entity exposes HTTP and SSH repository URLs. The
+pinned `public_api/v4/snippets.json` array schema forbids extra fields
+and omits these URLs. Its author avatar field also requires a string.
+The driver checks the entity with both URLs and permits a null avatar
+on this isolated fixture. Check the array schema independently and retain
+the differences. Verify all responses, pagination and URL expectations
+on running CE before assigning compatibility credit.

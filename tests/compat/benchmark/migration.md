@@ -16,6 +16,8 @@ A separate process starts for each coordinator step and rechecks the binary.
 
 ```sh
 python3 -B scripts/compat.py run compat.benchmark.test_migration --timeout 90
+python3 -B scripts/compat.py run compat.benchmark.test_migration_boundaries --timeout 90
+python3 -B scripts/compat.py run compat.benchmark.test_migration_verify --timeout 90
 python3 -B tests/compat/benchmark/migration.py \
   --binary "$FORGE_BIN" --binary-sha256 "$APPROVED_BINARY_SHA256" --native
 ```
@@ -39,8 +41,8 @@ settings, target path or external snapshot.
 - A trigger on the disposable checkpoint table refuses the next checkpoint
   once the importer has returned successfully. Each invocation moves the
   fault one step later and restarts the coordinator process. The test
-  checks the committed checkpoint set, report progress and the actual issue
-  rows at both issue boundaries. It never removes or fabricates a checkpoint.
+  checks report progress, committed writes and the complete checkpoint set
+  at every boundary. It never removes or fabricates a checkpoint.
 - After the final restart the test checks preserved project IDs, canonical
   and old paths, SQL receipts, authors, note links, issue counters, fork and
   review relationships, label, event table counts, Git HEAD, refs, object
@@ -56,3 +58,80 @@ prerequisite. Exit 2 denotes invalid input or a lab failure. This is a
 controlled checkpoint failure with a live database. Power loss, receiver
 restart, full export round trips, deleted actors, CI artifacts and independent
 HTTP reads remain separate checks.
+
+## Verify durable writes before acknowledgement
+
+[The boundary audit](migration_boundaries.py) reads the target through one
+read-only PostgreSQL statement after each interrupted command and again after
+the final resume. For each of the first twelve observations, exactly one more
+stage must have committed its writes than has a checkpoint. At the final
+observation all twelve stages must be acknowledged.
+
+Each read joins source receipts to native accounts, group paths and grants,
+project routes, membership levels, labels, scoped issues and notes, the fork
+and its merge request. Unfiltered table counts catch extra rows. CI jobs,
+pipelines and delivery tables must remain empty. A changed native identity
+or replaced checkpoint timestamp on the next read fails even when all counts
+agree. Replacing the project 42 issue author or granting the wrong access
+level also fails before the coordinator can hide the error on a retry.
+
+The audit checks the run's manifest, executable and canonical storage path.
+It derives checkpoint inputs from the approved fixture files and results from
+the expected account map and Git snapshot bytes. The offline controls also
+clone each fixture bundle and recompute its result from Git's actual HEAD
+and ordered refs. A missing result or an unexpected result on a relation
+stage fails the check.
+
+Both the native run and [allocation follow-up](migration_allocation.md) emit
+`boundaries.observations`. Each entry includes stage counts, the number of
+verified object rows and a digest of the observed projection. The run path,
+timestamps and native identifiers stay in memory during the audit. Earlier
+summary-only reports lack these observations and require a new run. These
+checks cover committed database state at the observed boundaries. They do
+not measure effects created and removed between reads.
+
+## Verify an incomplete migration
+
+The native driver also checks the [verification contract](../../../docs/migration.md#run-the-project-imports-together)
+after each of the 12 importer writes. Before invoking `--verify-only`, it
+sets the fixture's stop count to -1. This allows an accidental checkpoint
+insert to succeed and become visible to the test. The next normal import
+re-arms the fault one stage later.
+
+Each verification must exit unsuccessfully and identify the first missing
+checkpoint by object and stage. Its private report must say `incomplete`,
+keep `ready_for_rehearsal` false and leave all projects unverified. All
+steps in this invocation remain pending because the coordinator checks for
+missing checkpoints before marking earlier steps resumed. For example, the
+last verification must report `missing checkpoint for project:42 merge_requests`
+while the database already contains the merge request and 11 checkpoints.
+
+At that last interruption the driver makes ten more attempts. Each of the
+following changes is tested once with `--verify-only` and once with a normal
+resume, following the [coordinator regression](../../server/run_migration.rs#L669-L694).
+
+| Changed input | Required rejection |
+| --- | --- |
+| Existing account mapping | Modified file since approval |
+| Label title with the same byte length | Modified file since approval |
+| Additional releases file | File absent from the approved manifest |
+| Another existing, empty repository directory | Different storage, no report and directory stays empty |
+| Incorrect approval digest | Manifest digest mismatch before report creation |
+
+Each source change uses a separate copy. After every refusal the driver
+compares the logical PostgreSQL dump, the manifest and the directory entries
+and file bytes under the original snapshot and repository root. At each
+boundary it also rereads all SQL receipts and checkpoint identities before
+allowing the next import. The normal resume, retry and final successful
+verification still use the original inputs.
+
+Inspect `boundaries.interrupted_verification` in the native or allocation
+result. It records the 12 missing checkpoints and the last entry also lists
+the ten rejection cases and modes. The digest of each available JSON report
+uses canonical serialization. The comparison excludes filesystem timestamps
+and permissions. The [offline controls](test_migration_verify.py) include
+a changed database with a plausible refusal report and an unexpected file
+in the alternate storage. Both must fail.
+
+The separate [manifest and dry-run checks](migration_manifest.md) add a restricted
+historical author, overlapping numeric identities and explicit planner refusals.

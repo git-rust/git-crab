@@ -1,0 +1,171 @@
+# Verify the HTTP and direct DB Swap reports together
+
+Use a finalized [HTTP contract ledger](publication.md), the independently
+retained ledger receipt and scoring lock, and the original private
+[direct transfer evidence](swap_report.md). Keep the source revision, binary
+digest and swap receipt outside the submitted artifacts. This command checks
+existing results offline. It needs no database, container or running server.
+
+```bash
+check_transfer_evidence() {
+  python3 -B tests/compat/benchmark/joined_report.py "$@" \
+    --ledger "$LEDGER" --scope "$SCOPE" --rules "$RULES" \
+    --receipt "$LEDGER_RECEIPT" --lock "$SCORING_LOCK" \
+    --source "$GITCRAB_REVISION" --binary "$BINARY_SHA256" \
+    --swap "$SWAP_RESULTS" --swap-receipt "$SWAP_SHA256" \
+    --serial "$SERIES" --serial-lock "$PLAN_LOCK" --serial-receipt "$SERIES_RECEIPT" \
+    --out "$FRESH_DIRECTORY"
+}
+check_transfer_evidence write
+check_transfer_evidence verify
+```
+
+Use a new private destination outside the checkout and all input directories.
+Both commands rebuild all files directly from raw inputs. The swap receipt is
+the SHA-256 of the entire original results file. The serial lock comes from
+`serial_report.pin` before measurement. Omit the three serial flags together
+to inspect a bundle without performance data. For HTTP trends, pass the five
+`--previous-*` inputs documented for the HTTP publisher to both commands.
+
+## Read the results
+
+Start with `compat_report.md` and `summary.json`. The latter contains independent
+summaries, a pending evidence list, and hashes for every child artifact and
+the top-level transfer table. Review these sections separately.
+
+* `http/` includes the domain and direction tables, cases, first failing
+  steps, blockers and dashboard. Score only the required HTTP outcomes.
+  Serial and historical CSVs appear only when supplied.
+* `swap/` contains seeds, replay selectors, object diagnostics and receiver
+  failures for B and C. The same CE pin, candidate commit and binary are
+  necessary for current evidence. A different swap build stays historical.
+  A matching build alone cannot prove the same host, data, or attempt.
+* `transfer.csv` gives the receiver gates and counts for each direction.
+  Verified reads, committed writes and downtime remain unverified. A startup
+  check or rolled-back write cannot establish a recovery duration.
+
+Exit 0 requires a passing HTTP profile, a passing serial series, both direct
+diagnostic subsets for this build and no historical comparison blocker.
+Exit 1 means the report reproduced but some requested evidence is historical,
+missing or unsuccessful. Exit 2 rejects invalid inputs, an unexpected HTTP
+build or a changed report, including extra files. Use the same independent
+inputs for verification. The digests inside the report alone are insufficient.
+
+The serial budget covers one profile. No exit code confirms full direct
+compatibility, conversion, capacity or readiness to release. Implementation
+review, inventory coverage and the other drivers require their own evidence.
+
+```bash
+python3 -B scripts/compat.py run compat.benchmark.test_joined_report --timeout 90
+```
+
+## Reconcile a complete source inventory
+
+Add `--inventory` to both commands to require [F01 source tables](scope_table.md)
+against the sealed HTTP profile. The run must contain the pinned family counts,
+source plan, full six-leg bindings and a verified implementation disposition for
+a non-provisional result. Use the same frozen scope and ledger receipts. The
+publisher checks the inventory and case list again. A missing family, another
+revision or a changed profile is an error. The current HTTP scorer rejects
+exclusions. A separate inventory review cannot waive that gate.
+
+The `inventory/` directory answers which source IDs a domain owns and which
+outcomes provide evidence for them.
+
+* `inventory.csv` groups by domain and kind. `coverage.csv` groups by domain.
+  `coverage.json` contains both the overall and per-domain counts, the original
+  plan and profile digests, the ledger receipt and the provisional flag.
+* `outcomes.csv` maps each completely bound ID to outcome keys in
+  `http/cases.csv`. Use `http/bindings.csv` to look up all contributing cases
+  and `http/details.html` to inspect failed attempts. Two IDs can point to
+  the same outcome. Only the HTTP table scores it.
+* `untested.csv` distinguishes pending dispositions, missing mappings and
+  unresolved outcomes. A difference takes precedence over an unresolved
+  sibling under the existing scoring rule. Inspect individual legs before
+  diagnosing the cause. A match requires every bound outcome to match.
+* `nonvoting.csv` lists support and linked IDs. `exclusions.csv` retains the
+  exclusion columns even when there are no rows. The independent scope
+  publisher provides source review for excluded inputs.
+
+For each group, applicable equals matched plus different plus untested.
+A source ID and a behavioral outcome have different denominators. Only
+the HTTP profile reports agreement and compatibility. Missing C transaction
+probes in that ledger remain unresolved even if both probes succeeded in
+the separate DB Swap archive. A common binary cannot prove a common run.
+
+```bash
+python3 -B scripts/compat.py run compat.benchmark.test_inventory_evidence --timeout 90
+```
+
+## Report a synthetic recovery independently
+
+To include a [D07 control](rollback.md), retain its private JSON and SHA-256
+separately. Supply the limits declared **before** that control. For example,
+when the plan allows no acknowledged loss and 60 seconds each for recovery
+and downtime, add these arguments to both invocations above.
+
+```bash
+check_transfer_evidence write --recovery "$D07" --recovery-receipt "$D07_SHA256" \
+  --rpo-ns 0 --rto-ns 60000000000 --downtime-ns 60000000000
+check_transfer_evidence verify --recovery "$D07" --recovery-receipt "$D07_SHA256" \
+  --rpo-ns 0 --rto-ns 60000000000 --downtime-ns 60000000000
+```
+
+The default export stays at version 1. Supplying the D07 pair produces
+version 2 with a separate `recovery.csv` and a `recovery` summary. The
+reader verifies the five source digests and reconstructs the assessment
+from the original evidence. It publishes neither the raw journal nor
+database identifiers. A substituted receipt, changed source, altered
+limit or edited table returns 2.
+
+Read, write, receiver fence and verified rollback intervals share the
+interruption timestamp. RTO ends at verified rollback and downtime ends
+at the verified write. Zero RPO requires the complete acknowledgement
+reconciliation. An omitted target stays unset even when the actual value
+is zero. A blocked control identifies its first missing stage and leaves
+times unverified. Any unset, exceeded or blocked requested control
+prevents exit 0. These measurements describe only a separate synthetic
+PostgreSQL and Git exercise. They cannot fill the B or C transfer cells,
+change HTTP scores, certify application rollback or grant release approval.
+
+## Reconcile a repeated E8 capacity series
+
+Keep the [E8 v1 plan, precommitted lock, private trial directory and index
+receipt](capacity_pairs.md) separately from the serial HTTP trials. The
+`after` revision and executable digest must both match the requested HTTP
+build. The collection context binds the E8 host and workload separately.
+A shared build does not imply a shared environment, data set or attempt.
+
+```bash
+check_transfer_evidence write --capacity-plan "$E8_PLAN" --capacity-lock "$E8_LOCK" \
+  --capacity-series "$E8_SERIES" --capacity-receipt "$E8_INDEX_SHA256"
+check_transfer_evidence verify --capacity-plan "$E8_PLAN" --capacity-lock "$E8_LOCK" \
+  --capacity-series "$E8_SERIES" --capacity-receipt "$E8_INDEX_SHA256"
+python3 -B scripts/compat.py run compat.benchmark.test_joined_capacity --timeout 90
+```
+
+With all four inputs the joined summary uses version 3. Both commands replay
+every scheduled trial from its pinned files. The `capacity` summary retains the
+plan, receipt, comparison status, blockers and per-build recovery bounds.
+The CSV files below remain separate from `http/performance.csv`, `transfer.csv`
+and the optional D07 `recovery.csv`.
+
+* `capacity/attempts.csv` lists each slot, including failed attempts. Read and
+  write times in milliseconds start at the E8 write fence. The downtime
+  target applies to the time to verified writes. Rollback is a separate
+  duration. The E8 round B workload spans both transfer directions in the
+  declared mode, so these numbers cannot fill DB Swap's B or C cells.
+* `capacity/metrics.csv` gives medians, exact paired deltas, relative changes
+  in percent and loss counts for CE against each build and before against
+  after. The metric name identifies the round, operation or resource window
+  and unit. A blank change denotes an undefined percentage. Inspect the
+  inconclusive flag for sparse percentiles and unstable series.
+* `capacity/pairs.csv` preserves the exact baseline and candidate values per
+  pair, including fractions. A median of zero can hide one losing pair.
+
+A recorded failed attempt retains the other slot timings and suppresses both
+comparison tables and aggregate recovery bounds. An inconclusive or regressed
+series prevents exit 0. A missing slot, an incomplete set of options or a
+different build is invalid and returns 2. A consistent series cannot satisfy
+a missing serial budget, change HTTP votes or establish capacity, rollback,
+conversion or release readiness.

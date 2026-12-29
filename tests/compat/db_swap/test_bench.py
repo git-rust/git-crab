@@ -1,8 +1,10 @@
 """Orchestration and safety checks. No Docker daemon or network required."""
 import copy
+from email.message import Message
 import hashlib
 import json
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
@@ -474,16 +476,190 @@ class Regression(unittest.TestCase):
         self.assertEqual(compare._preparation({"cases": cases}), ["changes_count", "detailed_merge_status"])
 
 
+class ApplicationReadiness(unittest.TestCase):
+    base = "http://127.0.0.1:24444"
+
+    def setUp(self):
+        self.connect = self.enterContext(patch.object(lab.http.client, "HTTPConnection"))
+        self.conn = self.connect.return_value
+        self.response = self.conn.getresponse.return_value
+        self.response.status = 200
+        self.response.headers = Message()
+        self.response.headers["Content-Type"] = "application/json; charset=utf-8"
+
+    def test_complete_response_has_one_deadline_for_headers_and_body(self):
+        for origin, target, payload in (
+            ("ce", self.conn.getresponse, b"[]"),
+            ("rust", self.response.read, b'{"database":true,"storage":true}'),
+        ):
+            previous = signal.getsignal(signal.SIGALRM)
+
+            def expire(*_):
+                self.assertTrue(callable(signal.getsignal(signal.SIGALRM)))
+                self.assertTrue(0 < signal.getitimer(signal.ITIMER_REAL)[0] <= 5)
+                signal.raise_signal(signal.SIGALRM)
+
+            with self.subTest(origin=origin):
+                self.conn.reset_mock()
+                target.side_effect = expire
+                with self.assertRaises(TimeoutError):
+                    lab.check_application(self.base, origin)
+                self.conn.close.assert_called_once()
+                self.assertEqual(signal.getsignal(signal.SIGALRM), previous)
+                self.assertEqual(signal.getitimer(signal.ITIMER_REAL), (0, 0))
+                target.side_effect = None
+                self.response.read.return_value = payload
+                self.assertTrue(all(lab.check_application(self.base, origin).values()))
+
+    def test_late_valid_response_cannot_start_the_workload(self):
+        self.response.read.return_value = b"[]"
+        with patch("lab.time.monotonic", side_effect=[100, 105]), self.assertRaises(TimeoutError):
+            lab.check_application(self.base, "ce")
+        self.conn.close.assert_called_once()
+
+    def test_external_timer_blocks_before_bootstrap_without_retrying(self):
+        with patch.object(signal, "getitimer", return_value=(2, 0)), patch.object(signal, "setitimer") as arm, \
+                patch("lab.time.sleep") as pause, self.assertRaises(ValueError):
+            lab.Lab.wait(Mock(url=self.base))
+        arm.assert_not_called()
+        pause.assert_not_called()
+        self.connect.assert_not_called()
+
+    def test_interrupted_response_disarms_timer_and_restores_handler(self):
+        self.response.read.side_effect = KeyboardInterrupt
+        previous = signal.getsignal(signal.SIGALRM)
+        with self.assertRaises(KeyboardInterrupt):
+            lab.check_application(self.base, "rust")
+        self.conn.close.assert_called_once()
+        self.assertEqual(signal.getsignal(signal.SIGALRM), previous)
+        self.assertEqual(signal.getitimer(signal.ITIMER_REAL), (0, 0))
+
+    def test_only_local_origins_and_fixed_paths(self):
+        for base in ("https://127.0.0.1:24444", "http://localhost:24444", self.base + "/",
+                     "http://127.0.0.1:80", "http://127.0.0.1:65536"):
+            with self.subTest(base=base), self.assertRaises(ValueError):
+                lab.check_application(base, "ce")
+        with self.assertRaises(ValueError):
+            lab.check_application(self.base, "other")
+        self.connect.assert_not_called()
+
+    def test_native_requires_both_real_booleans(self):
+        self.response.read.return_value = b'{"database":true,"storage":true}'
+        self.assertEqual(lab.check_application(self.base, "rust"), {"database": True, "storage": True})
+        self.connect.assert_called_once_with("127.0.0.1", 24444, timeout=5)
+        self.conn.request.assert_called_once_with("GET", "/health/ready", headers={"Accept": "application/json"})
+        self.response.read.assert_called_once_with(4097)
+        for raw in (b'{"database":true}', b'{"database":true,"storage":1}', b'{"database":false,"storage":true}',
+                    b'{"database":true,"storage":false}', b'{"database":true,"storage":false,"storage":true}',
+                    b'[]', b'{}', b'not json', b'{"database":true,"storage":true}' + b' ' * 4096):
+            self.response.read.return_value = raw
+            with self.subTest(raw=raw[:64]), self.assertRaises(ValueError):
+                lab.check_application(self.base, "rust")
+
+    def test_worker_credentials_only_go_to_fixed_loopback_endpoints(self):
+        for base in ("http://example.invalid:24444", self.base+"/redirect", "http://localhost:24444"):
+            with self.assertRaises(ValueError):
+                lab.fetch_status(base, "ce", admin="synthetic")
+        for token in ("", "test\nheader", True):
+            with self.assertRaises(ValueError):
+                lab.fetch_status(self.base, "rust", admin=token)
+        self.connect.assert_not_called()
+        self.response.read.return_value = b"{}"
+        for origin, path in (("ce", "/api/v4/sidekiq/process_metrics"), ("rust", "/api/v4/admin/worker_status")):
+            self.assertEqual(lab.fetch_status(self.base, origin, admin="synthetic"), {})
+            self.conn.request.assert_called_with("GET", path, headers={"Accept": "application/json",
+                                                                      "PRIVATE-TOKEN": "synthetic"})
+
+    def test_worker_credentials_never_follow_redirects(self):
+        self.response.status = 302
+        self.response.headers["Location"] = "http://example.invalid/"
+        with self.assertRaises(ValueError):
+            lab.fetch_status(self.base, "ce", admin="synthetic")
+        self.conn.request.assert_called_once()
+        self.conn.close.assert_called_once()
+
+    def test_ce_projects_are_checked_then_discarded(self):
+        self.response.read.return_value = b'[{"name":"private"}]'
+        self.assertEqual(lab.check_application(self.base, "ce"), {"projects": True})
+        self.conn.request.assert_called_once_with("GET", "/api/v4/projects", headers={"Accept": "application/json"})
+        self.response.read.assert_called_once_with(65537)
+        self.response.read.return_value = b'{"database":true,"storage":true}'
+        with self.assertRaises(ValueError):
+            lab.check_application(self.base, "ce")
+
+    def test_valid_json_in_truncated_or_ambiguous_response_is_rejected(self):
+        self.response.read.return_value = b"[]"
+        for sizes, chunked in ((["5"], False), (["2", "2"], False), (["2"], True), (["-1"], False)):
+            del self.response.headers["Content-Length"]
+            for size in sizes:
+                self.response.headers["Content-Length"] = size
+            self.response.chunked = chunked
+            with self.subTest(sizes=sizes, chunked=chunked), self.assertRaises(ValueError):
+                lab.check_application(self.base, "ce")
+
+    def test_no_redirect_or_stale_http_error(self):
+        for status in (301, 302, 307, 401, 500, 503):
+            self.response.status = status
+            with self.subTest(status=status), self.assertRaises(ValueError):
+                lab.check_application(self.base, "ce")
+        self.response.read.assert_not_called()
+        self.assertEqual(self.conn.request.call_count, 6)
+        self.assertEqual(self.conn.close.call_count, 6)
+
+    def test_reject_html_duplicate_header_and_broken_transport(self):
+        for media in ([], ["text/html"], ["application/json"] * 2):
+            self.response.headers = Message()
+            for value in media:
+                self.response.headers["Content-Type"] = value
+            with self.subTest(media=media), self.assertRaises(ValueError):
+                lab.check_application(self.base, "rust")
+        self.conn.getresponse.side_effect = lab.http.client.BadStatusLine("private")
+        with self.assertRaises(ValueError) as caught:
+            lab.check_application(self.base, "rust")
+        self.assertNotIn("private", str(caught.exception))
+        self.assertEqual(self.conn.close.call_count, 4)
+
+
 class Readiness(unittest.TestCase):
     def test_lab_timeout_chains_the_last_network_error(self):
-        opener = Mock()
-        opener.open.side_effect = ConnectionRefusedError()
-        with patch("lab.build_opener", return_value=opener), patch("lab.time.sleep"):
+        with patch("lab.check_application", side_effect=ConnectionRefusedError), patch("lab.time.sleep"):
             with self.assertRaises(TimeoutError) as exc:
                 lab.Lab().wait()
         self.assertIsInstance(exc.exception.__cause__, ConnectionRefusedError)
 
     def test_readiness_does_not_reuse_stale_gateway_status(self):
         get = Mock(side_effect=[(502, {}, None), ConnectionRefusedError()])
-        with patch("exchange.time.monotonic", side_effect=[0, 1, 2, 125]), patch("exchange.time.sleep"):
+        clock = Mock(return_value=0)
+
+        def resume(seconds):
+            self.assertEqual(seconds, 3 if get.call_count == 1 else 1)
+            clock.return_value = 119 if get.call_count == 1 else 120
+
+        with patch("exchange.time.monotonic", clock), patch("exchange.time.sleep", side_effect=resume):
             self.assertEqual(exchange.restart_ce(Mock(), get), 0)
+        self.assertEqual(get.call_count, 2)
+        self.assertEqual(get.call_args.kwargs["timeout"], 1)
+
+    def test_restart_retries_a_stalled_probe_with_a_new_timer(self):
+        def read(*args, timeout):
+            self.assertTrue(0 < signal.getitimer(signal.ITIMER_REAL)[0] <= timeout)
+            if get.call_count == 1:
+                signal.raise_signal(signal.SIGALRM)
+            return 200, {}, []
+
+        get = Mock(side_effect=read)
+        with patch("exchange.time.sleep") as pause:
+            self.assertEqual(exchange.restart_ce(Mock(), get), 200)
+        self.assertEqual(get.call_count, 2)
+        pause.assert_called_once_with(3)
+        self.assertEqual(signal.getitimer(signal.ITIMER_REAL), (0, 0))
+
+    def test_restart_does_not_accept_http_200_after_its_total_budget(self):
+        clock = Mock(return_value=0)
+
+        def late(*args, **kwargs):
+            clock.return_value = 121
+            return 200, {}, []
+
+        with patch("exchange.time.monotonic", clock), patch("exchange.time.sleep"):
+            self.assertEqual(exchange.restart_ce(Mock(), late), 0)

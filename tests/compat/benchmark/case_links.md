@@ -59,6 +59,12 @@ include an observed status or returned field in that digest. The index must
 reproduce each selector and method/path in the same order. Only actual calls
 become proposals. Duration, status and response fidelity require further review.
 
+W02 keeps `null.put` and `null.readback` in the pinned plan and selector
+index. Both stay out of proposed cases until CE confirms the effect of a
+null setting. Editing the report's `review` field cannot change this decision.
+The other observed project reads ending in `.readback` check state after a
+write attempt and use the `readback` step kind.
+
 W07 trigger requests use the token in the request body. Their role in the
 profile is `trigger-token`. Pipeline job reads and hook setup issue calls
 remain with their W07R and W04 owners. Receiver, queue and Git events stay
@@ -74,6 +80,11 @@ Runner or job credentials. Check the method and path to distinguish these
 actors from project users. Keep job claims as writes even when a particular
 poll returns no work. The inert fixture exercises the protocol only. It
 provides no evidence of an official Runner executing a job.
+
+The GitCrab restart between assignment and resume occurs before the first
+verification phase. The `recovered` job state and `recovered-prefix` trace
+checks are readbacks across that restart. Neither proves a restored read
+after a transfer.
 
 ### Review older wiki and settings reports
 
@@ -93,3 +104,37 @@ cases only, even when the expected denial matches the recorded status.
   restart snapshots. These cover the recorded denials only. No observation
   is inferred for page listing or search. The old report did not record
   worktree cleanliness, which remains a limitation during review.
+
+### Include the contributor journey
+
+Supply `--journey <original-report> --journey-receipt <sha256>` on both
+commands. Reconstruct the [journey](journey_scope.md) from the original client
+report and the same independent build and inventory pins. The reviewed
+driver files must be present in Git history. Keep any browser differences
+with the original run. The supplement uses only the core REST observations
+for direct member removal and the two issue and merge request relationship
+directions. The private project contains linked and unlinked issues.
+
+The receipt and selector in each source record locate the request in the
+original journey. The one-based observation index addresses the reconstructed
+journey list. If the baseline already called a route, its focused fixture owns
+the binding. Browser probes, historical builds and repeated calls from a
+different leg cannot add votes. Replay the entire contributor scenario
+including removal and restart before evaluating these selectors.
+
+### Extended W02 fixtures
+
+The direct adapter recognizes three additional ordered W02 plans. They cover
+direct and inherited roles, the access request sequence and the combined
+public visibility checks with private sharing. Keep one W02 report per
+source and binary. Rebuild the index when substituting a larger fixture.
+A changed sequence, route, actor or expected status requires a fresh review.
+
+The actor names `fixture-maintainer` and `fixture-outsider` identify synthetic
+accounts whose effective roles change in these sequences. A label alone
+cannot certify their access. Review the preceding grants, revocations and
+read controls before using each proposal. A dependent step with no request
+still receives no binding.
+
+The W11 series driver at ac6117f3 uses the same actor positions described
+above. Both accepted revisions require the original ordered settings plan.

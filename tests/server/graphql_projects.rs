@@ -5,6 +5,115 @@ use std::io::Write;
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn skip_branch_pipelines_for_mrs_roundtrips_with_admin_access() {
+    use super::{Api, GitAccount};
+    let root = tempfile::tempdir().expect("temporary project");
+    let db = Postgres::start(root.path());
+    let (app, base) = serve(db.forge(), root.path());
+    let owner = GitAccount::create(&db, root.path(), &base, "owner");
+    let peer = GitAccount::create(&db, root.path(), &base, "peer");
+    let owner = Api::new(&base, &owner);
+    let peer = Api::new(&base, &peer);
+    let project = owner.post("/api/v4/projects", json!({"name":"mr-pipelines"}));
+    let path = format!("/api/v4/projects/{}", project["id"]);
+    let peer_id = peer.get("/api/v4/user")["id"].clone();
+    owner.post(
+        &format!("{path}/members"),
+        json!({"user_id":peer_id,"access_level":40}),
+    );
+    let graphql = |actor: Api<'_>, query: &str, variables: Value| -> Value {
+        let body = json!({"query":query,"variables":variables});
+        serde_json::from_str(&actor.expect("POST", "/api/graphql", Some(body), 200))
+            .expect("GraphQL response")
+    };
+    let read = |actor: Api<'_>| {
+        graphql(
+            actor,
+            "query($path: ID!) { project(fullPath: $path) {
+                ciCdSettings { __typename skipBranchPipelinesForMrs }
+            }}",
+            json!({"path":project["path_with_namespace"]}),
+        )
+    };
+    let update = |actor: Api<'_>, enabled: Value| {
+        graphql(
+            actor,
+            "mutation($input: ProjectCiCdSettingsUpdateInput!) {
+                projectCiCdSettingsUpdate(input: $input) {
+                    ciCdSettings { skipBranchPipelinesForMrs } errors clientMutationId
+                }
+            }",
+            json!({"input":{"fullPath":project["path_with_namespace"],
+                "skipBranchPipelinesForMrs":enabled,"clientMutationId":"retry"}}),
+        )
+    };
+    let check = |actor: Api<'_>, expected: bool| {
+        assert_eq!(
+            actor.get(&path)["ci_skip_branch_pipelines_for_mrs"],
+            expected
+        );
+        assert_eq!(
+            read(actor),
+            json!({"data":{"project":{"ciCdSettings":{
+                "__typename":"ProjectCiCdSetting","skipBranchPipelinesForMrs":expected
+            }}}})
+        );
+    };
+    assert_eq!(project["ci_skip_branch_pipelines_for_mrs"], false);
+    check(owner, false);
+    for enabled in [json!(true), json!(true), Value::Null] {
+        assert_eq!(
+            update(peer, enabled),
+            json!({"data":{"projectCiCdSettingsUpdate":{
+                "ciCdSettings":{"skipBranchPipelinesForMrs":true},"errors":[],"clientMutationId":"retry"
+            }}})
+        );
+    }
+    check(owner, true);
+    owner.put(
+        &format!("{path}/members/{peer_id}"),
+        json!({"access_level":30}),
+    );
+    assert!(
+        peer.get(&path)
+            .get("ci_skip_branch_pipelines_for_mrs")
+            .is_none()
+    );
+    assert_eq!(
+        read(peer),
+        json!({"data":{"project":{"ciCdSettings":null}}})
+    );
+    let disabled = json!({"ci_skip_branch_pipelines_for_mrs":false});
+    peer.expect("PUT", &path, Some(disabled.clone()), 403);
+    let denied = update(peer, json!(false));
+    assert!(denied["errors"][0]["message"].is_string());
+    assert!(denied["data"]["projectCiCdSettingsUpdate"].is_null());
+    check(owner, true);
+
+    drop(app);
+    let (_app, base) = serve(db.forge(), root.path());
+    let owner = Api::new(&base, owner.user);
+    check(owner, true);
+    assert_eq!(
+        owner.put(&path, disabled)["ci_skip_branch_pipelines_for_mrs"],
+        false
+    );
+    check(owner, false);
+    let enabled = json!({"ci_skip_branch_pipelines_for_mrs":true});
+    assert_eq!(
+        owner.put(&path, enabled)["ci_skip_branch_pipelines_for_mrs"],
+        true
+    );
+    check(owner, true);
+    assert_eq!(
+        update(owner, json!(false))["data"]["projectCiCdSettingsUpdate"]["ciCdSettings"]["skipBranchPipelinesForMrs"],
+        false
+    );
+    check(owner, false);
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn organization_accepts_a_nullable_current_organization_id() {
     use super::deploy_keys::{api, auth_for};
     let root = tempfile::tempdir().unwrap();

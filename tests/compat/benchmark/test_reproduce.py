@@ -228,6 +228,15 @@ class Reproduce(unittest.TestCase):
         data = self.cli(self.capture("left", received=1), self.capture("right", received=1), 2)
         self.assertEqual(data["rejection"], "first.coverage")
 
+    def test_run_alias_checked_before_cross_run_comparison(self):
+        self.prepare()
+        left, right = self.capture("left"), self.capture("right")
+        path = right.report / "summary.json"
+        raw = ledger.decode(path.read_bytes())
+        raw["provenance"]["run_id"] = publication.alias("left")
+        path.write_bytes(ledger.encode(raw))
+        self.assertEqual(self.cli(left, right, 2)["rejection"], "second.export")
+
     def test_controlled_build_and_environment_must_match(self):
         self.prepare()
         left = self.capture("left")

@@ -36,9 +36,27 @@ pub(super) async fn update(
     };
     let view = flag("view_diffs_file_by_file")?;
     let space = flag("show_whitespace_in_diffs")?;
-    // Only the two diff flags are writable here. Reject mixed updates instead
-    // of acknowledging settings that would not be saved.
-    if !params.is_empty() || (view.is_none() && space.is_none()) {
+    // Keep the numeric values in sync with CE UserPreference::EMOJI_SKIN_TONES.
+    let tone = match params.remove("emoji_skin_tone") {
+        None => None,
+        Some(value) => Some(match value.as_str() {
+            Some("default") => 0_i16,
+            Some("light") => 1,
+            Some("medium_light") => 2,
+            Some("medium") => 3,
+            Some("medium_dark") => 4,
+            Some("dark") => 5,
+            _ => {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error":"emoji_skin_tone does not have a valid value"})),
+                )
+                    .into());
+            }
+        }),
+    };
+    // Reject mixed updates that include settings we cannot persist yet.
+    if !params.is_empty() || (view.is_none() && space.is_none() && tone.is_none()) {
         return Err((
             StatusCode::BAD_REQUEST,
             Json(json!({"error":"Expected diff preferences"})),
@@ -61,23 +79,27 @@ pub(super) async fn update(
     // omitted fields and repeated values leave the row unchanged.
     sqlx::query(
         "MERGE INTO user_preferences AS prefs
-         USING (VALUES ($1::bigint,$2::boolean,$3::boolean)) AS desired(user_id,files,whitespace)
+         USING (VALUES ($1::bigint,$2::boolean,$3::boolean,$4::smallint))
+            AS desired(user_id,files,whitespace,tone)
             ON prefs.user_id=desired.user_id
          WHEN MATCHED AND (
               prefs.view_diffs_file_by_file<>desired.files OR
-              prefs.show_whitespace_in_diffs<>desired.whitespace
+              prefs.show_whitespace_in_diffs<>desired.whitespace OR
+              prefs.emoji_skin_tone<>desired.tone
          ) THEN UPDATE SET
             view_diffs_file_by_file=coalesce(desired.files,prefs.view_diffs_file_by_file),
             show_whitespace_in_diffs=coalesce(desired.whitespace,prefs.show_whitespace_in_diffs),
+            emoji_skin_tone=coalesce(desired.tone,prefs.emoji_skin_tone),
             updated_at=statement_timestamp()
          WHEN NOT MATCHED THEN INSERT
-            (user_id,created_at,updated_at,view_diffs_file_by_file,show_whitespace_in_diffs)
+            (user_id,created_at,updated_at,view_diffs_file_by_file,show_whitespace_in_diffs,emoji_skin_tone)
          VALUES (desired.user_id,statement_timestamp(),statement_timestamp(),
-                 coalesce(desired.files,false),coalesce(desired.whitespace,true))",
+                 coalesce(desired.files,false),coalesce(desired.whitespace,true),coalesce(desired.tone,0))",
     )
     .bind(id)
     .bind(view)
     .bind(space)
+    .bind(tone)
     .execute(&mut *tx)
     .await
     .map_err(internal)?;

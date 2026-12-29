@@ -20,6 +20,11 @@ from urllib.parse import urlsplit
 ROOT = Path(__file__).resolve().parents[1]
 MATRIX = ROOT / "tests/scenarios.tsv"
 RUNNABLE = ("pr", "existing", "packaged", "isolated")
+BENCHMARK_POSTGRES = {
+    "compat.benchmark.test_schema_pg": "GITCRAB_SCHEMA_TEST",
+    "compat.benchmark.test_snapshot_pg": "GITCRAB_SNAPSHOT_TEST",
+    "compat.benchmark.test_rollback_pg": "GITCRAB_ROLLBACK_TEST",
+}
 SECRETS = {
     "ce": ("QA_USERNAME", "QA_TOKEN"),
     "reader": ("QA_READER_TOKEN",),
@@ -30,9 +35,12 @@ LOCAL_TOOLS = ("git", "initdb", "postgres", "pg_isready", "psql", "pg_dump", "pg
 
 def inventory():
     with MATRIX.open(encoding="utf-8") as source:
-        rows = list(csv.DictReader(source, delimiter="\t"))
+        return parse_inventory(source)
+
+
+def parse_inventory(source):
     catalog = {}
-    for row in rows:
+    for row in csv.DictReader(source, delimiter="\t"):
         name = row["name"]
         if not re.fullmatch(r"[a-z0-9_]+(?:\.[a-z0-9_]+)*", name) or name in catalog:
             raise SystemExit("Invalid or duplicate scenario name")
@@ -46,7 +54,33 @@ def inventory():
     return catalog
 
 
-def check(rows):
+def benchmark_tests(rows):
+    return {(r["source"], r["name"], r["tier"]) for r in rows
+            if r["source"].startswith("tests/compat/benchmark/test_")}
+
+
+def check_base(rows, base):
+    if not re.fullmatch(r"[0-9a-f]{40}", base):
+        print("Expected a full base SHA")
+        return False
+    result = subprocess.run(
+        ["git", "cat-file", "blob", f"{base}:tests/scenarios.tsv"], cwd=ROOT,
+        capture_output=True, text=True, check=False,
+    )
+    if result.returncode or not result.stdout.strip():
+        print("Cannot read the base scenario inventory")
+        return False
+    previous = parse_inventory(result.stdout.splitlines())
+    if not previous:
+        print("Empty base scenario inventory")
+        return False
+    removed = benchmark_tests(previous.values()) - benchmark_tests(rows)
+    for source, name, tier in sorted(removed):
+        print("lost benchmark registration", source, name, tier)
+    return not removed
+
+
+def check(rows, base=None):
     tracked = subprocess.check_output(
         ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "tests"],
         cwd=ROOT, text=True,
@@ -58,7 +92,7 @@ def check(rows):
     for group, files in [("unclassified", missing), ("missing source", stale)]:
         for path in sorted(files):
             print(group, json.dumps(path))
-    if missing or stale:
+    if missing or stale or (base is not None and not check_base(rows, base)):
         return 1
     print(f"PASS {len(paths)} Python files classified, {len(rows)} entries including variants")
     return 0
@@ -84,10 +118,10 @@ def dependencies(row):
     needs = set(row["needs"].split(","))
     missing = []
     tools = needs.intersection({"git", "git-lfs"})
-    if "local" in needs:
+    if "local" in needs or row["name"] in BENCHMARK_POSTGRES:
         tools.update(LOCAL_TOOLS)
-        if not os.access(binary(), os.X_OK):
-            missing.append("FORGE_BIN")
+    if "local" in needs and not os.access(binary(), os.X_OK):
+        missing.append("FORGE_BIN")
     if "ssh" in needs:
         tools.update(("ssh", "ssh-keygen"))
     missing.extend(name for name in sorted(tools) if not shutil.which(name))
@@ -128,6 +162,8 @@ def environment(row, work):
     for item in row["needs"].split(","):
         keys.update(SECRETS.get(item, ()))
     env = {key: os.environ[key] for key in keys if key in os.environ}
+    if row["tier"] == "manual" and row["name"] in BENCHMARK_POSTGRES:
+        env[BENCHMARK_POSTGRES[row["name"]]] = "1"
     env.update(HOME=str(work), TMPDIR=str(work), FORGE_BIN=str(binary()),
                FORGE_GRAVATAR_ENABLED="false", GIT_TERMINAL_PROMPT="0", NO_PROXY="*",
                GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1")
@@ -257,24 +293,36 @@ def execute(row, timeout, output=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
-    commands.add_parser("check", help="compare every tracked and untracked Python test with the inventory")
+    verify = commands.add_parser("check", help="compare Python tests with the inventory")
+    verify.add_argument("--base", help="also check benchmark registrations against a full base commit SHA")
     listing = commands.add_parser("list")
     listing.add_argument("--tier", choices=(*RUNNABLE, "manual", "helper"))
     run = commands.add_parser("run")
     selection = run.add_mutually_exclusive_group(required=True)
     selection.add_argument("name", nargs="?")
     selection.add_argument("--tier", choices=RUNNABLE)
+    selection.add_argument("--benchmark-postgres", action="store_true",
+                           help="run the three disposable schema, snapshot and rollback controls")
     run.add_argument("--timeout", type=int, default=180, help="seconds per scenario")
     run.add_argument("--output", type=Path, help="new summary directory outside the checkout")
     run.add_argument("--allow-external", action="store_true", help="opt in to disposable CE or Runner fixtures")
     catalog = inventory()
     args = parser.parse_args()
     if args.action == "check":
-        return check(catalog.values())
+        return check(catalog.values(), args.base)
     rows = [r for r in catalog.values() if not args.tier or r["tier"] == args.tier]
     if args.action == "list":
         display(rows)
         return 0
+    if args.benchmark_postgres:
+        rows = []
+        for name in BENCHMARK_POSTGRES:
+            row = catalog.get(name)
+            if (not row or row["source"] != "tests/" + name.replace(".", "/") + ".py"
+                    or row["tier"] != "manual" or row["lifecycle"] != "fixture"
+                    or row["needs"] != "git,postgres,python" or row["arguments"] != "-" or row["via"] != "-"):
+                parser.error(f"Missing or unsafe PostgreSQL control {name}")
+            rows.append(row)
     if args.name:
         if args.name not in catalog or catalog[args.name]["tier"] not in RUNNABLE:
             parser.error("Choose a runnable scenario from the inventory")

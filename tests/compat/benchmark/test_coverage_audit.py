@@ -6,11 +6,13 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import case_links
 import coverage_audit as audit
 import inventory
 import ledger
 import scoring
 import selector_inventory
+from test_selector_inventory import repository_report
 
 
 def contract(kind="rest"):
@@ -49,6 +51,41 @@ class CoverageAudit(unittest.TestCase):
         self.assertIn("missing_restored_read", item["blockers"])
         self.assertIn("missing_new_write", item["blockers"])
         self.assertIn("no_bound_case", item["blockers"])
+
+    def test_t02_difference_is_a_local_blocker_and_never_uses_an_old_binary(self):
+        report = repository_report()
+        report.update(outcome="difference", unchanged=False)
+        report["reloaded"][0]["differences"] = ["/headers/link"]
+        self.assertEqual(audit.adapter("rest", report), "t02-http")
+        (self.root / "rest.json").write_bytes(ledger.encode(report))
+        routes = dict.fromkeys(report["routes"], "W03")
+        summary, _, observations = selector_inventory.collect(routes, self.root, "1" * 40, "2" * 64)
+        clients = {"rest.json": "t02-http"}
+        raw = b"".join(ledger.encode(row) for row in observations)
+        index = audit.selectors(summary, clients, raw, "1" * 40, "2" * 64)
+        self.assertEqual(index["current_steps"], {"rest": 110})
+        self.assertFalse(case_links.collect(summary, raw, self.root, "1" * 40, "2" * 64,
+                                            include_direct=True, include_runner=True, include_legacy=True))
+        row = contract() | {"id": report["routes"][0], "domain": "W03"}
+        item = audit.assess(row, index, self.root)
+        self.assertIn("local_difference", item["blockers"])
+        self.assertIn("missing_restored_read", item["blockers"])
+        self.assertIn("no_bound_case", item["blockers"])
+        self.assertEqual(sum(s["local_difference"] for s in item["local_http"]), 1)
+        stale = audit.selectors(summary, clients, raw, "1" * 40, "c" * 64)
+        self.assertEqual(stale["live"], {})
+        self.assertIn("rest", stale["empty_modules"])
+        self.assertNotIn("local_difference", audit.assess(row, stale, self.root)["blockers"])
+
+    def test_t02_dropped_restart_or_substituted_transport_fails(self):
+        report = repository_report()
+        report["reloaded"].pop()
+        with self.assertRaises(ValueError):
+            audit.adapter("rest", report)
+        report = repository_report()
+        report["initial"][0]["mock"] = True
+        with self.assertRaises(ValueError):
+            audit.adapter("rest", report)
 
     def test_different_methods_and_kinds_do_not_alias(self):
         for row in (contract("qa"), contract() | {"id": "POST /projects"}):

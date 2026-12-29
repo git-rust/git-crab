@@ -8,6 +8,7 @@ import tempfile
 
 import coverage_audit as audit
 import inventory
+import journey_scope
 import ledger
 import publication
 import selector_inventory_formats as adapters
@@ -51,12 +52,29 @@ def runner_actor(role, route):
     return actor
 
 
+# Only reviewed, complete W02 request sequences can identify a fixture variant.
+# The same synthetic account can gain and lose effective roles within one run.
+W02_PLANS = {
+    "061010c3e8d51e08a35d4ec05bc8564d50401f77551cd7078fc02342e021773a":
+        ("w02-membership", "private-role-transitions"),
+    "1651f19c82087ea5ebe0487ac4006fae3f47c88d92f1d2e5d5743322a5ab5318":
+        ("w02-access-requests", "private-membership-public-requests"),
+    "3957e94d2bf33491dc9b7140e4f2741690ef63f618c0cd27678ae6be28f0503e":
+        ("w02-requests-shares", "membership-public-requests-private-sharing"),
+}
+
+
 def direct(module, data, calls):
     """Match the whole ordered driver plan before deriving single-HTTP case IDs."""
     domain, config, state, expected = DIRECT[module]
     plan = [[row["selector"], row["role"], row["route"], row.get("expected_status")]
             for row in data["steps"] if row["route"] is not None]
-    ledger.require(ledger.digest(ledger.encode(plan)) == expected, "changed direct plan")
+    fingerprint = ledger.digest(ledger.encode(plan))
+    extended = module == "projects" and fingerprint in W02_PLANS
+    if extended:
+        config, state = W02_PLANS[fingerprint]
+    else:
+        ledger.require(fingerprint == expected, "changed direct plan")
     ledger.require(len(calls) == len(plan), "incomplete direct index")
     profile, indexed = [], []
     for (selector, role, route, _), (line, row) in zip(plan, calls, strict=True):
@@ -64,6 +82,11 @@ def direct(module, data, calls):
                        "changed direct binding")
         if route in SUPPLEMENTAL.get(module, ()):
             continue
+        if module == "projects" and selector in ("null.put", "null.readback"):
+            # CE null semantics remain unconfirmed. The report's review flag is outside the plan pin.
+            continue
+        if extended and role in ("maintainer", "outsider"):
+            role = "fixture-" + role
         if module == "runner":
             role = runner_actor(role, route)
         if module == "pipelines" and selector.startswith("fire."):
@@ -71,7 +94,10 @@ def direct(module, data, calls):
             role = "trigger-token"
         kind = "write"
         if route.startswith("GET ") or route in ("POST /projects/:id/ci/lint", "POST /runners/verify"):
-            kind = "readback" if selector.startswith("restart.") else "read"
+            readback = (selector.startswith("restart.")
+                        or (module == "projects" and selector.endswith(".readback"))
+                        or (module == "runner" and selector in ("recovered", "recovered-prefix")))
+            kind = "readback" if readback else "read"
         name = f"{domain.lower()}.{selector}"
         profile.append(dict(case_id=name, domain=domain, config=config, data_state=state,
                             client="rest-v4", role=role, driver="contract", legs=list(ledger.LEGS),
@@ -126,6 +152,8 @@ def propose(row, cases):
 # The legacy application report records ordered selectors but omits the actor.
 # These positions follow exercise(), overview() and denied() in admin_local.py.
 ADMIN_REV = "7218955fcd9bfd8d7ecafff7d7fd8ae36e3f8152"
+# The series driver uses the same ordered settings plan and actor positions.
+ADMIN_SERIES_REV = "ac6117f3feb02a58993e3ebe28d1a1affeaa5aac"
 ADMIN_PLAN = "9a60566bb984704f3d53b86b8a646326fda3fa92f82ac04663b20dc1b6f656e5"
 INSTANCE = {"GET /application/settings", "PUT /application/settings",
             "GET /application/statistics", "GET /version", "GET /metadata"}
@@ -134,7 +162,8 @@ ACCOUNT = {"PUT /users/:id", "POST /users/:id/block", "POST /users/:id/unblock"}
 
 def admin_profile(data, calls):
     plan = [[row["selector"], row["route"]] for row in data["steps"] if row["route"]]
-    ledger.require(data["driver_sha"] == ADMIN_REV and ledger.digest(ledger.encode(plan)) == ADMIN_PLAN,
+    ledger.require(data["driver_sha"] in (ADMIN_REV, ADMIN_SERIES_REV)
+                   and ledger.digest(ledger.encode(plan)) == ADMIN_PLAN,
                    "unreviewed settings driver")
     profile, indexed = [], []
     for (selector, route), (line, row) in zip(plan, calls, strict=True):
@@ -164,7 +193,7 @@ def admin_profile(data, calls):
 
 
 def wiki_profile(data, calls):
-    ledger.require(data["implementation_sha256"] == adapters.WIKI_SHA, "unknown wiki client")
+    ledger.require(data["implementation_sha256"] in adapters.WIKI_DRIVERS, "unknown wiki client")
     roles = {"anonymous_get": "anonymous", "private_outsider_get": "outsider", "reporter_post": "reporter"}
     phases = ("initial", "revised", "restart")
     expected = {(key, phase) for key in roles for phase in phases}
@@ -254,6 +283,36 @@ def render(args, lock, grouped, active):
     return files
 
 
+def supplement(report, receipt, grouped, active):
+    """Use only the three reviewed core routes which have no focused observations."""
+    ledger.require(report["current"] is True, "historical contributor build")
+    names = {"remove", "related_issues", "related_mrs", "unrelated_mrs"}
+    routes = {journey_scope.ROUTES[key][1] for key in names}
+    eligible = routes & set(report["comparison"]["journey_only"])
+    ledger.require(all(key not in grouped and ("rest", key) not in active for key in eligible),
+                   "overlapping contributor route")
+    added = set()
+    for line, row in enumerate(report["observations"], 1):
+        route = row["id"]
+        if route not in eligible or row["client"] != "core":
+            continue
+        phase, operation, _ = row["selector"].split(".")
+        ledger.require(operation in names and (row["domain"], route) == journey_scope.ROUTES[operation]
+                       and row["role"] == "owner" and row["response"] == "success",
+                       "unreviewed contributor step")
+        name = "r00." + row["selector"]
+        kind = "write" if operation == "remove" else "read" if phase == "initial" else "readback"
+        spec = dict(case_id=name, domain=row["domain"], config="private-contributor",
+                    data_state="linked-issues", client="rest-v4", role=row["role"],
+                    driver="contract", legs=list(ledger.LEGS), steps=[dict(id="http", kind=kind)])
+        proof = dict(case_id=name, report="contributor", report_sha256=receipt,
+                     driver_sha=report["driver_sha"], selector=row["selector"], observation=line)
+        grouped.setdefault(route, []).append((spec, proof))
+        added.add(route)
+    ledger.require(added == eligible, "missing contributor step")
+    active.update(("rest", route) for route in added)
+
+
 def run(args):
     ledger.require(not any(args.out.resolve().is_relative_to(root.resolve()) for root in
                            (args.scope, args.selectors, args.evidence, ledger.ROOT)), "unsafe destination")
@@ -264,7 +323,18 @@ def run(args):
         index = audit.selectors(summary, clients, raw, args.source_sha, args.binary_sha256)
         grouped = collect(summary, raw, temp / "snapshot", args.source_sha, args.binary_sha256,
                           args.include_direct, args.include_runner, args.include_legacy)
-        files = render(args, lock, grouped, index["live"])
+        active = set(index["live"])
+        if args.journey is not None or args.journey_receipt is not None:
+            ledger.require(args.journey is not None and args.journey_receipt is not None,
+                           "missing contributor input")
+            data = audit.pinned(args.journey.parent, args.journey.name, args.journey_receipt)
+            routes, checked = journey_scope.index.catalog(args.scope)
+            ledger.require(ledger.encode(lock) == ledger.encode(checked), "scope changed")
+            baseline = {key for kind, key in active if kind == "rest"}
+            report = journey_scope.summarize(data, routes, lock, args.source_sha, args.binary_sha256, baseline)
+            journey_scope.verify_driver(report["driver_sha"], "browser" in data)
+            supplement(report, args.journey_receipt, grouped, active)
+        files = render(args, lock, grouped, active)
     if args.mode == "write":
         args.out.mkdir(mode=0o700)
         for key, content in files.items():
@@ -284,6 +354,8 @@ def main(argv=None):
     cli.add_argument("--include-direct", action="store_true")
     cli.add_argument("--include-runner", action="store_true")
     cli.add_argument("--include-legacy", action="store_true")
+    cli.add_argument("--journey", type=Path)
+    cli.add_argument("--journey-receipt")
     args = cli.parse_args(argv)
     try:
         summary = run(args)
