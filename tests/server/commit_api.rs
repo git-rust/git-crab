@@ -7,6 +7,12 @@ use serde_json::{Value, json};
 use tempfile::NamedTempFile;
 
 fn fixture(check: impl FnOnce(&str, &str, &str, &NamedTempFile, &NamedTempFile)) {
+    fixture_with_db(|_, base, scope, sha, owner, other| check(base, scope, sha, owner, other));
+}
+
+fn fixture_with_db(
+    check: impl FnOnce(&Postgres, &str, &str, &str, &NamedTempFile, &NamedTempFile),
+) {
     let dir = tempfile::tempdir().unwrap();
     let db = Postgres::start(dir.path());
     let owner = auth_for(&db, "owner");
@@ -28,6 +34,7 @@ fn fixture(check: impl FnOnce(&str, &str, &str, &NamedTempFile, &NamedTempFile))
         }),
     );
     check(
+        &db,
         &base,
         &scope,
         change["id"].as_str().unwrap(),
@@ -702,7 +709,7 @@ fn commit_history_links_full_final_and_empty_offset_pages() {
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn repository_health_requires_push_access_and_caches_a_rate_limited_report() {
-    fixture(|base, scope, _, owner, other| {
+    fixture_with_db(|db, base, scope, _, owner, other| {
         let path = format!("{scope}/repository/health");
         let generate = format!("{path}?generate=true");
         let read =
@@ -729,6 +736,8 @@ fn repository_health_requires_push_access_and_caches_a_rate_limited_report() {
                 .is_some_and(|size| size > 0)
         );
         assert!(report["references"]["loose_count"].is_u64());
+        assert_eq!(report["objects"].get("recent_size"), Some(&Value::Null));
+        assert_eq!(report.get("last_full_repack"), Some(&Value::Null));
         chrono::DateTime::parse_from_rfc3339(
             report["updated_at"].as_str().expect("report timestamp"),
         )
@@ -744,10 +753,31 @@ fn repository_health_requires_push_access_and_caches_a_rate_limited_report() {
             200,
         );
         assert_eq!(read(&path, other, 200), report);
-        for _ in 0..4 {
-            read(&generate, other, 200);
-        }
-        let cached = read(&path, owner, 200);
+        assert_eq!(read(&generate, other, 200), report);
+
+        // A hit counts against the generation quota but must not extend the TTL.
+        let age_report = |minutes: u32| {
+            super::checked(std::process::Command::new("psql").args([
+                "-Xq",
+                "-v",
+                "ON_ERROR_STOP=1",
+                db.dsn.as_str(),
+                "-c",
+                &format!(
+                    "UPDATE project_repository_health SET report=jsonb_set(report,'{{updated_at}}',
+                    to_jsonb(clock_timestamp()-interval '{minutes} minutes'))"
+                ),
+            ]));
+        };
+        age_report(479);
+        let fresh = read(&path, owner, 200);
+        assert_ne!(fresh["updated_at"], report["updated_at"]);
+        assert_eq!(read(&generate, other, 200), fresh);
+        age_report(481);
+        read(&path, owner, 404);
+        let cached = read(&generate, owner, 200);
+        assert_ne!(cached["updated_at"], fresh["updated_at"]);
+        assert_eq!(read(&generate, other, 200), cached);
         assert_eq!(
             get_error(base, &generate, owner, 429),
             json!({"error":"Repository health has been requested too many times. Try again later."})

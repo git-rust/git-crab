@@ -44,31 +44,48 @@ pub(super) async fn get(
         return Err(issues::forbidden());
     }
     lifecycle::writable(&mut tx, repo.id).await?;
-    if !query.generate {
-        let report: Value = sqlx::query_scalar(
-            "SELECT report FROM project_repository_health WHERE project_id=$1 AND report IS NOT NULL")
-            .bind(repo.id).fetch_optional(&mut *tx).await.map_err(internal)?.ok_or_else(missing)?;
+    if query.generate {
+        // Serialize generation per project and retain only the last five requests.
+        let allowed = sqlx::query(
+            "INSERT INTO project_repository_health AS h (project_id,generated_at)
+             VALUES ($1, ARRAY[clock_timestamp()])
+             ON CONFLICT(project_id) DO UPDATE SET generated_at =
+                CASE WHEN cardinality(h.generated_at)=5 THEN h.generated_at[2:5]
+                     ELSE h.generated_at END || clock_timestamp()
+             WHERE cardinality(h.generated_at)<5 OR h.generated_at[1]<=clock_timestamp()-interval '1 hour'",
+        )
+        .bind(repo.id)
+        .execute(&mut *tx)
+        .await
+        .map_err(internal)?
+        .rows_affected();
+        if allowed == 0 {
+            return Ok((
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(json!({
+                    "error":"Repository health has been requested too many times. Try again later."
+                })),
+            )
+                .into_response());
+        }
+    }
+
+    // CE's repository cache expires after eight hours. Its age is independent
+    // of the request timestamps used to enforce the generation quota.
+    let cached: Option<Value> = sqlx::query_scalar(
+        "SELECT report FROM project_repository_health WHERE project_id=$1
+           AND (report->>'updated_at')::timestamptz > clock_timestamp()-interval '8 hours'",
+    )
+    .bind(repo.id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(internal)?;
+    if let Some(report) = cached {
         tx.commit().await.map_err(internal)?;
         return Ok(Json(report).into_response());
     }
-
-    // Serialize generation per project and retain only the last five requests.
-    let allowed = sqlx::query(
-        "INSERT INTO project_repository_health AS h (project_id,generated_at)
-         VALUES ($1, ARRAY[clock_timestamp()])
-         ON CONFLICT(project_id) DO UPDATE SET generated_at =
-            CASE WHEN cardinality(h.generated_at)=5 THEN h.generated_at[2:5]
-                 ELSE h.generated_at END || clock_timestamp()
-         WHERE cardinality(h.generated_at)<5 OR h.generated_at[1]<=clock_timestamp()-interval '1 hour'")
-        .bind(repo.id).execute(&mut *tx).await.map_err(internal)?.rows_affected();
-    if allowed == 0 {
-        return Ok((
-            StatusCode::TOO_MANY_REQUESTS,
-            Json(json!({
-                "error":"Repository health has been requested too many times. Try again later."
-            })),
-        )
-            .into_response());
+    if !query.generate {
+        return Err(missing());
     }
     let path = repo.path.clone();
     let report = tokio::task::spawn_blocking(move || measure(&path))
@@ -162,8 +179,11 @@ fn measure(root: &FsPath) -> io::Result<Value> {
         "size":size,
         "references":{"loose_count":loose_refs,"packed_size":packed_size,"reference_backend":backend},
         "objects":{"size":object_size,"loose_objects_count":loose_objects,"packfile_count":packfiles,
-            "reverse_index_count":reverse_indexes,"cruft_count":cruft,"keep_count":kept},
-        "is_object_pool":false,
+            "reverse_index_count":reverse_indexes,"cruft_count":cruft,"keep_count":kept,
+            "recent_size":null,"stale_size":null,"keep_size":null,"stale_loose_objects_count":null,
+            "loose_objects_garbage_count":null},
+        "commit_graph":null,"bitmap":null,"multi_pack_index":null,"multi_pack_index_bitmap":null,
+        "alternates":null,"last_full_repack":null,"is_object_pool":false,
         "updated_at":Utc::now().to_rfc3339_opts(SecondsFormat::Millis,true)
     }))
 }
