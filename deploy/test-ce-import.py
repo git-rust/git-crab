@@ -1011,7 +1011,8 @@ class ReviewSource(unittest.TestCase):
             first, last = [git("commit-tree", tree, "-p", base, "-m", message) for message in reviews.MESSAGES]
             git("update-ref", "refs/merge-requests/1/head", last)
             versions = [dict(id=i, project_id=11, merge_request_id=41, diff_type=1, stored_externally=False,
-                             start_commit_sha=base, head_commit_sha=head) for i, head in enumerate((first, last), 80)]
+                             base_commit_sha=base, start_commit_sha=base, head_commit_sha=head)
+                        for i, head in enumerate((first, last), 80)]
             row = dict(id=41, iid=1, target_project_id=11, source_project_id=11, title="private title",
                        latest_merge_request_diff_id=81, inline_diff_ids=[80, 81], inline_diffs=versions)
             inventory, source = root / "inventory.json", root / "reviews.ndjson"
@@ -1045,7 +1046,8 @@ class ReviewSource(unittest.TestCase):
             self.assertEqual(missing["unreachable"],
                              [dict(merge_request_id=41, iid=1, version_id=i, field="head_commit_sha", sha=sha)
                               for i, sha in ((80, first), (81, last))])
-            self.assertEqual(missing["counts"], dict(reviews=1, versions=2, unreachable=2, forks=0))
+            self.assertEqual(missing["counts"], dict(reviews=1, versions=2, unreachable=2, forks=0, base_mismatches=0))
+            self.assertEqual(missing["base_mismatches"], [])
             self.assertEqual(missing["version_reachability"],
                              dict(both_reachable=0, missing_start_only=0, missing_head_only=2, missing_both=0))
             # One missing SHA can affect several versions and both fields of one version.
@@ -1082,6 +1084,28 @@ class ReviewSource(unittest.TestCase):
             retained = check(row, 0)
             self.assertEqual(retained["unreachable"], [])
             self.assertEqual(retained["blocked_history"], [])
+            # Both tips are reachable. Substituting another reachable commit as the
+            # older base must still block the whole MR, including its newer version.
+            wrong = row | {"inline_diffs": [versions[0] | {"base_commit_sha": last}, versions[1]]}
+            mismatch = check(wrong, 1)
+            self.assertEqual(mismatch["unreachable"], [])
+            self.assertEqual(mismatch["blocked_history"], [affected])
+            self.assertEqual(mismatch["base_mismatches"], [
+                dict(merge_request_id=41, iid=1, version_id=80, expected=last, actual=base)])
+            self.assertEqual(mismatch["counts"]["base_mismatches"], 1)
+            self.assertEqual(retained["base_mismatches"], [])
+            # A different start is valid when the tips still have the recorded base.
+            divergent = row | {"inline_diffs": [versions[0] | {"start_commit_sha": last}, versions[1]]}
+            check(divergent, 0)
+            orphan = git("commit-tree", tree, "-m", "unrelated")
+            git("update-ref", "refs/heads/orphan", orphan)
+            unrelated = row | {"inline_diffs": [versions[0] | {"start_commit_sha": orphan}, versions[1]]}
+            self.assertIsNone(check(unrelated, 1)["base_mismatches"][0]["actual"])
+            for value in (None, "0" * 40, "bad"):
+                check(row | {"inline_diffs": [versions[0] | {"base_commit_sha": value}, versions[1]]}, 2)
+            invalid = deepcopy(row)
+            del invalid["inline_diffs"][1]["base_commit_sha"]
+            check(invalid, 2)
             retained_fork = check(fork, 1)
             self.assertEqual(retained_fork["blocked_history"], [affected])
             self.assertEqual(retained_fork["version_reachability"],
@@ -1156,7 +1180,8 @@ class ReviewSource(unittest.TestCase):
             export = Path(work) / "export"
             export.mkdir()
             versions = [dict(id=i, project_id=11, merge_request_id=41, diff_type=1, stored_externally=False,
-                             start_commit_sha=base, head_commit_sha=head) for i, head in enumerate(heads, 80)]
+                             base_commit_sha=base, start_commit_sha=base, head_commit_sha=head)
+                        for i, head in enumerate(heads, 80)]
             notes = [dict(id=i, project_id=11, noteable_type="MergeRequest", noteable_id=41, type="DiffNote",
                           discussion_id="same-thread", system=False) for i in (101, 102)]
             row = dict(id=41, iid=1, target_project_id=11, source_project_id=11,

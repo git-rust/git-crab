@@ -590,6 +590,13 @@ incoming forks under `unsupported_fork_inline_history`. The check walks only
 the target project's local branches and tags. A commit available only in the
 fork is unreachable here.
 
+For each version with both tips reachable, the check compares the exported
+`base_commit_sha` with `git merge-base` on the start and head commits.
+The private `base_mismatches` list identifies the MR and version, the
+expected base from CE and the actual Git base (null for unrelated histories).
+A mismatch blocks the entire review. A version missing a tip remains in
+`unreachable` and has no merge-base result. The console prints counts only.
+
 Exit 2 means the project check is incomplete. For example, a deleted source
 branch can leave a valid fork ID, but a null or missing `source_project_id`
 stops the whole check. Do not count earlier rows as verified. Discard partial
@@ -609,7 +616,7 @@ counts the MR's `DiffNote` records and distinct discussion IDs. If the
 SQL null means no matching notes. The counts describe the supplied snapshot.
 Check thread contents, resolution and permissions separately against CE.
 
-Exit 0 confirms this reachability check only. The identity digest covers
+Exit 0 confirms reachability and merge bases only. The identity digest covers
 version IDs. Still compare the SHA triples with CE and run strict audit
 to check patches, approvals, notes and restored API responses. Do not add
 refs to hide a missing version.
