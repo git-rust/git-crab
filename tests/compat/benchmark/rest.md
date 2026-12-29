@@ -533,3 +533,34 @@ The board review puts observations for those routes in `additional.json`
 and keeps their failures in the overall verdict and route gaps. Only
 previously unbound routes extend the F01 profile and selectors. Other
 existing assignments block the draft for review.
+
+## Inactive pipeline schedules
+
+Select `--schedules` for both the local capture and binding commands above.
+Use fresh private output and a clean driver. Check the CE API, permission
+policy, finder, request specs, entities and three schema pins in
+[rest_schedules.py](rest_schedules.py). Run
+`python3 -B scripts/compat.py run compat.benchmark.test_rest_schedules --timeout 90`
+for the offline controls.
+
+The owner creates two inactive schedules on a private project with an
+initial branch and Auto DevOps disabled. Exercise ownership by the current
+owner, rename, variable creation, edits, deletion and repeated deletion.
+Only use synthetic variable values. The play requests cover denial and
+a deleted ID. Successful execution and scheduling still need a separate
+isolated worker. Check all 12 routes with the owner, Reporter, outsider
+and anonymous client. Repeat 23 reads after a process restart, including
+scope filters, a terminal page, empty history, the encoded project path,
+revoked visibility of deleted objects and the remaining variable through
+both detail endpoints. Reporter must receive neither inputs nor variables
+in the schedule detail.
+
+Keep shape and fixture comparisons separate. The pinned CE schedule
+schema requires a string owner avatar URL. The fixture also checks owner
+identity, activation, ref, UTC timestamps, cron and the exact variable.
+The CE entity conditions for inputs and variables use the supplied user
+option. Only the list and detail reads supply it. Check the error field
+on invalid inputs separately from the status. These expectations and
+pagination headers require confirmation against running CE. Review
+`route_gaps` by phase and role and check the separate restart comparison.
+No paired leg receives credit here.

@@ -15,6 +15,7 @@ import rest_badges as badges
 import rest_labels as labels
 import rest_milestones as milestones
 import rest_boards as boards
+import rest_schedules as schedules
 import rest_client
 import rest_file_head as heads
 import rest_signatures as refs
@@ -28,6 +29,7 @@ PLAN = "3853037368309b12fe2985b207049c639574113ecd7a6a27ba51e09a2c8dc292"
 UNSIGNED = "cb3b3eee8029c6243b0d12c7c6557987e67faf2052ef11a1d8745da676a1fbee"
 FILE_HEAD = "b2e4941316211e9b8fcbd9c7f1d6f785997fb33f9d09eaa9478a3782597e8200"
 STATUSES = "7a26f4a6a2bbe366b0fdf06dc7386f6d84c8f85f664baf7d6dd7287389b63ba9"
+SCHEDULES = "d5de072ede127fa517c3de9c22ec9f8d7c1e1de6ce6ac2284e7b9962581a1324"
 BOARDS = "2c0fe6902f09b38dbb68d6167ea9cc879b4947c0b342a774840822de0ac79ebf"
 MILESTONES = "70f241181803d297a03db99ef32c3485d48945d1a61a5ef687ace0f0d5b32dbf"
 LABELS = "13f1ef5d990367a24132ec52c685d1540e95823f47fbf3a14afd5fdeae7ebb29"
@@ -57,6 +59,16 @@ def attempt(row, request):
     ledger.require(differences == [key for key in order if key in differences]
                    and not ("body" in differences and {"names", "identity"}.intersection(differences)),
                    "unexpected tag comparison")
+
+
+def route_gaps(links):
+    """Keep failures on individual role cases visible when summarizing a route."""
+    gaps = {}
+    for row in links:
+        if row["differences"]:
+            cases = gaps.setdefault(row["route"], {}).setdefault(row["phase"], {})
+            cases.setdefault(row["case_id"], []).append(row["step"])
+    return gaps
 
 
 def resource_cases(data, mode, routes, domain, fixture, state, schedule, project):
@@ -92,9 +104,10 @@ def resource_cases(data, mode, routes, domain, fixture, state, schedule, project
 
 
 def replay(data, source, binary, driver, *, unsigned=False, file_head=False, commit_statuses=False,
-           markdown_uploads=False, group_uploads=False, badge_scope=False, label_scope=False, milestone_scope=False, board_scope=False):
+           markdown_uploads=False, group_uploads=False, badge_scope=False, label_scope=False,
+           milestone_scope=False, board_scope=False, schedule_scope=False):
     ledger.require(sum((unsigned, file_head, commit_statuses, markdown_uploads, group_uploads, badge_scope,
-                        label_scope, milestone_scope, board_scope)) <= 1,
+                        label_scope, milestone_scope, board_scope, schedule_scope)) <= 1,
                    "mixed T02 plans")
     pins = selector_inventory.pins("rest", data)
     ledger.require(pins == dict(driver_sha=driver, source_sha_declared=source, binary_sha256=binary),
@@ -103,8 +116,13 @@ def replay(data, source, binary, driver, *, unsigned=False, file_head=False, com
                   "binary_sha256 driver_sha driver_dirty postgres commit initial reloaded unchanged format_version "
                   "request_plan_sha256".split())
     ledger.hexadecimal(data["commit"], 40)
-    if milestone_scope or board_scope:
-        module, pin, domains = (boards, BOARDS, "W04") if board_scope else (milestones, MILESTONES, milestones.DOMAINS)
+    if milestone_scope or board_scope or schedule_scope:
+        if schedule_scope:
+            module, pin, domains = schedules, SCHEDULES, "W07"
+        elif board_scope:
+            module, pin, domains = boards, BOARDS, "W04"
+        else:
+            module, pin, domains = milestones, MILESTONES, milestones.DOMAINS
         ledger.require(data["request_plan_sha256"] == module.digest() == pin, "wrong resource plan")
         return resource_cases(data, module.MODE, module.ROUTES, domains, module.FIXTURE,
                               module.STATE, module.requests, lambda req, r: module.project(
@@ -180,11 +198,15 @@ def replay(data, source, binary, driver, *, unsigned=False, file_head=False, com
 
 
 def bind(row, cases, route=rest_tags.ROUTE):
-    resource = route in uploads.ALIASES or any(route in m.ROUTES for m in (badges, labels, milestones, boards))
+    resource = route in uploads.ALIASES or any(route in m.ROUTES for m in (badges, labels, milestones, boards, schedules))
     ledger.require(route in SLUGS or resource, "unknown route")
     domain, roles = "W03", list(ROLES)
     if resource:
-        if route in milestones.ROUTES:
+        if route in schedules.ROUTES:
+            fixture, state, domain = schedules.FIXTURE, schedules.STATE, "W07"
+            plan = schedules.requests(False)
+            slug = schedules.ROUTES[route]
+        elif route in milestones.ROUTES:
             fixture, state, domain = milestones.FIXTURE, milestones.STATE, milestones.DOMAINS[route]
             plan = milestones.requests(False)
             slug = milestones.ROUTES[route]
@@ -249,7 +271,9 @@ def run(args):
         ledger.require(ledger.digest(ledger.read_file(ledger.ROOT, path)) == lock["inputs"][path],
                        "different scope compiler")
     rest.check_ce(args.ce_source)
-    if args.boards:
+    if args.schedules:
+        schedules.check_ce(args.ce_source)
+    elif args.boards:
         boards.check_ce(args.ce_source)
     elif args.milestones:
         milestones.check_ce(args.ce_source)
@@ -274,7 +298,8 @@ def run(args):
     cases, links = replay(data, args.source_sha, args.binary_sha256, args.driver_sha,
                           unsigned=args.unsigned_refs, file_head=args.file_head, commit_statuses=args.commit_statuses,
                           markdown_uploads=args.markdown_uploads, group_uploads=args.group_uploads, badge_scope=args.badges,
-                          label_scope=args.labels, milestone_scope=args.milestones, board_scope=args.boards)
+                          label_scope=args.labels, milestone_scope=args.milestones, board_scope=args.boards,
+                          schedule_scope=args.schedules)
     routes = data["routes"]
     matches = {}
 
@@ -293,7 +318,9 @@ def run(args):
         if args.boards and boards.existing(matches[route]):
             preserved[route] = matches[route]["scenario_ids"]
             continue
-        if route in milestones.ROUTES:
+        if route in schedules.ROUTES:
+            prefix = schedules.ROUTES[route]
+        elif route in milestones.ROUTES:
             prefix = milestones.ROUTES[route]
         elif route in boards.ROUTES:
             prefix = boards.ROUTES[route]
@@ -323,13 +350,15 @@ def run(args):
                    unchanged=data["unchanged"], outcome=data["outcome"], paired=False, approved=False,
                    behavioral_passes=0, blocked_legs=list(ledger.LEGS),
                    files={name: ledger.digest(raw) for name, raw in files.items()})
-    if (args.boards or args.milestones or args.labels or args.badges or args.unsigned_refs or args.file_head or args.commit_statuses
+    if (args.schedules or args.boards or args.milestones or args.labels or args.badges or args.unsigned_refs or args.file_head or args.commit_statuses
             or args.markdown_uploads or args.group_uploads):
         summary["routes"] = routes
     else:
         summary["route"] = rest_tags.ROUTE
+    if args.schedules:
+        summary.update(route_gaps=route_gaps(observed), observed_steps=len(observed))
     if args.boards:
-        summary.update(route_gaps=boards.route_gaps(observed), observed_steps=len(observed),
+        summary.update(route_gaps=route_gaps(observed), observed_steps=len(observed),
                        additional_steps=len(observed) - len(links), preserved_routes=sorted(preserved))
     files["summary.json"] = ledger.encode(summary)
     ui_bindings.publish(args.out, files, args.mode)
@@ -344,6 +373,7 @@ def main():
     for key in ("source-sha", "driver-sha", "binary-sha256", "receipt", "scope-receipt", "profile-receipt"):
         cli.add_argument("--" + key, required=True)
     plan = cli.add_mutually_exclusive_group()
+    plan.add_argument("--schedules", action="store_true")
     plan.add_argument("--boards", action="store_true")
     plan.add_argument("--milestones", action="store_true")
     plan.add_argument("--labels", action="store_true")

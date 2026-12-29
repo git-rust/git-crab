@@ -245,16 +245,6 @@ def project(req, status, media, headers, body, schema_ok):
     return dict(row, schema_ok=schema_ok)
 
 
-def route_gaps(links):
-    """Keep failures on individual role cases visible when summarizing a route."""
-    gaps = {}
-    for row in links:
-        if row["differences"]:
-            cases = gaps.setdefault(row["route"], {}).setdefault(row["phase"], {})
-            cases.setdefault(row["case_id"], []).append(row["step"])
-    return gaps
-
-
 def remember(handles, key, ident):
     def family(name):
         return name[1] if isinstance(name, tuple) else "board"
