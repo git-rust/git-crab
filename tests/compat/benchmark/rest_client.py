@@ -9,6 +9,8 @@ import rest_requests as plan
 
 CONTRACT_HEADERS = {"content-type", "link", "location", "x-page", "x-per-page", "x-next-page",
                     "x-prev-page", "x-total", "x-total-pages"}
+FILE_HEADERS = {"x-gitlab-" + key for key in ("file-name", "file-path", "size", "encoding", "content-sha256",
+                                             "ref", "blob-id", "commit-id", "last-commit-id", "execute-filemode")}
 BOUND = 256 * 1024
 
 
@@ -21,10 +23,12 @@ def endpoint(origin):
     return int(match[1])
 
 
-def exchange(origin, token, target, payload=None, *, head=False):
+def exchange(origin, token, target, payload=None, *, head=False, file_metadata=False):
     """Never use proxies, redirects, cookies or host-provided authorization."""
     if not target.startswith("/api/v4/") or "#" in target or ".." in target:
         raise ValueError("invalid fixture path")
+    if file_metadata and not head:
+        raise ValueError("file metadata requires HEAD")
     if head and payload is not None:
         raise ValueError("unexpected HEAD payload")
     headers = {"Accept": "application/json"}
@@ -39,7 +43,7 @@ def exchange(origin, token, target, payload=None, *, head=False):
         conn.request("HEAD" if head else "GET" if data is None else "POST", target, data, headers)
         response = conn.getresponse()
         fields = {}
-        for name in sorted(CONTRACT_HEADERS):
+        for name in sorted(CONTRACT_HEADERS | FILE_HEADERS if file_metadata else CONTRACT_HEADERS):
             values = response.headers.get_all(name)
             if values:
                 fields[name] = values[0] if len(values) == 1 else values

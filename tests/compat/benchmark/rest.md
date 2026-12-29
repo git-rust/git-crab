@@ -279,3 +279,31 @@ still needs paired CE replay.
 ```bash
 python3 -B scripts/compat.py run compat.benchmark.test_rest_signatures --timeout 90
 ```
+
+## Private file and blame metadata
+
+Use `--file-head` on a fresh single-engine run, then on both
+`rest_tag_bindings.py` commands. Supply a new output path and matching
+receipts each time you prepare a draft. The tag and signature modes use
+a different Git fixture and cannot share this capture.
+
+The driver pushes one non-executable text file under a directory. It checks
+the tree mode, blob ID and exact path before the push. For both file and
+blame HEAD, send a percent-encoded path with an encoded slash and space.
+Read by branch and full commit SHA, omit the required ref, request a missing
+file and a missing ref, then check denial as outsider and anonymous. Run
+each set using the numeric project ID and the escaped namespace path.
+Repeat all 28 calls after restarting the application.
+
+CE 19.6.2 `lib/api/files.rb` defines the media type, blob fields and HEAD
+handlers. The driver compares status, JSON media type, redirect and
+pagination headers and all ten metadata fields, including the Git blob ID,
+content digest and last commit. Denied and invalid requests must omit
+metadata. Retain only field names and comparison results. The HTTP client
+exposes an empty body on HEAD by design, so this probe cannot detect
+extraneous bytes on the wire. Check CE behavior on the isolated pair
+before interpreting a local difference.
+
+```bash
+python3 -B scripts/compat.py run compat.benchmark.test_rest_file_head --timeout 90
+```
