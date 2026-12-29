@@ -941,3 +941,85 @@ fn tag_mutations_validate_skip_and_use_the_repository_write_policy() {
     assert_eq!(run(&owner, "Delete", false), json!([]));
     api(&base, &route, &owner, "GET", None, 404);
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn project_ci_switches_persist_independently_of_shared_runners() {
+    use super::deploy_keys::{api, auth_for};
+    let root = tempfile::tempdir().expect("tempdir");
+    let db = Postgres::start(root.path());
+    let owner = auth_for(&db, "switchowner");
+    let peer = auth_for(&db, "switchpeer");
+    let (app, base) = serve(db.forge(), root.path());
+    let group = api(
+        &base,
+        "/api/v4/groups",
+        &owner,
+        "POST",
+        Some(json!({"name":"switches","path":"switches","visibility":"private"})),
+        201,
+    );
+    let project = api(
+        &base,
+        "/api/v4/projects",
+        &owner,
+        "POST",
+        Some(json!({"name":"empty","namespace_id":group["id"],"visibility":"private"})),
+        201,
+    );
+    let route = format!("/api/v4/projects/{}", project["id"]);
+    let query = r#"{project(fullPath:"switches/empty"){ciCdSettings{skipBranchPipelinesForMrs groupRunnersEnabled}}}"#;
+    let read = |base: &str, skip: bool, group: bool| {
+        let response = api(
+            base,
+            "/api/graphql",
+            &owner,
+            "POST",
+            Some(json!({"query":query})),
+            200,
+        );
+        assert!(response.get("errors").is_none(), "{response}");
+        assert_eq!(
+            response["data"]["project"]["ciCdSettings"],
+            json!({"skipBranchPipelinesForMrs":skip,"groupRunnersEnabled":group})
+        );
+        assert_eq!(
+            api(base, &route, &owner, "GET", None, 200)["shared_runners_enabled"],
+            project["shared_runners_enabled"]
+        );
+    };
+    let update = |base: &str, actor: &tempfile::NamedTempFile, field: &str, value: bool| {
+        let data = api(
+            base,
+            "/api/graphql",
+            actor,
+            "POST",
+            Some(json!({
+                "query":"mutation($input:ProjectCiCdSettingsUpdateInput!){projectCiCdSettingsUpdate(input:$input){errors ciCdSettings{skipBranchPipelinesForMrs groupRunnersEnabled}}}",
+                "variables":{"input":{"fullPath":"switches/empty",(field):value}}
+            })),
+            200,
+        );
+        if actor.path() == peer.path() {
+            assert!(data.get("errors").is_some(), "{data}");
+            return;
+        }
+        assert!(data.get("errors").is_none(), "{data}");
+        let payload = &data["data"]["projectCiCdSettingsUpdate"];
+        assert_eq!(payload["errors"], json!([]), "{data}");
+        assert_eq!(payload["ciCdSettings"][field], value);
+    };
+    read(&base, false, true);
+    update(&base, &peer, "groupRunnersEnabled", false);
+    read(&base, false, true);
+    update(&base, &owner, "skipBranchPipelinesForMrs", true);
+    read(&base, true, true);
+    update(&base, &owner, "groupRunnersEnabled", false);
+    read(&base, true, false);
+    drop(app);
+    let (_app, base) = serve(db.forge(), root.path());
+    read(&base, true, false);
+    update(&base, &owner, "skipBranchPipelinesForMrs", false);
+    update(&base, &owner, "groupRunnersEnabled", true);
+    read(&base, false, true);
+}

@@ -431,6 +431,16 @@ pub(crate) async fn on_push(
     } else {
         None
     };
+    if open_merge_requests.is_some()
+        && sqlx::query_scalar::<_, bool>(
+            "SELECT skip_branch_pipelines_for_mrs FROM projects WHERE id=$1",
+        )
+        .bind(repo.id)
+        .fetch_one(&mut *db)
+        .await?
+    {
+        return Ok(());
+    }
     let revision = Revision {
         open_merge_requests: open_merge_requests.as_deref(),
         ..revision
