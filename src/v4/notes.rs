@@ -406,19 +406,24 @@ async fn list(
     .ok_or_else(missing)?;
     // Keep source and local IDs in separate ranges. Local comments follow
     // imported comments in ascending order and precede them in descending order.
-    let tie = if imported {
+    let mut keys = format!("n.{order} {dir} NULLS {nulls}");
+    if imported {
         let source_nulls = if dir == "ASC" { "LAST" } else { "FIRST" };
-        format!(
+        let source = format!(
             "(SELECT min(r.source_note) FROM gitlab_issue_note_imports r
               JOIN gitlab_issue_imports i USING (target_project,source_project,source_issue)
               WHERE r.target_project=$1 AND r.note_id=n.id AND i.issue_id=n.issue_id
-              HAVING count(*)=1 AND min(r.source_note)>0) {dir} NULLS {source_nulls},"
-        )
-    } else {
-        String::new()
-    };
+              HAVING count(*)=1 AND min(r.source_note)>0) {dir} NULLS {source_nulls}"
+        );
+        // CE's notes endpoint uses ID for creation order, even for backdated notes.
+        keys = if order == "created_at" {
+            format!("{source}, {keys}")
+        } else {
+            format!("{keys}, {source}")
+        };
+    }
     let notes: Vec<Note> = sqlx::query_as(&format!(
-        "{} ORDER BY n.{order} {dir} NULLS {nulls}, {tie} n.id {dir} LIMIT $3 OFFSET $4",
+        "{} ORDER BY {keys}, n.id {dir} LIMIT $3 OFFSET $4",
         thread.select(show_internal)
     ))
     .bind(ctx.project.id)
