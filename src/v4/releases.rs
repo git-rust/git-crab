@@ -3,8 +3,12 @@ pub(crate) mod import;
 pub(super) mod web_assets;
 mod webhook;
 use super::{
-    Pagination, Project, VISIBLE_PROJECTS, bad_request, ci_visibility::Level, find_from, issues,
-    open_repository, refs, repository_for, viewer,
+    Pagination, Project, VISIBLE_PROJECTS, bad_request,
+    ci_visibility::Level,
+    find_from,
+    input::WriteResult,
+    issues, open_repository, parameter_error, refs, repository_for, viewer,
+    web_repository::{markdown, stock_shell},
 };
 use crate::{
     App,
@@ -82,6 +86,29 @@ struct ReleaseView<'a> {
     milestones: Vec<Value>,
 }
 impl Release {
+    fn add_read_fields(
+        &self,
+        app: &App,
+        project: &Project,
+        data: &mut Value,
+        include_html: bool,
+    ) -> WebResult<()> {
+        let path = format!("{}/{}", project.owner, project.name);
+        let tag = stock_shell::with_path(
+            &app.origin,
+            path.split('/').chain(["-", "tags", &self.tag_name]),
+        )?;
+        data["commit_path"] = json!(format!("/{path}/-/commit/{}", self.commit_sha));
+        data["tag_path"] = json!(tag.path());
+        if include_html {
+            data["description_html"] = Value::String(markdown::render_with_uploads(
+                &self.description,
+                Some(project.api_id),
+            ));
+        }
+        Ok(())
+    }
+
     fn view(
         &self,
         app: &App,
@@ -210,16 +237,37 @@ async fn readable_release_repository(
     open_repository(app, actor, project)
 }
 
+#[derive(Deserialize)]
+struct DescriptionQuery {
+    include_html_description: Option<String>,
+}
+
+impl DescriptionQuery {
+    fn include_html(&self) -> WriteResult<bool> {
+        // Grape treats empty optional values as nil and uses dry-types Params::Bool otherwise.
+        match self.include_html_description.as_deref().unwrap_or_default() {
+            "1" | "on" | "On" | "ON" | "t" | "true" | "True" | "TRUE" | "T" | "y" | "yes"
+            | "Yes" | "YES" | "Y" => Ok(true),
+            "" | "0" | "off" | "Off" | "OFF" | "f" | "false" | "False" | "FALSE" | "F" | "n"
+            | "no" | "No" | "NO" | "N" => Ok(false),
+            _ => Err(parameter_error("include_html_description is invalid").into()),
+        }
+    }
+}
+
 async fn one(
     State(app): State<App>,
     headers: HeaderMap,
     Path((id, tag)): Path<(String, String)>,
-) -> WebResult<Json<Value>> {
+    Query(query): Query<DescriptionQuery>,
+) -> WriteResult<Json<Value>> {
+    let include_html = query.include_html()?;
     let (project, repo) = readable_release_repository(&app, &headers, &id).await?;
     let mut tx = issues::snapshot(&app.db).await?;
     let release = lookup(&mut tx, project.id, &tag, false).await?;
-    let result = release.detail(&app, &project, &repo, &mut tx).await?;
+    let mut result = release.detail(&app, &project, &repo, &mut tx).await?;
     tx.commit().await.map_err(internal)?;
+    release.add_read_fields(&app, &project, &mut result.data, include_html)?;
     Ok(Json(result.data))
 }
 
@@ -385,6 +433,8 @@ async fn group_list(
 struct QueryList {
     #[serde(flatten)]
     page: Pagination,
+    #[serde(flatten)]
+    description: DescriptionQuery,
     order_by: Option<String>,
     sort: Option<String>,
     updated_before: Option<DateTime<Utc>>,
@@ -396,17 +446,18 @@ async fn list(
     OriginalUri(uri): OriginalUri,
     Path(id): Path<String>,
     Query(q): Query<QueryList>,
-) -> WebResult<Response> {
+) -> WriteResult<Response> {
+    let include_html = q.description.include_html()?;
     let page = q.page.validate()?;
     let field = match q.order_by.as_deref() {
         None | Some("released_at") => "r.released_at",
         Some("created_at") => "r.created_at",
-        _ => return Err(bad_request("Unsupported release order")),
+        _ => return Err(bad_request("Unsupported release order").into()),
     };
     let dir = match q.sort.as_deref() {
         None | Some("desc") => "DESC",
         Some("asc") => "ASC",
-        _ => return Err(bad_request("Use asc or desc")),
+        _ => return Err(bad_request("Use asc or desc").into()),
     };
     let (total, _, rows) = read_page(
         &app,
@@ -416,6 +467,8 @@ async fn list(
             order: &format!("{field} {dir}"),
             updated_before: q.updated_before,
             updated_after: q.updated_after,
+            render_paths: true,
+            include_html,
             ..Default::default()
         },
         |_| {
@@ -424,12 +477,12 @@ async fn list(
         },
     )
     .await?;
-    page.response(
+    Ok(page.response(
         &app.origin,
         &uri,
         rows.into_iter().map(|r| r.data).collect::<Vec<_>>(),
         total as u64,
-    )
+    )?)
 }
 
 #[derive(Default)]
@@ -439,6 +492,8 @@ pub(super) struct ReleaseFilter<'a> {
     pub(super) updated_before: Option<DateTime<Utc>>,
     pub(super) updated_after: Option<DateTime<Utc>>,
     pub(super) edit_links: bool,
+    pub(super) render_paths: bool,
+    pub(super) include_html: bool,
 }
 
 pub(super) struct PublishedRelease {
@@ -507,6 +562,9 @@ pub(super) async fn read_page(
             &commits,
             related.remove(&r.id).unwrap_or_default(),
         )?;
+        if filter.render_paths {
+            r.add_read_fields(app, &project, &mut view.data, filter.include_html)?;
+        }
         view.editable = policy
             .as_ref()
             .is_some_and(|p| p.can_create(r.tag_name.as_bytes(), repo.permission.level()));
