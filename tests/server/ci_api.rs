@@ -1432,3 +1432,42 @@ fn deleting_a_trigger_respects_the_last_update_across_restarts() {
         );
     });
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn project_pipeline_order_fields_sort_by_public_values_in_both_directions() {
+    project(GATE, |owner, member, p| {
+        let member_id = member.get("/api/v4/user")["id"].clone();
+        owner.put(
+            &format!("{p}/members/{member_id}"),
+            json!({"access_level":30}),
+        );
+        owner.post(
+            &format!("{p}/repository/branches"),
+            json!({"branch":"z-last","ref":"main"}),
+        );
+        let path = format!("{p}/pipeline");
+        let first = member.post(&path, json!({"ref":"z-last"}))["id"].clone();
+        let second = owner.post(&path, json!({"ref":"main"}))["id"].clone();
+        owner.expect(
+            "POST",
+            &format!("{p}/pipelines/{second}/cancel"),
+            Some(json!({})),
+            200,
+        );
+        let list = format!("{p}/pipelines?source=api");
+        for (field, ascending) in [
+            ("id", [&first, &second]),
+            ("ref", [&second, &first]),
+            ("updated_at", [&first, &second]),
+            ("status", [&second, &first]),
+            ("user_id", [&second, &first]),
+        ] {
+            for (sort, expected) in [("asc", ascending), ("desc", [ascending[1], ascending[0]])] {
+                let rows = owner.get(&format!("{list}&order_by={field}&sort={sort}"));
+                assert_eq!([&rows[0]["id"], &rows[1]["id"]], expected, "{field} {sort}");
+            }
+        }
+        owner.expect("GET", &format!("{list}&order_by=not_a_field"), None, 400);
+    });
+}

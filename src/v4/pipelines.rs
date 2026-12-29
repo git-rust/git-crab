@@ -265,12 +265,17 @@ async fn list(
     let ctx = issues::Context::load(&app, &headers, &id).await?;
     super::ci_visibility::existing_reader(&app.db, &ctx.project).await?;
     let page = q.paging.validate()?;
-    if q.order_by.as_deref().is_some_and(|k| k != "id") {
-        return Err(bad_request("Supported pipeline order is id"));
-    }
     let sort = issues::direction(q.sort.as_deref())?;
+    let order = match q.order_by.as_deref().unwrap_or("id") {
+        "id" => format!("c.id {sort}"),
+        "ref" => format!("coalesce(c.merge_request_ref,c.branch) {sort}, c.id {sort}"),
+        "updated_at" => format!("c.updated_at {sort}, c.id {sort}"),
+        "status" => format!("c.status {sort}, c.id {sort}"),
+        "user_id" => format!("actor.api_id {sort}, c.id {sort}"),
+        _ => return Err(bad_request("Invalid pipeline order")),
+    };
     let mut tx = issues::snapshot(&app.db).await?;
-    let scope="FROM ci_pipelines c JOIN projects p ON p.id=c.project_id WHERE c.project_id=$1
+    let scope="FROM ci_pipelines c JOIN projects p ON p.id=c.project_id JOIN accounts actor ON actor.username=c.actor WHERE c.project_id=$1
         AND ($2::text IS NULL OR coalesce(c.merge_request_ref,c.branch)=$2) AND ($3::text IS NULL OR c.sha=$3) AND ($4::text IS NULL OR c.status=$4)
         AND (($5::text IS NULL AND c.source<>'parent_pipeline') OR c.source=$5)";
     let total: i64 = sqlx::query_scalar(&format!("SELECT count(*) {scope}"))
@@ -284,7 +289,7 @@ async fn list(
         .map_err(internal)?;
     let fields = PIPELINE.replace("$1||", "$6||");
     let rows: Vec<Value> = sqlx::query_scalar(&format!(
-        "SELECT {fields} {scope} ORDER BY c.id {sort} LIMIT $7 OFFSET $8"
+        "SELECT {fields} {scope} ORDER BY {order} LIMIT $7 OFFSET $8"
     ))
     .bind(ctx.project.id)
     .bind(&q.branch)
