@@ -918,3 +918,69 @@ fn project_overview_links_visible_releases_and_available_environments() {
         assert!(!disabled.contains("/-/environments"));
     }
 }
+
+fn with_releases(check: impl Fn(&str, &str, &tempfile::NamedTempFile, bool)) {
+    use super::deploy_keys::{api, auth_for};
+
+    let dir = tempfile::tempdir().expect("test repository");
+    let db = Postgres::start(dir.path());
+    let owner = auth_for(&db, "owner");
+    let outsider = auth_for(&db, "outsider");
+    let (app, base) = serve(db.forge(), dir.path());
+    let post = |path: &str, input| api(&base, path, &owner, "POST", Some(input), 201);
+    let project = post(
+        "/api/v4/projects",
+        json!({"name":"releases","visibility":"private","default_branch":"main","initialize_with_readme":true}),
+    );
+    let scope = format!("/api/v4/projects/{}", project["id"]);
+    post(
+        &format!("{scope}/repository/commits"),
+        json!({
+            "branch":"topic","start_branch":"main","commit_message":"Add guide",
+            "actions":[{"action":"create","file_path":"guide","content":"new"}]
+        }),
+    );
+    let list = format!("{scope}/releases");
+    for (tag, branch) in [("v1.0", "main"), ("stable/v2.0", "topic")] {
+        post(
+            &list,
+            json!({"tag_name":tag,"ref":branch,"description":"**Notes** for release"}),
+        );
+    }
+    api(&base, &list, &outsider, "GET", None, 404);
+    check(&base, &scope, &owner, false);
+    drop(app);
+    let (_app, base) = serve(db.forge(), dir.path());
+    check(&base, &scope, &owner, true);
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn release_code_paths_follow_each_commit_and_escape_tag_names() {
+    with_releases(|base, scope, owner, _| {
+        let get = |url: &str| super::deploy_keys::api(base, url, owner, "GET", None, 200);
+        let path = format!("{scope}/releases");
+        let list = get(&path);
+        let rows = list.as_array().expect("release list");
+        assert_eq!(rows.len(), 2);
+        for (tag, branch) in [("v1.0", "main"), ("stable/v2.0", "topic")] {
+            let encoded = tag.replace('/', "%2F");
+            let branch = get(&format!("{scope}/repository/branches/{branch}"));
+            let sha = branch["commit"]["id"].as_str().expect("commit SHA");
+            let detail = get(&format!("{path}/{encoded}"));
+            for row in [
+                rows.iter()
+                    .find(|row| row["tag_name"] == tag)
+                    .expect("listed tag"),
+                &detail,
+            ] {
+                assert_eq!(row["commit"]["id"], sha);
+                assert_eq!(
+                    row["commit_path"],
+                    format!("/owner/releases/-/commit/{sha}")
+                );
+                assert_eq!(row["tag_path"], format!("/owner/releases/-/tags/{encoded}"));
+            }
+        }
+    });
+}

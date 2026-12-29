@@ -76,6 +76,10 @@ struct ReleaseView<'a> {
     released_at: DateTime<Utc>,
     upcoming_release: bool,
     commit: &'a Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    commit_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tag_path: Option<String>,
     _links: Value,
     assets: Value,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -92,6 +96,16 @@ impl Release {
         let url = web_assets::release_url(app, project, Some(&self.tag_name))?;
         let project_path = format!("{}/{}", project.owner, project.name);
         let sources = release_sources(app, &project_path, &self.tag_name)?;
+        let code_path = |kind: &str, target: &str| -> WebResult<Option<String>> {
+            if !project.code_visible() {
+                return Ok(None);
+            }
+            let url = super::web_repository::stock_shell::with_path(
+                &app.origin,
+                project_path.split('/').chain(["-", kind, target]),
+            )?;
+            Ok(Some(url.path().to_owned()))
+        };
         let view = ReleaseView {
             assets: json!({"count":sources.len()+related.links.len(),"sources":sources,"links":related.links}),
             milestones: related.milestones,
@@ -108,6 +122,8 @@ impl Release {
             commit: commits
                 .get(&self.commit_sha)
                 .ok_or_else(|| internal("release commit not found"))?,
+            commit_path: code_path("commit", &self.commit_sha)?,
+            tag_path: code_path("tags", &self.tag_name)?,
             _links: json!({"self":url.as_str()}),
         };
         Ok(PublishedRelease {
