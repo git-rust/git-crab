@@ -299,15 +299,14 @@ if __name__ == "__main__":
         time.sleep(20)
         raise SystemExit(4)
     if sys.argv[1:2] == ["supervise"]:
-        poll = owned.Controller.poll
-
-        def mark_after_acceptance(controller, *args):
-            # A second poll after linking the sibling means the collector accepted it.
-            if filename("rest") in controller.digests:
-                (controller.root.parent/"accepted").touch()
-            poll(controller, *args)
+        class ObservedController(owned.Controller):
+            def poll(self, *args):
+                # The collector accepted the sibling between linking it and this next poll.
+                if filename("rest") in self.digests:
+                    (self.root.parent/"accepted").touch()
+                super().poll(*args)
 
         with (patch.object(owned, "launch", side_effect=suspend),
-              patch.object(owned.Controller, "poll", mark_after_acceptance)):
+              patch.object(owned, "Controller", ObservedController)):
             raise SystemExit(owned.main(sys.argv[2:]))
     unittest.main()
