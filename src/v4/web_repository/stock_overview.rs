@@ -36,14 +36,30 @@ pub(super) async fn build(
     let empty = matches!(view, View::Empty(_));
     let can_read = project.code_visible();
     let meta = project_summary::full(app, actor, project).await?;
-    let ci_enabled = meta["builds_access_level"] != "disabled";
+    let (starred, notification_level, shortcuts): (bool, String, bool) = sqlx::query_as(
+        "SELECT EXISTS(SELECT FROM project_stars WHERE project_id=$1 AND username=$2),
+            coalesce((SELECT level FROM account_scoped_notification_settings
+                WHERE project_id=$1 AND username=$2 AND namespace_id IS NULL),'global'),
+            coalesce((SELECT (profile_details->>'project_shortcut_buttons')::boolean
+                FROM accounts WHERE username=$2),true)",
+    )
+    .bind(project.id)
+    .bind(actor)
+    .fetch_one(&app.db)
+    .await
+    .map_err(internal)?;
+    let settings = sidebar::Settings {
+        empty,
+        shortcuts,
+        ci_enabled: meta["builds_access_level"] != "disabled",
+    };
     let instructions;
     let mut details = sidebar::Sidebar::default();
     let (repository, stats) = match view {
         View::Files(repo, body) => {
             let (counts, info) = tokio::try_join!(
                 statistics(repo, project),
-                sidebar::build(app, project, repo, root.path(), lang, false, ci_enabled)
+                sidebar::build(app, project, repo, root.path(), lang, settings)
             )?;
             details = info;
             (body, counts)
@@ -54,8 +70,7 @@ pub(super) async fn build(
                 crate::v4::lifecycle::is_writable(&mut connection, project.id).await?
             };
             instructions = empty_repository(app, project, lang, writable)?;
-            details =
-                sidebar::build(app, project, repo, root.path(), lang, true, ci_enabled).await?;
+            details = sidebar::build(app, project, repo, root.path(), lang, settings).await?;
             (instructions.as_str(), [0; 3])
         }
         View::Activity(headers) => {
@@ -63,16 +78,6 @@ pub(super) async fn build(
             (instructions.as_str(), [0; 3])
         }
     };
-    let (starred, notification_level): (bool, String) = sqlx::query_as(
-        "SELECT EXISTS(SELECT FROM project_stars WHERE project_id=$1 AND username=$2),
-            coalesce((SELECT level FROM account_scoped_notification_settings
-                WHERE project_id=$1 AND username=$2 AND namespace_id IS NULL),'global')",
-    )
-    .bind(project.id)
-    .bind(actor)
-    .fetch_one(&app.db)
-    .await
-    .map_err(internal)?;
     let created: DateTime<Utc> =
         serde_json::from_value(meta["created_at"].clone()).map_err(internal)?;
     let (information, created_label, read_more, expand) = if lang == "ru" {

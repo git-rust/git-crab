@@ -7,7 +7,8 @@ use crate::{
     },
 };
 use axum::{http::HeaderMap, response::Response};
-use serde_json::Value;
+use chrono::{Offset, Utc};
+use serde_json::{Value, json};
 
 const CROPPER_STYLE: &str = "/assets/lazy_bundles/cropper-ace23d4acfd06e21f41aee8a0dc434fdd7597117f8c0dc585956bcac13a8739e.css";
 const CROPPER_MODAL: &str = "/assets/webpack/bootstrapModal.17ee9138.chunk.js";
@@ -37,6 +38,21 @@ pub(super) fn avatar_controls(app: &App, browser: bool, has_avatar: bool) -> (St
             icons = SPRITE
         ),
     )
+}
+
+pub(super) fn timezones() -> String {
+    let now = Utc::now();
+    let mut zones = chrono_tz::TZ_VARIANTS.map(|zone| {
+        let offset = now.with_timezone(&zone).offset().fix().local_minus_utc();
+        (offset, zone.name())
+    });
+    zones.sort_unstable();
+    let mut options = vec![json!({"identifier":"", "name":"Default time zone", "offset":0})];
+    options.extend(zones.into_iter().map(|(offset, id)| {
+        let name = id.replace('_', " ");
+        json!({"identifier":id, "name":name, "offset":offset})
+    }));
+    escape(&Value::Array(options).to_string())
 }
 
 pub(super) fn status_fields(status: &Value) -> String {

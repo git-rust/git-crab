@@ -53,8 +53,6 @@ pub(in crate::v4) async fn index(
         path = path,
         project_id = project.api_id,
         branch = escape(&project.default_branch),
-        branch_path =
-            escape(stock_shell::with_path(&app.origin, project.default_branch.split('/'))?.path()),
         has_ci = has_ci,
         can_create = can_create,
         id_type = if iid { "iid" } else { "id" },
@@ -82,6 +80,55 @@ pub(in crate::v4) async fn index(
             id: "projects:pipelines:index",
             type_id: "",
             title: "Pipelines",
+            reference: None,
+            globals: None,
+        },
+    )
+    .await
+}
+
+pub(crate) async fn editor(
+    app: &App,
+    headers: &HeaderMap,
+    path: &str,
+    uri: &Uri,
+) -> WebResult<Response> {
+    let (project, repo) = crate::v4::ci_lint::editor_repository(app, headers, path).await?;
+    let initial = url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
+        .find(|(key, _)| key == "branch_name")
+        .map(|(_, branch)| branch)
+        .unwrap_or_default();
+    let refs = repo
+        .read(
+            &["for-each-ref", "--format=.", "refs/heads/"],
+            crate::repository::LIST_LIMIT,
+        )
+        .await?;
+    let body = format!(
+        include_str!("../../../web/pipeline_editor.html"),
+        path = escape(&format!("{}/{}", project.owner, project.name)),
+        branch = escape(&project.default_branch),
+        initial = escape(&initial),
+        branches = refs.iter().filter(|&&byte| byte == b'\n').count(),
+    );
+    let assets = format!(
+        r#"<link rel="stylesheet" href="/assets/page_bundles/editor-44f6ab0754ea16005ebcdfca3dd42a02fc986ba7abc951cd8ffd0f61cd4770cf.css">
+<link rel="stylesheet" href="/assets/page_bundles/pipelines-970352b2949b9e2c3b07b26ab60ad7b8f672fa113f6346079a05fa2984a79f34.css">
+<link rel="stylesheet" href="/assets/page_bundles/pipeline_editor-29fc943a0002301b10d9af334d51ef1d99a77817eadb3c8d8461dfeb5348577d.css">{}"#,
+        stock_shell::scripts(&["pages.projects.ci.pipeline_editor.show"])
+    );
+    stock_shell::render(
+        app,
+        &project,
+        &repo.actor,
+        stock_shell::Page {
+            lang: sessions::page_locale(headers),
+            active: "pipeline_editor",
+            body: &body,
+            assets: &assets,
+            id: "projects:ci:pipeline_editor:show",
+            type_id: "",
+            title: "Pipeline editor",
             reference: None,
             globals: None,
         },

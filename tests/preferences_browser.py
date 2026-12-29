@@ -96,6 +96,25 @@ def appearance(page, base):
     expect(page.locator("#color-mode button.selected")).to_have_text("Auto")
 
 
+def project_shortcuts(page, base):
+    checkbox = page.get_by_label("Show shortcut buttons above files on project overview")
+    project = base + "/alice/example"
+    expect(checkbox).to_be_checked()
+    for visible in (False, True):
+        checkbox.press("Space")
+        with page.expect_response(base + PREFERENCES) as saved:
+            page.get_by_role("button", name="Save changes").click()
+        assert saved.value.ok
+        page.goto(project)
+        sidebar = page.get_by_test_id("project-page-sidebar")
+        expect(sidebar.get_by_test_id("project-buttons")).to_have_count(int(visible))
+        expect(sidebar.get_by_role("link", name="1 Commit", exact=True)).to_be_visible()
+        page.goto(base + PREFERENCES)
+        expect(checkbox).to_be_checked(checked=visible)
+    assert page.request.put(base + PREFERENCES, form={"user[project_shortcut_buttons]": "2"},
+                            headers={"Origin": base}).status == 422
+
+
 def exercise(root, env):
     with smoke.cluster(root, env) as dsn:
         env = env | {"DATABASE_URL": dsn}
@@ -104,7 +123,8 @@ def exercise(root, env):
 
         with smoke.application(root, env) as base, sync_playwright() as driver:
             status, _ = smoke.api(base, "/api/v4/projects", smoke.auth("alice", token), "POST",
-                                  {"name": "example", "initialize_with_readme": True})
+                                  {"name": "example", "initialize_with_readme": True,
+                                   "builds_access_level": "disabled"})
             assert status == 201
             browser = driver.chromium.launch(executable_path=env.get("CHROMIUM"))
             page = browser.new_page(color_scheme="light", viewport={"width": 1800, "height": 960})
@@ -116,6 +136,14 @@ def exercise(root, env):
             expect(page).to_have_url(base + PREFERENCES)
             expect(page.locator("body")).to_have_attribute("data-page", "profiles:preferences:show")
             expect(page.locator("html")).to_have_attribute("lang", "en")
+            project_shortcuts(page, base)
+            page.goto(base + "/alice/example")
+            buttons = page.get_by_test_id("project-buttons")
+            setup = buttons.get_by_role("button", name="Set up CI/CD")
+            expect(setup).to_be_disabled()
+            setup.locator("..").focus()
+            expect(page.get_by_role("tooltip")).to_contain_text("CI/CD is disabled for this project")
+            page.goto(base + PREFERENCES)
             appearance(page, base)
             form = page.locator("#profile-preferences-form")
             enabled = form.get_by_label("Enable default text editor")

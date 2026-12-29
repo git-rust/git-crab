@@ -4,6 +4,145 @@ use std::io::Write;
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn pipeline_editor_respects_project_permissions_and_detects_stale_commits() {
+    use super::{Api, GitAccount};
+    let temp = tempfile::tempdir().expect("temporary pipeline repository");
+    let root = temp.path();
+    let db = Postgres::start(root);
+    let (_app, base) = serve(db.forge(), root);
+    let owner = GitAccount::create(&db, root, &base, "owner");
+    let reader = GitAccount::create(&db, root, &base, "reader");
+    let owner = Api::new(&base, &owner);
+    let reader = Api::new(&base, &reader);
+    let project = owner.post(
+        "/api/v4/projects",
+        json!({"name":"build","initialize_with_readme":true}),
+    );
+    let scope = format!("/api/v4/projects/{}", project["id"]);
+    owner.post(
+        &format!("{scope}/members"),
+        json!({"username":"reader","access_level":20}),
+    );
+    let editor = "/owner/build/-/ci/editor";
+    let page = owner.expect("GET", editor, None, 200);
+    assert!(
+        page.contains("js-pipeline-editor")
+            && page.contains("pages.projects.ci.pipeline_editor.show")
+    );
+    reader.expect("GET", editor, None, 403);
+    let head = || owner.get(&format!("{scope}/repository/branches/main"))["commit"]["id"].clone();
+    let graphql = |api: Api<'_>, query: &str, variables: Value| {
+        let body = api.expect(
+            "POST",
+            "/api/graphql",
+            Some(json!({"query":query,"variables":variables})),
+            200,
+        );
+        serde_json::from_str::<Value>(&body).expect("GraphQL response")
+    };
+    let content = "verify:\n  script: echo verified\n";
+    let lint = |actor, yaml: &str, dry_run| {
+        graphql(
+            actor,
+            include_str!(
+                "../../frontend/vendor/gitlab/ci/pipeline_editor/graphql/mutations/ci_lint.mutation.graphql"
+            ),
+            json!({"projectPath":"owner/build","content":yaml,"ref":"main","dryRun":dry_run}),
+        )
+    };
+    let template = include_str!(
+        "../../frontend/vendor/gitlab/ci/pipeline_editor/graphql/queries/get_starter_template.query.graphql"
+    );
+    let starter = graphql(
+        owner,
+        template,
+        json!({"projectPath":"owner/build", "templateName":"Getting-Started"}),
+    );
+    assert!(
+        starter["data"]["project"]["ciTemplate"]["content"]
+            .as_str()
+            .is_some_and(|text| text.contains("script:"))
+    );
+    for dry_run in [false, true] {
+        let valid = lint(owner, content, dry_run);
+        let config = &valid["data"]["ciLint"]["config"];
+        assert_eq!(config["status"], "VALID");
+        assert_eq!(
+            config["stages"][0]["groups"][0]["jobs"][0]["name"],
+            "verify"
+        );
+    }
+    assert_eq!(
+        lint(owner, "verify: [", false)["data"]["ciLint"]["config"]["status"],
+        "INVALID"
+    );
+    assert!(lint(reader, content, false)["errors"].is_array());
+    let save = |api, action: &str, sha: &Value, file: &str, yaml: &str, branch: &str| {
+        graphql(
+            api,
+            include_str!(
+                "../../frontend/vendor/gitlab/ci/pipeline_editor/graphql/mutations/commit_ci_file.mutation.graphql"
+            ),
+            json!({"action":action,"projectPath":"owner/build","branch":branch,"startBranch":"main",
+            "message":"Configure pipeline","filePath":file,"lastCommitId":sha,"content":yaml}),
+        )
+    };
+    let original = head();
+    let file = ".gitlab-ci.yml";
+    for (actor, name) in [(reader, file), (owner, "other.yml")] {
+        let denied = save(actor, "CREATE", &original, name, content, "main");
+        assert!(denied["data"]["commitCreate"]["commit"].is_null());
+        assert_eq!(head(), original);
+    }
+    let created = save(owner, "CREATE", &original, file, content, "main");
+    let current = head();
+    assert_ne!(current, original);
+    assert_eq!(created["data"]["commitCreate"]["commit"]["sha"], current);
+    let stale = save(owner, "UPDATE", &original, file, "stale", "main");
+    assert!(stale["data"]["commitCreate"]["commit"].is_null());
+    assert_eq!(head(), current);
+    let changed = save(
+        owner,
+        "UPDATE",
+        &current,
+        file,
+        "test: {script: echo changed}",
+        "main",
+    );
+    assert_ne!(head(), current);
+    assert_eq!(changed["data"]["commitCreate"]["commit"]["sha"], head());
+    let latest = head();
+    let proposed = save(owner, "UPDATE", &latest, file, content, "fix/ci");
+    assert!(proposed["data"]["commitCreate"]["commit"]["sha"].is_string());
+    assert_eq!(head(), latest);
+    let read = graphql(
+        owner,
+        include_str!(
+            "../../frontend/vendor/gitlab/ci/pipeline_editor/graphql/queries/blob_content.query.graphql"
+        ),
+        json!({"projectPath":"owner/build","path":file,"ref":"fix/ci"}),
+    );
+    assert_eq!(
+        read["data"]["project"]["repository"]["blobs"]["nodes"][0]["rawBlob"],
+        content
+    );
+    let pipeline = graphql(
+        owner,
+        include_str!(
+            "../../frontend/vendor/gitlab/ci/pipeline_editor/graphql/queries/get_pipeline_iid.query.graphql"
+        ),
+        json!({"fullPath":"owner/build","sha":original}),
+    );
+    assert!(pipeline.get("errors").is_none());
+    assert!(pipeline["data"]["project"]["pipeline"].is_null());
+    owner.put(&scope, json!({"builds_access_level":"disabled"}));
+    assert!(save(owner, "UPDATE", &latest, file, content, "main")["errors"].is_array());
+    assert_eq!(head(), latest);
+    owner.expect("GET", editor, None, 403);
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn repository_blobs_report_text_paths_and_lfs_metadata_with_code_access() {
     let scratch = tempfile::tempdir().unwrap();
     let root = scratch.path();

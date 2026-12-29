@@ -18,10 +18,42 @@ const PROJECT_TAGS: &str = r#"<link rel="stylesheet" href="/assets/page_bundles/
 <script defer src="/assets/webpack/85753.9b87e2ed.chunk.js"></script>
 <script defer src="/assets/webpack/pages.projects.show.731976fc.chunk.js"></script>"#;
 #[derive(Clone, Copy)]
-pub(super) enum View {
-    Blob(&'static str),
+pub(super) enum View<'a> {
+    Blob(&'static str, &'a str),
     Tree(&'static str),
     Project(&'static str),
+}
+
+pub(super) async fn auxiliary(
+    app: &App,
+    project: &Project,
+    repo: &Repo,
+    sha: &str,
+    path: &str,
+    lang: &str,
+) -> WebResult<Option<String>> {
+    if !crate::v4::project_summary::is_readme(path) {
+        return Ok(None);
+    }
+    let Some(slug) = crate::v4::wiki::web::home_slug(app, repo).await? else {
+        return Ok(None);
+    };
+    let blob = super::lookup_blob(repo, sha, path).await?;
+    let prefix = repo.blob_prefix(&blob.id, 8_000).await?;
+    if prefix.contains(&0) || crate::lfs::pointers::pointer(&prefix).is_some() {
+        return Ok(None);
+    }
+    let href = crate::v4::wiki::web::article_path(app, &project.owner, &project.name, &slug)?;
+    let (label, link) = if lang == "ru" {
+        ("Подробнее о проекте читайте", "в вики")
+    } else {
+        ("To learn more about this project, read", "the wiki")
+    };
+    let icon = stock_overview::sprite("information-o", "!gl-align-middle gl-mr-2");
+    Ok(Some(format!(
+        r#"<div class="blob-viewer" data-type="auxiliary">{icon} {label} <a href="{}">{link}</a>.</div>"#,
+        escape(&href)
+    )))
 }
 
 pub(super) async fn overview(
@@ -87,11 +119,17 @@ pub(super) async fn page(
     reference: &str,
     path: &str,
     ref_type: Option<&str>,
-    view: View,
+    view: View<'_>,
 ) -> WebResult<Response> {
     let is_project = matches!(view, View::Project(_));
-    let lang = match view {
-        View::Project(locale) | View::Tree(locale) | View::Blob(locale) => locale,
+    let (lang, auxiliary) = match view {
+        View::Project(locale) | View::Tree(locale) => (locale, String::new()),
+        View::Blob(locale, sha) => {
+            let viewer = auxiliary(app, project, repo, sha, path, locale).await?;
+            (locale, viewer.map(|html| format!(
+                r#"<div class="blob-auxiliary-viewer gl-px-4 gl-py-3 gl-border-t">{html}</div>"#
+            )).unwrap_or_default())
+        }
     };
     let ref_type = ref_type.or_else(|| super::reference_type(reference));
     let reference = reference
@@ -147,7 +185,7 @@ pub(super) async fn page(
         ""
     };
     let can_download = repo.permission >= Permission::Read;
-    let has_revs_file = if matches!(view, View::Blob(_)) {
+    let has_revs_file = if matches!(view, View::Blob(..)) {
         let ignore = format!(
             "refs/heads/{}:.git-blame-ignore-revs",
             project.default_branch
@@ -184,7 +222,7 @@ pub(super) async fn page(
  data-ref-type="{ref_type}" data-can-download-code="{can_download}"></div>"#,
             ),
         ),
-        View::Blob(_) => (
+        View::Blob(..) => (
             "projects:blob:show",
             BLOB_ENTRY,
             format!(
@@ -206,7 +244,7 @@ pub(super) async fn page(
 <script defer src="/assets/webpack/{entry}"></script>"#
         )
     };
-    if matches!(view, View::Blob(_)) {
+    if matches!(view, View::Blob(..)) {
         tags.push_str(&format!(
             r#"<script defer src="/assets/shell/blob_history.js" data-project-root="{project_root}"></script>"#
         ));
@@ -230,7 +268,7 @@ pub(super) async fn page(
 <div class="gl-flex gl-grow gl-flex-col gl-gap-2">
 <div class="gl-animate-skeleton-loader gl-h-4 gl-w-30 gl-max-w-full gl-rounded-default"></div>
 <div class="gl-animate-skeleton-loader gl-h-3 gl-w-20 gl-max-w-full gl-rounded-default"></div>
-</div></div></div><div id="js-blob-auxiliary-viewer"></div></div>
+</div></div></div><div id="js-blob-auxiliary-viewer">{auxiliary}</div></div>
 {mount}
 </div></div>"#,
         root_ref = escape(&project.default_branch),

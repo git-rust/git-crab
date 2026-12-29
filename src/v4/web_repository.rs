@@ -24,6 +24,7 @@ mod stock_blob;
 mod stock_commit;
 pub(crate) use stock_commit::change::routes as commit_action_routes;
 pub(crate) mod stock_compare;
+mod stock_contributors;
 pub(crate) mod stock_editor;
 pub(crate) mod stock_environment;
 pub(crate) mod stock_job;
@@ -579,8 +580,29 @@ pub(crate) async fn browse(
     if unborn && kind == "new" {
         refs.push(format!("refs/heads/{}", info.default_branch));
     }
+    let (tail, format) = if kind == "graphs"
+        && let Some(name) = tail.strip_suffix(".json")
+    {
+        (name, Some(std::borrow::Cow::Borrowed("json")))
+    } else {
+        (tail, format)
+    };
     let (reference, path) =
         extract(tail.trim_end_matches('/'), &refs, ref_type.as_deref()).ok_or_else(missing)?;
+    if kind == "graphs" {
+        if !path.is_empty() {
+            return Err(missing());
+        }
+        return stock_contributors::show(
+            app,
+            &info,
+            &repo,
+            reference,
+            crate::sessions::page_locale(headers),
+            format.as_deref(),
+        )
+        .await;
+    }
     if kind == "raw" {
         return raw_from_repo(app, repo, headers, path, reference, true).await;
     }
@@ -646,6 +668,23 @@ pub(crate) async fn browse(
             return Err(missing());
         }
         match viewer.as_deref() {
+            Some("auxiliary") => {
+                let html = stock_blob::auxiliary(
+                    app,
+                    &info,
+                    &repo,
+                    &sha,
+                    path,
+                    crate::sessions::page_locale(headers),
+                )
+                .await?
+                .ok_or_else(missing)?;
+                return Ok((
+                    [(header::CACHE_CONTROL, "no-store")],
+                    Json(json!({"html":html, "binary":false})),
+                )
+                    .into_response());
+            }
             Some("rich") => {
                 let links =
                     markdown::RepositoryLinks::new(&repo, reference, ref_type.as_deref(), path)?;
@@ -698,7 +737,7 @@ pub(crate) async fn browse(
                     reference,
                     path,
                     ref_type.as_deref(),
-                    stock_blob::View::Blob(crate::sessions::page_locale(headers)),
+                    stock_blob::View::Blob(crate::sessions::page_locale(headers), &sha),
                 )
                 .await;
             }

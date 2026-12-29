@@ -157,6 +157,7 @@ fn document(
         "projects:environments:new"
             | "projects:environments:edit"
             | "projects:wikis:show"
+            | "projects:merge_requests:show"
             | "projects:work_items:show"
             | "snippets:new"
             | "snippets:edit"
@@ -232,6 +233,7 @@ fn document(
         | "projects:snippets:new"
         | "projects:snippets:edit"
         | "projects:blob:new"
+        | "projects:ci:pipeline_editor:show"
         | "projects:blob:edit" => include_str!("stock_shell/editor_styles.txt").trim(),
         _ => "",
     };
@@ -254,12 +256,14 @@ fn document(
                 | "admin:hooks:index"
                 | "admin:hooks:edit"
                 | "projects:pipelines:index"
+                | "projects:ci:pipeline_editor:show"
                 | "projects:packages:packages:index"
                 | "projects:registry:repositories:index"
         ) {
         let brand = crate::web::brand::current().name_html();
         let mut data = json!({"domain":"messages","locale_data":{"messages":{
             "":{"domain":"messages","lang":"en","plural_forms":"nplurals=2; plural=(n != 1);"},
+            "Get up and running with GitLab CI/CD":[format!("Get up and running with {brand} CI/CD")],
             "Homepage|Use GitLab locally":[format!("Use {brand} locally")],
             "Homepage|Remove Use GitLab locally widget":[format!("Remove Use {brand} locally widget")],
             "Homepage|Use GitLab locally widget was removed.":[format!("Use {brand} locally widget was removed.")],
@@ -353,7 +357,10 @@ fn document(
         ("", "container-fluid not-container-limited", "")
     } else if matches!(
         id,
-        "groups:merge_requests" | "projects:merge_requests:index" | "projects:pipelines:show"
+        "groups:merge_requests"
+            | "projects:merge_requests:index"
+            | "projects:pipelines:show"
+            | "projects:ci:pipeline_editor:show"
     ) {
         // These CE views set @force_fluid_layout for both user layouts.
         ("", "container-fluid", "")
@@ -518,12 +525,18 @@ async fn project(
     } else {
         Vec::new()
     };
-    let merge_requests: bool = sqlx::query_scalar("SELECT forge_merge_requests_available($1,$2)")
-        .bind(project.id)
-        .bind(actor)
-        .fetch_one(&app.db)
-        .await
-        .map_err(internal)?;
+    let (merge_requests, editor): (bool, bool) = sqlx::query_as(
+        "SELECT forge_merge_requests_available($1,$2),
+            coalesce(builds_access_level,'enabled') <> 'disabled' AND NOT archived
+            AND deletion_marked_at IS NULL AND NOT forge_group_pending_deletion(namespace_id)
+            AND NOT forge_group_archived(namespace_id)
+         FROM projects WHERE id=$1",
+    )
+    .bind(project.id)
+    .bind(actor)
+    .fetch_one(&app.db)
+    .await
+    .map_err(internal)?;
     if merge_requests && project.code_visible() {
         let mut link = item(
             "project_merge_request_list",
@@ -560,6 +573,17 @@ async fn project(
         .direct_level
         .max(project.group_level)
         .unwrap_or_default();
+    if editor && level >= 30 && project.code_visible() {
+        builds.insert(
+            2,
+            item(
+                "pipeline_editor",
+                text("Pipeline editor", "Редактор конвейера"),
+                &format!("{path}/-/ci/editor"),
+                active,
+            ),
+        );
+    }
     if super::stock_artifacts::enabled(app) && level >= 20 {
         builds.push(item(
             "project_artifacts",
@@ -730,6 +754,19 @@ async fn project(
             text("Monitor", "Мониторинг"),
             "monitor",
             vec![incidents],
+        ));
+    }
+    if repository_visible {
+        menu.push(group(
+            "analyze_menu",
+            text("Analyze", "Анализ"),
+            "chart",
+            vec![item(
+                "contributors",
+                text("Contributor analytics", "Аналитика участников"),
+                &format!("{path}/-/graphs/{reference}{query}"),
+                active,
+            )],
         ));
     }
     if project.code_visible() {
@@ -1087,7 +1124,34 @@ fn create_menu(
     )
 }
 
-fn create_groups(
+#[derive(Default, sqlx::FromRow)]
+pub(crate) struct Account {
+    pub id: i64,
+    pub name: String,
+    pub avatar: bool,
+    pub appearance: Option<Value>,
+    pub instance_admin: bool,
+    pub can_create_project: bool,
+    pub can_create_group: bool,
+}
+
+impl Account {
+    pub(crate) async fn load(app: &App, actor: &str) -> WebResult<Self> {
+        sqlx::query_as("SELECT a.api_id AS id,coalesce(a.display_name,a.username) AS name,a.instance_admin,
+            a.profile_details->'appearance' AS appearance,
+            EXISTS(SELECT FROM account_avatars WHERE username=$1) AS avatar,
+            forge_personal_project_allowed(a.username) AS can_create_project,
+            a.instance_admin OR (a.can_create_group AND s.top_level_group_creation_enabled) AS can_create_group
+            FROM accounts a CROSS JOIN instance_settings s WHERE a.username=$1")
+        .bind(actor)
+        .fetch_optional(&app.db)
+        .await
+        .map_err(internal)?
+        .ok_or_else(crate::access::missing)
+    }
+}
+
+pub(crate) fn create_groups(
     can_create_project: bool,
     can_create_group: bool,
     lang: &str,

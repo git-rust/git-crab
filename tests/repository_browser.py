@@ -42,13 +42,18 @@ def pipeline_template(page, project, base):
     with page.expect_popup() as popup:
         page.get_by_role("link", name="Try test template").click()
     editor = popup.value
-    expect(editor.get_by_test_id("file-name-field")).to_have_value(".gitlab-ci.yml")
+    expect(editor).to_have_url(project.web_url + "/-/ci/editor?template=Getting-Started")
+    expect(editor.get_by_test_id("source-branch-field")).to_have_value(project.default_branch)
     template = requests.get(base + "/api/v4/templates/gitlab_ci_ymls/Getting-Started", timeout=5).json()["content"]
-    expect(editor.locator("#editor .monaco-editor").first).to_contain_text(template.splitlines()[0][:24])
-    editor.get_by_test_id("blob-edit-header-commit-button").click()
-    editor.get_by_test_id("commit-change-modal-commit-button").click()
-    expect(editor.get_by_test_id("file-title-content")).to_have_text(".gitlab-ci.yml")
+    monaco = editor.locator(".monaco-editor").first
+    expect(monaco).to_contain_text(template.splitlines()[0][:24])
+    with editor.expect_response(lambda r: r.url.endswith("/api/graphql") and "commitCIFile" in r.request.post_data) as saved:
+        editor.get_by_test_id("commit-changes-button").click()
+    assert saved.value.ok
     assert project.files.raw(".gitlab-ci.yml", ref=project.default_branch).decode() == template
+    editor.goto(project.web_url)
+    editor.get_by_test_id("project-buttons").get_by_role("link", name="CI/CD configuration").click()
+    expect(monaco).to_contain_text(template.splitlines()[0][:24])
     editor.close()
 
 
@@ -197,6 +202,17 @@ def exercise(root):
             page = context.new_page()
             errors = []
             page.on("pageerror", lambda exc: errors.append(str(exc)))
+            graph = f"{url}/-/graphs/{encoded_ref}"
+            for kind, count in (("heads", 3), ("tags", 2)):
+                data = requests.get(graph + ".json", params={"ref_type": kind}, timeout=5)
+                data.raise_for_status()
+                assert len(data.json()) == count
+                assert data.json()[-2]["date"] == "2020-01-01"
+            page.goto(graph + "?ref_type=heads")
+            expect(page.get_by_role("heading", name="Contributor analytics")).to_be_visible()
+            expect(page.get_by_test_id("history-button")).to_have_attribute(
+                "href", urlsplit(url).path + "/-/commits/" + encoded_ref + "?ref_type=heads"
+            )
             page.goto(url)
             sidebar = page.get_by_test_id("project-page-sidebar")
             expect(sidebar.get_by_role("link", name="README", exact=True)).to_have_attribute(
@@ -384,6 +400,9 @@ def exercise(root):
             assert requests.get(private_raw, timeout=5).status_code == 404
             assert requests.get(private.web_url, auth=("visitor", tokens["visitor"]), timeout=5).status_code == 404
             assert requests.get(private_blob, auth=("owner", tokens["owner"]), timeout=5).status_code == 200
+            for suffix in ("", ".json"):
+                private_graph = private.web_url + "/-/graphs/main" + suffix
+                assert requests.get(private_graph, auth=("visitor", tokens["visitor"]), timeout=5).status_code == 404
             private_files = private.web_url + "/-/files/main.json"
             assert requests.get(private_files, timeout=5).status_code == 404
             assert requests.get(private_files, auth=("visitor", tokens["visitor"]), timeout=5).status_code == 404

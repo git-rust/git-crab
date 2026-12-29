@@ -91,7 +91,7 @@ pub(super) async fn page(
             }
             let default = &project.default_branch;
             let list = branch_page(&project, &repo, &query).await?;
-            let body = branches(root, &repo, project.api_id, default, &query, list)?;
+            let body = branches(app, root, &repo, project.api_id, default, &query, list).await?;
             (
                 "branches",
                 "projects:branches:index",
@@ -130,7 +130,41 @@ pub(super) async fn page(
     .await
 }
 
-fn branches(
+async fn branch_reviews(
+    app: &App,
+    repo: &Repo,
+    list: &super::BranchPage<'_>,
+) -> WebResult<std::collections::HashMap<String, (i64, String)>> {
+    let names = list
+        .groups
+        .iter()
+        .flat_map(|group| &group.branches)
+        .filter(|branch| !branch.default)
+        .map(|branch| branch.name.as_str())
+        .collect::<Vec<_>>();
+    if names.is_empty() {
+        return Ok(Default::default());
+    }
+    let inactive = crate::v4::merge_requests::states(&app.db, repo)
+        .await?
+        .into_keys()
+        .collect::<Vec<_>>();
+    let rows: Vec<(String, i64, String)> = sqlx::query_as(
+        "SELECT DISTINCT ON (r.source_branch) r.source_branch,r.iid,r.title FROM reviews r
+            WHERE r.project_id=$1 AND forge_merge_requests_available($1,$2)
+                AND r.source_branch=ANY($3) AND r.id<>ALL($4)
+                AND NOT EXISTS(SELECT FROM review_sources s WHERE s.review_id=r.id AND s.source_project_id<>$1)
+            ORDER BY r.source_branch, r.iid DESC"
+    ).bind(repo.id).bind(&repo.actor).bind(&names).bind(&inactive)
+        .fetch_all(&app.db).await.map_err(internal)?;
+    Ok(rows
+        .into_iter()
+        .map(|(branch, iid, title)| (branch, (iid, title)))
+        .collect())
+}
+
+async fn branches(
+    app: &App,
     root: &Url,
     repo: &Repo,
     project_id: i64,
@@ -210,6 +244,7 @@ View branch rules
             EMPTY_SEARCH
         });
     }
+    let reviews = branch_reviews(app, repo, &list).await?;
     for group in list.groups {
         if group.branches.is_empty() {
             continue;
@@ -222,6 +257,7 @@ View branch rules
                 project_id,
                 default,
                 can_delete_branches,
+                reviews.get(&branch.name),
                 branch,
             )?);
         }
@@ -271,8 +307,14 @@ fn branch_row(
     project_id: i64,
     default: &str,
     can_delete_branches: bool,
+    review: Option<&(i64, String)>,
     branch: Branch,
 ) -> WebResult<String> {
+    let badge_link = review.map(|(iid, title)| format!(
+        r#"<div class="issuable-reference gl-flex gl-justify-end gl-overflow-hidden">
+<a class="gl-badge badge badge-pill badge-success gl-truncate" href="{}/-/merge_requests/{iid}" title="Open - {}"><svg class="s16 gl-icon gl-badge-icon" data-testid="merge-request-icon" aria-hidden="true"><use href="{}#merge-request"></use></svg><span class="gl-badge-content"><div class="gl-truncate">!{iid}</div></span></a></div>"#,
+        escape(root.path()), escape(title), stock_shell::SPRITE_ICONS
+    )).unwrap_or_default();
     let name = escape(&branch.name);
     let tree = Url::parse(&branch.web_url).map_err(internal)?;
     let link = query_path(&tree, &[("ref_type", "heads")]);
@@ -313,7 +355,7 @@ fn branch_row(
 {copy}{default_badge}{protected}</div><div class="gl-truncate -gl-my-2 -gl-ml-2">{commit}</div></div>
 {graph}<div class="pipeline-status gl-hidden @md/panel:gl-block"></div>
 <div class="right-block gl-flex gl-items-center @md/panel:gl-justify-end">
-<div class="gl-mr-3"></div>{download}<div class="gl-w-7">{actions}</div></div></li>"#,
+<div class="gl-mr-3">{badge_link}</div>{download}<div class="gl-w-7">{actions}</div></div></li>"#,
         graph = if branch.default {
             ""
         } else {

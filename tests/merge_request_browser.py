@@ -167,6 +167,11 @@ def exercise(root):
                 page.get_by_test_id("issuable-create-button").click()
                 page.wait_for_url(url + "/1")
                 page.get_by_test_id("title-content").wait_for()
+                page.goto(base + project_path + "/-/branches")
+                badge = page.get_by_test_id("branch-container").filter(has_text=branch).get_by_role("link", name="!1")
+                expect(badge).to_have_attribute("title", "Open - Review documentation")
+                badge.click()
+                page.wait_for_url(url + "/1")
                 for name in ["notes-tab","commits-tab","diffs-tab"]:
                     expect(page.get_by_test_id(name)).to_be_visible()
                 assert page.get_by_test_id("title-content").inner_text()=="Review documentation"
@@ -196,6 +201,7 @@ def exercise(root):
                 assert page.get_by_test_id("selected-label-content").inner_text()=="UX"
                 field = page.get_by_test_id("comment-field")
                 frame = page.get_by_test_id("comment-form")
+                frame.get_by_role("button", name="Switch to plain text editing").click()
                 field.fill("Checked on Chromium")
                 field.evaluate("(el)=>el.setSelectionRange(11,19)")
                 field.press("Control+b")

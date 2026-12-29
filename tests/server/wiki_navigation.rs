@@ -105,6 +105,81 @@ impl Browser<'_> {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn project_overview_offers_wiki_creation_only_to_writers() {
+    let temp = tempfile::tempdir().expect("temporary wiki project");
+    let root = temp.path();
+    let postgres = Postgres::start(root);
+    let (_app, base) = serve(postgres.forge(), root);
+    let owner = GitAccount::create(&postgres, root, &base, "owner");
+    let reader = GitAccount::create(&postgres, root, &base, "reader");
+    let owner = Api::new(&base, &owner);
+    let reader = Api::new(&base, &reader);
+    let project = owner.post(
+        "/api/v4/projects",
+        json!({"name":"manual","initialize_with_readme":true}),
+    );
+    let scope = format!("/api/v4/projects/{}", project["id"]);
+    owner.post(
+        &format!("{scope}/members"),
+        json!({"username":"reader","access_level":20}),
+    );
+    let sidebar = |api: Api<'_>| {
+        let html = api.expect("GET", "/owner/manual", None, 200);
+        between(&html, r#"data-testid="project-page-sidebar">"#, "</aside>").to_owned()
+    };
+    let create = "/owner/manual/-/wikis/home?view=create";
+    let readme = "/owner/manual/-/blob/main/README.md";
+    let auxiliary = format!("{readme}?format=json&viewer=auxiliary");
+    let empty = sidebar(owner);
+    assert!(empty.contains("Add Wiki") && empty.contains(create));
+    assert!(!sidebar(reader).contains("/-/wikis"));
+    owner.expect("GET", create, None, 200);
+    reader.expect("GET", create, None, 403);
+    assert!(
+        !owner
+            .expect("GET", readme, None, 200)
+            .contains("the wiki</a>")
+    );
+    owner.expect("GET", &auxiliary, None, 404);
+    owner.post(
+        &format!("{scope}/wikis"),
+        json!({"title":"home","content":"Welcome"}),
+    );
+    for api in [owner, reader] {
+        let links = sidebar(api);
+        assert!(links.contains(r#"href="/owner/manual/-/wikis""#));
+        assert!(!links.contains("Add Wiki"));
+        let link = r#"href="/owner/manual/-/wikis/home">the wiki</a>"#;
+        assert!(api.expect("GET", readme, None, 200).contains(link));
+        assert!(
+            api.get(&auxiliary)["html"]
+                .as_str()
+                .is_some_and(|html| html.contains(link))
+        );
+        let doc = r#"query { project(fullPath:"owner/manual") {
+            repository { blobs(paths:["README.md"],ref:"main") {
+                nodes { auxiliaryViewer { type } }
+            } }
+        } }"#;
+        let response = api.expect("POST", "/api/graphql", Some(json!({"query":doc})), 200);
+        let result: Value = serde_json::from_str(&response).expect("GraphQL response");
+        assert_eq!(
+            result["data"]["project"]["repository"]["blobs"]["nodes"][0]["auxiliaryViewer"]["type"],
+            "auxiliary"
+        );
+    }
+    owner.put(&scope, json!({"wiki_access_level":"disabled"}));
+    assert!(!sidebar(owner).contains("/-/wikis"));
+    reader.expect("GET", &auxiliary, None, 404);
+    assert!(
+        !reader
+            .expect("GET", readme, None, 200)
+            .contains("the wiki</a>")
+    );
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn sorting_keeps_the_scope_of_a_wiki_page_list() {
     let temp = tempfile::Builder::new()
         .prefix("forge-wiki-sort-")

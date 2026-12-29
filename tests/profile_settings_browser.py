@@ -58,6 +58,16 @@ def open_form(page, base):
     return form
 
 
+def choose_zone(form, query):
+    settings = form.locator(".user-time-preferences")
+    settings.get_by_test_id("base-dropdown-toggle").press("Enter")
+    search = settings.get_by_test_id("listbox-search-input")
+    search.fill(query)
+    option = settings.get_by_role("option").filter(has_text=query)
+    expect(option).to_have_count(1)
+    option.press("Enter")
+
+
 def field(form, name):
     return form.locator(f'[name="user[{name}]"]')
 
@@ -118,10 +128,15 @@ def exercise(root, env):
                 assert not field(form, "id").is_editable()
                 identifier = int(field(form, "id").input_value())
                 expect(form.get_by_role("heading", name="Public avatar")).to_be_visible()
-                expect(form.locator(".avatar-image img")).to_have_js_property("complete", True)
-                expect(form.get_by_role("button", name="Choose file")).to_be_visible()
+                avatar = form.locator(".avatar-image img")
+                expect(avatar).to_have_attribute("src", re.compile(r"^/assets/no_avatar-[a-f0-9]{64}\.png$"))
+                expect(avatar).to_have_js_property("complete", True)
+                choose = form.get_by_role("button", name="Choose file")
+                expect(choose).to_be_visible()
+                assert choose.bounding_box()["x"] > avatar.bounding_box()["x"]
+                expect(page.locator("main").get_by_placeholder("Search page")).to_be_visible()
                 expect(form.locator("#user_avatar-trigger")).to_be_enabled()
-                form.get_by_label("Time zone",exact=True).select_option("America/New_York")
+                choose_zone(form, "New York")
                 form.get_by_label("Include private contributions on your profile").check()
                 form.get_by_label("Notify me when I am awarded an achievement").uncheck()
                 status_message = "Reviewing the profile form"
@@ -214,7 +229,7 @@ def exercise(root, env):
                     expect(field(view, name)).to_have_value("")
                 expect(view.get_by_role("checkbox", name=re.compile("Don't display activity"))).not_to_be_checked()
                 assert page.locator(".profile-settings").evaluate("el => el.scrollWidth <= el.clientWidth + 1")
-                view.get_by_label("Time zone", exact=True).select_option("")
+                choose_zone(view, "Default time zone")
                 assert save(page, view, base)["message"] == "Profile was successfully updated"
                 expect(open_form(page, base).get_by_label("Time zone", exact=True)).to_have_value("")
                 assert mobile.request.get(base + "/api/v4/user").json()["local_time"] is None

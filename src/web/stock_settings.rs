@@ -1,8 +1,8 @@
 use crate::{
     App,
-    access::{WebResult, internal, missing},
+    access::{WebResult, internal},
     sessions::page_locale,
-    v4::{personal::navigation_counts, user_status},
+    v4::{personal::navigation_counts, user_status, web_repository::stock_shell},
     web::escape,
 };
 use axum::{
@@ -148,21 +148,22 @@ pub(crate) async fn render(
     page: Page,
     body: Body<'_>,
 ) -> WebResult<Response> {
-    let (id, name, admin, appearance): (i64, String, bool, Option<serde_json::Value>) = sqlx::query_as(
-        "SELECT api_id,coalesce(display_name,username),instance_admin,profile_details->'appearance'
-         FROM accounts WHERE username=$1",
-    )
-    .bind(actor)
-    .fetch_optional(&app.db)
-    .await
-    .map_err(internal)?
-    .ok_or_else(missing)?;
+    let stock_shell::Account {
+        id,
+        name,
+        instance_admin: admin,
+        appearance,
+        avatar: has_avatar,
+        can_create_project,
+        can_create_group,
+    } = stock_shell::Account::load(app, actor).await?;
     let appearance =
         crate::profile_settings::Appearance::from_viewer(&appearance.unwrap_or_default());
     let status = user_status::sidebar(app, actor).await?;
     let lang = page_locale(headers);
     let nonce = uuid::Uuid::new_v4().simple();
-    let avatar_url = format!("/api/v4/users/{id}/avatar");
+    let avatar_url = has_avatar.then(|| format!("/api/v4/users/{id}/avatar"));
+    let create = stock_shell::create_groups(can_create_project, can_create_group, lang, vec![]);
     let mut bootstrap = json!({
         "revision":"1d622aeef06", "version":"19.6.2", "api_version":"v4",
         "relative_url_root":"", "asset_host":null, "webpack_public_path":ASSET_PREFIX,
@@ -206,15 +207,15 @@ pub(crate) async fn render(
         "panel_type":"profile", "current_context_header":"User settings", "current_context":{},
         "current_menu_items":[
             link("profile_menu", "Profile", PROFILE, "profile"),
-            link("emails_menu", "Emails", EMAILS, "mail"),
-            link("preferences_menu", "Preferences", PREFERENCES, "preferences"),
-            link("notifications_menu", "Notifications", NOTIFICATIONS, "notifications"),
             {"id":"access_menu","title":"Access","link":"/-/profile/two_factor_auth","icon":"key",
              "is_active":access,"items":access_items},
-            link("chat_menu","Integration accounts",INTEGRATION_ACCOUNTS,"connected")
+            link("chat_menu","Integration accounts",INTEGRATION_ACCOUNTS,"connected"),
+            link("emails_menu", "Emails", EMAILS, "mail"),
+            link("notifications_menu", "Notifications", NOTIFICATIONS, "notifications"),
+            link("preferences_menu", "Preferences", PREFERENCES, "preferences")
         ],
         "is_logged_in":true, "name":name, "username":actor, "avatar_url":avatar_url,
-        "admin_mode":{"user_is_admin":admin}, "create_new_menu_groups":[], "search":{"search_context":{}},
+        "admin_mode":{"user_is_admin":admin}, "create_new_menu_groups":create, "search":{"search_context":{}},
         "status":status,
         "user_counts":navigation_counts(app, actor).await?,
     }).to_string());

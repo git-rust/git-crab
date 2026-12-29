@@ -179,6 +179,62 @@ fn attr(key: &str, value: &Value) -> String {
     format!(r#" data-{key}="{encoded}""#)
 }
 
+async fn archived(db: &mut sqlx::PgConnection, id: Uuid) -> WebResult<bool> {
+    sqlx::query_scalar(
+        "SELECT archived OR deletion_marked_at IS NOT NULL OR forge_group_pending_deletion(namespace_id)
+        OR forge_group_archived(namespace_id) FROM projects WHERE id=$1",
+    )
+    .bind(id)
+    .fetch_one(db)
+    .await
+    .map_err(internal)
+}
+
+pub(in crate::v4) enum Shortcut {
+    Open,
+    Create,
+}
+
+pub(in crate::v4) async fn home_slug(app: &App, repo: &Repo) -> WebResult<Option<String>> {
+    let mut db = app.db.acquire().await.map_err(internal)?;
+    match access(&mut db, repo.id, &repo.actor).await {
+        Err(WebError(StatusCode::FORBIDDEN, _)) => return Ok(None),
+        result => result?,
+    }
+    sqlx::query_scalar(
+        "SELECT slug FROM (SELECT DISTINCT ON (slug) slug,removed FROM wiki_edits
+             WHERE project_id=$1 AND lower(slug)='home' ORDER BY slug,seq DESC) AS current
+         WHERE NOT removed ORDER BY slug COLLATE \"C\" LIMIT 1",
+    )
+    .bind(repo.id)
+    .fetch_optional(&mut *db)
+    .await
+    .map_err(internal)
+}
+
+pub(in crate::v4) async fn shortcut(
+    app: &App,
+    project: &Project,
+    repo: &Repo,
+) -> WebResult<Option<Shortcut>> {
+    if repo.actor.is_empty() {
+        return Ok(None);
+    }
+    let links = crate::v4::integrations::wiki::links(app, project, &repo.actor).await?;
+    if !links.builtin || links.confluence.is_some() {
+        return Ok(None);
+    }
+    if storage::head(&app.db, repo.id).await?.is_some() {
+        return Ok(Some(Shortcut::Open));
+    }
+    if repo.permission >= Permission::Write
+        && !archived(&mut *app.db.acquire().await.map_err(internal)?, repo.id).await?
+    {
+        return Ok(Some(Shortcut::Create));
+    }
+    Ok(None)
+}
+
 pub(crate) async fn show(
     app: &App,
     headers: &HeaderMap,
@@ -224,10 +280,7 @@ pub(crate) async fn show(
         )
             .into_response());
     }
-    let archived:bool=sqlx::query_scalar(
-        "SELECT archived OR deletion_marked_at IS NOT NULL OR forge_group_pending_deletion(namespace_id)
-        OR forge_group_archived(namespace_id) FROM projects WHERE id=$1")
-        .bind(repo.id).fetch_one(&mut *db).await.map_err(internal)?;
+    let archived = archived(&mut db, repo.id).await?;
     let can_write = !archived && repo.permission >= Permission::Write;
     let new = action == Some("new") || has("new_wiki_page", "1");
     let edit = action.and_then(|s| s.strip_suffix("/edit"));

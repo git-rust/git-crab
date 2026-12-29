@@ -50,6 +50,7 @@ use mr_list::todos;
 mod group_overview;
 mod package_settings;
 mod personal_access_tokens;
+mod pipeline_editor;
 mod pipeline_header;
 mod pipeline_inputs;
 mod pipeline_launch;
@@ -1744,7 +1745,26 @@ impl ProjectObject {
         .await
     }
 
-    async fn pipeline(&self, ctx: &Context<'_>, iid: Option<ID>) -> Result<Option<Pipeline>> {
+    async fn ci_template(
+        &self,
+        ctx: &Context<'_>,
+        name: String,
+    ) -> Result<Option<pipeline_editor::CiTemplate>> {
+        pipeline_editor::template(ctx, &self.0, &name).await
+    }
+
+    async fn pipeline(
+        &self,
+        ctx: &Context<'_>,
+        iid: Option<ID>,
+        sha: Option<String>,
+    ) -> Result<Option<Pipeline>> {
+        if let Some(sha) = sha {
+            if iid.is_some() {
+                return Err(Error::new("Specify either iid or sha"));
+            }
+            return pipeline_editor::by_sha(ctx, &self.0, &sha).await;
+        }
         let Some(iid) = iid else {
             return project_overview::latest_pipeline(ctx, &self.0).await;
         };
@@ -3156,6 +3176,14 @@ impl Mutation {
         input: todos::TodosInput,
     ) -> Result<todos::TodosPayload> {
         todos::change_many(ctx, input, todos::Change::Unsnooze).await
+    }
+
+    async fn ci_lint(
+        &self,
+        ctx: &Context<'_>,
+        input: pipeline_editor::CiLintInput,
+    ) -> Result<pipeline_editor::CiLintPayload> {
+        pipeline_editor::lint(ctx, input).await
     }
 
     async fn commit_create(

@@ -825,18 +825,19 @@ async fn page(
     let text = |value: &Option<String>| escape(value.as_deref().unwrap_or_default());
     let notice = notice.map_or_else(String::new, |(error, message)| stock::flash(error, message));
     let (avatar_controls, avatar_crop) = stock::avatar_controls(app, browser, account.has_avatar);
-    let timezone = profile.timezone.as_deref().unwrap_or_default();
-    let timezones = chrono_tz::TZ_VARIANTS
-        .iter()
-        .map(|zone| {
-            let name = zone.name();
-            let selected = if name == timezone { " selected" } else { "" };
-            format!(r#"<option value="{name}"{selected}>{name}</option>"#)
-        })
-        .collect::<String>();
     let content = format!(
         include_str!("../web/settings/profile.html"),
-        avatar_url = format_args!("/api/v4/users/{}/avatar", account.api_id),
+        avatar_url = if account.has_avatar {
+            format!("/api/v4/users/{}/avatar", account.api_id)
+        } else {
+            "/assets/no_avatar-849f9c04a3a0d0cea2424ae97b27447dc64a7dbfae83c036c45b403392f0e8ba.png"
+                .to_owned()
+        },
+        avatar_description = if account.has_avatar {
+            "You can change your avatar here"
+        } else {
+            "You can upload your avatar here"
+        },
         avatar_controls = avatar_controls,
         avatar_crop = avatar_crop,
         status_control = stock::status_fields(&status),
@@ -845,7 +846,8 @@ async fn page(
         pronouns = text(&profile.pronouns),
         pronunciation = text(&profile.pronunciation),
         email_fields = email_fields,
-        timezones = timezones,
+        timezone = text(&profile.timezone),
+        timezones = stock::timezones(),
         private_contributions_checked = if profile.include_private_contributions == Some(true) {
             "checked"
         } else {

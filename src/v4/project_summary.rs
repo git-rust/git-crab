@@ -131,6 +131,10 @@ pub(super) fn plain_readme(path: &str) -> bool {
     readme_rank(path.rsplit('/').next().unwrap_or_default()) == Some(1)
 }
 
+pub(super) fn is_readme(path: &str) -> bool {
+    readme_rank(path.rsplit('/').next().unwrap_or_default()).is_some()
+}
+
 // Keep names only, scoped to an immutable project revision. All authorization,
 // current path and URL decisions stay with the caller on each request.
 type ReadmeCell = std::sync::Arc<tokio::sync::OnceCell<Option<String>>>;

@@ -40,6 +40,7 @@ pub(super) async fn show(app: &App, headers: &HeaderMap, actor: &str) -> WebResu
         modes = modes,
         themes = Appearance::themes(),
         language = language,
+        shortcuts = checked(details.project_shortcut_buttons.unwrap_or(true)),
         enabled = checked(editor != "not_set"),
         rich = checked(editor == "rich_text_editor"),
         plain = checked(editor == "plain_text_editor"),
@@ -88,6 +89,15 @@ pub(super) async fn update(
     let language = fields.get("user[preferred_language]").map(String::as_str);
     let editor = fields.get("user[text_editor]").map(String::as_str);
     let invalid = || WebError(StatusCode::UNPROCESSABLE_ENTITY, "Invalid preferences");
+    let shortcuts = match fields
+        .get("user[project_shortcut_buttons]")
+        .map(String::as_str)
+    {
+        Some("1") => Some(true),
+        Some("0") => Some(false),
+        None => None,
+        _ => return Err(invalid()),
+    };
     let id = |key| {
         fields
             .get(key)
@@ -103,7 +113,7 @@ pub(super) async fn update(
     let has_appearance = appearance.color_mode_id.is_some()
         || appearance.theme_id.is_some()
         || appearance.layout.is_some();
-    if language.is_none() && editor.is_none() && !has_appearance
+    if language.is_none() && editor.is_none() && shortcuts.is_none() && !has_appearance
         || !appearance.valid()
         || !matches!(language, None | Some("en" | "ru"))
         || !matches!(
@@ -125,7 +135,7 @@ pub(super) async fn update(
           WHERE username=$1",
     )
     .bind(&actor)
-    .bind(json!({"preferred_language":language, "text_editor":editor}))
+    .bind(json!({"preferred_language":language, "text_editor":editor, "project_shortcut_buttons":shortcuts}))
     .bind(has_appearance.then_some(sqlx::types::Json(appearance)))
     .execute(&mut *tx)
     .await
