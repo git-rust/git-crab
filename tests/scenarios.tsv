@@ -63,7 +63,7 @@ compat.benchmark.test_journey_graphql	tests/compat/benchmark/test_journey_graphq
 compat.benchmark.journey_bindings	tests/compat/benchmark/journey_bindings.py	manual	1	benchmark-graphql	files	ce-source,git,python	compat.benchmark.journey_graphql_local	--help
 compat.benchmark.test_journey_bindings	tests/compat/benchmark/test_journey_bindings.py	pr	7	benchmark-graphql	fixture	python	-	-
 compat.benchmark.journey_compare	tests/compat/benchmark/journey_compare.py	manual	1	benchmark-graphql	temp	local,ce-source,git,postgres,python	-	--scope <lock-directory> --binary <forge-server> --binary-sha256 <digest> --source-sha <commit> --ce-source <checkout> --out <new-file>
-compat.benchmark.test_journey_compare	tests/compat/benchmark/test_journey_compare.py	pr	20	benchmark-graphql	fixture	python	-	-
+compat.benchmark.test_journey_compare	tests/compat/benchmark/test_journey_compare.py	pr	21	benchmark-graphql	fixture	python	-	-
 compat.benchmark.scoring	tests/compat/benchmark/scoring.py	helper	0	benchmark-scoring	fixture	python	compat.benchmark.test_scoring	-
 compat.benchmark.jest_sources	tests/compat/benchmark/jest_sources.py	manual	1	benchmark-rspec	files	ce-source,git,node,python	-	<write|verify> --ce-source <checkout> --scope <inventory-dir> --scope-receipt <digest> --parser <babel-parser.cjs> --out <new-file>
 compat.benchmark.jest_shared	tests/compat/benchmark/jest_shared.py	manual	1	benchmark-rspec	temp	ce-source,git,node,python	compat.benchmark.jest_sources	<write|verify> --ce-source <checkout> --scope <inventory-dir> --scope-receipt <digest> --node <node> --modules <node_modules> --out <new-file> [--select <all|group|snippets|none>]
@@ -175,6 +175,7 @@ compat.benchmark.test_mail_effects	tests/compat/benchmark/test_mail_effects.py	p
 compat.benchmark.test_effects	tests/compat/benchmark/test_effects.py	pr	15	benchmark-effects	fixture	python	-	-
 compat.benchmark.contributor_commits	tests/compat/benchmark/contributor_commits.py	helper	0	benchmark-effects	fixture	python	compat.benchmark.contributor_hook	-
 compat.benchmark.test_contributor_commits	tests/compat/benchmark/test_contributor_commits.py	pr	19	benchmark-effects	fixture	python	-	-
+compat.benchmark.test_contributor_release	tests/compat/benchmark/test_contributor_release.py	pr	13	benchmark-effects	fixture	python	-	-
 compat.benchmark.contributor_graphql	tests/compat/benchmark/contributor_graphql.py	helper	0	benchmark-effects	fixture	python	compat.benchmark.test_contributor_graphql	-
 compat.benchmark.test_contributor_graphql	tests/compat/benchmark/test_contributor_graphql.py	pr	9	benchmark-effects	fixture	python	-	-
 compat.benchmark.contributor_browser	tests/compat/benchmark/contributor_browser.py	helper	0	benchmark-effects	fixture	python	compat.benchmark.test_contributor_browser	-

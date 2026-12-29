@@ -60,6 +60,28 @@ attributing that failure. The existing `wrong-issue` control fails earlier.
 These are single-engine observations, with zero component votes. CI, the paired registry,
 real deployments and CE execution remain open.
 
+## Observe a release conflict
+
+Run the first command with a fresh output and add `--publication --fault busy-release`.
+The driver holds an exclusive lock on its one temporary bare repository
+only during the release POST, after validating the tag creation response.
+Expect exit 1 at W09 `release_status`. The last four publication steps should
+show tag creation 201, release creation 409, tag GET 200 with
+`tag_without_release` and release GET 404 with `not_found`. Both GETs run
+as owner after the lock is released. No release write is retried.
+
+On any release creation 409 the report includes `publication.release_conflict`.
+GitCrab's known JSON responses map to `repository_busy`, `duplicate_release`
+or `ref_transaction`. The last label identifies a failed ref transaction.
+It cannot establish that the tag changed. Other envelopes yield `unclassified`.
+Only the status, route and fixed diagnostic labels are retained. The two
+reads are separate observations. They cannot establish atomicity or
+turn a rejected write into a pass. These labels describe this GitCrab build.
+Earlier reports containing a status alone cannot identify the cause.
+
+Run the offline controls with
+`python3 -B scripts/compat.py run compat.benchmark.test_contributor_release`.
+
 ## Check the contributor notification
 
 Add `--publication --mail` to the first command. A second loopback receiver

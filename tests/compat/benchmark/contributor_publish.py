@@ -1,5 +1,7 @@
 """R00. Bind merge bytes to W08 package files and W09 release and deployment records."""
 import argparse
+from contextlib import contextmanager, nullcontext
+import fcntl
 import http.client
 import os
 from pathlib import Path
@@ -11,6 +13,7 @@ import sys
 import ce_sources
 import contributor as c
 import contributor_local as local
+import git_content
 import ledger
 import reviews
 
@@ -36,6 +39,41 @@ READ = ("packages", "files", "by_name", "by_id", "tag_detail", "release_detail",
         "environment_detail", "deployment_detail")
 REJECT = ("denied_upload", "denied_release")
 PHASES = ("published", "reloaded", "removed", "revoked")
+BINDINGS = ("tag", "release", "tag_detail", "release_detail")
+CONFLICTS = {
+    "Repository is busy; retry": "repository_busy",
+    "Release already exists": "duplicate_release",
+    "Tag changed during release creation": "ref_transaction",
+}
+
+
+@contextmanager
+def hold_repository(root):
+    """Exclusive guard on the single disposable repository only for the negative control."""
+    if root != Path.cwd() or not root.name.startswith("r00h-"):
+        raise ValueError("unexpected lab directory")
+    flags = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
+    parent = os.open(root/"repos", flags)
+    try:
+        names = [name for name in os.listdir(parent) if name.endswith(".git")]
+        if len(names) != 1 or not re.fullmatch(r"[a-f0-9-]{36}\.git", names[0]):
+            raise ValueError("expected one fixture repository")
+        fd = os.open(names[0], flags, dir_fd=parent)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            yield
+        finally:
+            os.close(fd)
+    finally:
+        os.close(parent)
+
+
+def conflict_reason(headers, body):
+    if headers.get("Content-Type") == "application/json":
+        for message, reason in CONFLICTS.items():
+            if body == {"message": message}:
+                return reason
+    return "unclassified"
 
 
 def anchors(repo):
@@ -101,11 +139,14 @@ def complete(summary):
         name = row["selector"].split(".")[-1]
         status = (403, 404) if name in REJECT else (201,) if name in CREATED else (200,)
         c.check(row["status"] in status, row["owner"], "publication_status")
+        if name in BINDINGS:
+            c.check(row.get("binding") is True, "W09", "missing_release_binding")
 
 
 class Publication:
-    def __init__(self, journey, origin, artifact, baseline, fault):
+    def __init__(self, journey, origin, artifact, baseline, fault, *, root=None):
         self.journey = journey
+        self.root = root
         self.origin = origin
         self.merged = journey.merged
         self.pid = journey.values["id"]
@@ -116,6 +157,43 @@ class Publication:
                             tag_name=TAG, verified=[], metadata_only=True, fault=fault, steps=[], linked_sha256={})
         journey.result["publication"] = self.summary
         self.params = dict(id=self.pid, tag_name=TAG)
+
+    def binding(self, operation):
+        j = self.journey
+        commit = dict(id=self.merged, parent_ids=[j.base, j.topic])
+        if operation in ("tag", "tag_detail"):
+            release = None if operation == "tag" else dict(tag_name=TAG, description="")
+            return dict(name=TAG, target=self.merged, commit=commit, release=release)
+        return dict(tag_name=TAG, name=RELEASE_NAME, description="", commit=commit,
+                    author=dict(id=j.actors[c.OWNER]), assets=dict(links=[self.asset]))
+
+    def diagnose(self, headers, body):
+        # A failed write is final. Sample both owner views once, without saving response data.
+        self.summary["release_conflict"] = conflict_reason(headers, body)
+        for operation, route in (("tag_detail", TAGS), ("release_detail", RELEASES)):
+            key = "GET "+route+"/:tag_name"
+            if key not in self.journey.routes:
+                continue
+            row = dict(owner="W09", role=c.OWNER, route=key, state="unavailable", status=None,
+                       selector=f"publish.{self.phase}.conflict_{operation}")
+            self.summary["steps"].append(row)
+            path = route.replace(":id", str(self.pid))+"/"+TAG
+            try:
+                code, fields, value = self.journey.request(c.OWNER, "GET", path, None)
+            except (OSError, ValueError, RuntimeError, http.client.HTTPException):
+                continue
+            row.update(status=code, state="unexpected_response")
+            if fields.get("Content-Type") != "application/json":
+                continue
+            if code == 404 and value == {"message": "Not found"}:
+                row["state"] = "not_found"
+            elif code == 200:
+                row["state"] = "mismatch"
+                if operation == "tag_detail" and not git_content.errors(value, self.binding("tag")):
+                    row["state"] = "tag_without_release"
+                elif not git_content.errors(value, self.binding(operation)):
+                    if operation == "tag_detail" or reviews.number(value["assets"]["links"][0].get("id")):
+                        row["state"] = "bound"
 
     def call(self, operation, method, route, payload=None, *, actor=c.OWNER, filename=None):
         key = method+" "+route
@@ -128,9 +206,15 @@ class Publication:
         binary = route in (DOWNLOAD, GENERIC)
         owner = "W08" if route.startswith(PACKAGES) else "W09"
         send = self.binary if binary else self.journey.request
-        code, headers, body = send(actor, method, path, payload)
+        busy = operation == "release" and self.summary["fault"] == "busy-release"
+        with hold_repository(self.root) if busy else nullcontext():
+            code, headers, body = send(actor, method, path, payload)
         self.summary["steps"].append(dict(owner=owner, selector=f"publish.{self.phase}.{operation}",
                                           role=actor, route=key, status=code))
+        if operation == "release" and code == 409:
+            self.diagnose(headers, body)
+        if busy:
+            c.check(code == 409, "R00", "missed_busy_release")
         if operation in REJECT:
             c.check(code in (403, 404), owner, operation)
             return None
@@ -140,6 +224,11 @@ class Publication:
                 c.check(headers.get("X-Checksum-Sha256") == ledger.digest(body), owner, "download_checksum")
         elif not binary:
             c.check(headers.get("Content-Type") == "application/json", owner, operation+"_type")
+        if operation in BINDINGS:
+            c.fields(body, self.binding(operation), owner, operation+"_binding")
+            if operation in ("release", "release_detail"):
+                self.pin("link_id", body["assets"]["links"][0].get("id"))
+            self.summary["steps"][-1]["binding"] = True
         return body
 
     def pin(self, name, value):
@@ -180,9 +269,7 @@ class Publication:
     def verify_release(self):
         tag = self.call("tag_detail", "GET", TAGS+"/:tag_name")
         release = self.call("release_detail", "GET", RELEASES+"/:tag_name")
-        links = release.get("assets", {}).get("links")
-        c.fields(links, [self.asset], "W09", "release_assets")
-        self.pin("link_id", links[0].get("id"))
+        links = release["assets"]["links"]
         link = self.call("asset", "GET", RELEASES+"/:tag_name/assets/links/:link_id")
         c.fields(link, links[0], "W09", "asset_identity")
         # Never connect to a URL read from an API. The only possible targets are the two fixture paths.
@@ -213,7 +300,7 @@ class Observer:
     labels = {"merged": "published", "reloaded": "reloaded", "after_restart": "removed", "after_revoked": "revoked"}
 
     def __init__(self, fault):
-        if fault not in ("none", "wrong-asset"):
+        if fault not in ("none", "wrong-asset", "busy-release"):
             raise ValueError("unexpected publication fault")
         self.fault = fault
         self.publication = None
@@ -233,7 +320,7 @@ class Observer:
             else:
                 artifact = local.git._local(merged, env, "show", journey.merged+":"+local.git.GUIDE)
                 c.check(artifact == journey.content, "W03", "lost_guide_binding")
-            self.publication = Publication(journey, origin, artifact, baseline, self.fault)
+            self.publication = Publication(journey, origin, artifact, baseline, self.fault, root=root)
         c.check(self.publication is not None and self.publication.journey is journey, "R00", "replaced_graph")
         self.publication.visit(self.labels[label], origin, binary)
 

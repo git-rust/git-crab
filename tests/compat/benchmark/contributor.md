@@ -107,7 +107,12 @@ PY
   the merged guide. The owner checks immutable file IDs, sizes, checksums and
   bytes by package name and file ID.
 * W09 creates a lightweight tag at the merge SHA and a release with a package
-  link. It checks the release, tag and asset through separate API reads. The
+  link. Both write responses must identify the merge and its ordered parents.
+  The new tag must target that SHA and have a null release. The release must
+  name the tag, identify the owner as author and return the expected package
+  link with a positive ID. At each checkpoint the tag must point back to the
+  release, with the same tag name and empty description. Independent reads
+  must preserve both commit graphs, the author and the link ID. The
   download target must be one of the two owned URLs. The driver reads the
   fixed local path corresponding to that URL and compares the bytes. It never
   follows a server-provided URL or redirect.
@@ -123,7 +128,10 @@ PY
 
 The publication extension records 50 additional REST operations in
 `publication.steps`, route keys in `publication.requested_routes` and per-slice
-digests in `publication.linked_sha256`. The base evidence stays separate. The
+digests in `publication.linked_sha256`. Two writes and eight detail reads
+must carry `binding: true`. For the single-attempt release conflict check,
+see the [local callback control](contributor_hook.md#observe-a-release-conflict).
+The base evidence stays separate. The
 report references five pinned CE request specs. It grants no additional
 compatibility votes. Other package formats, release policies, actual deployment
 behavior, paired restoration and the remaining base work stay open.
