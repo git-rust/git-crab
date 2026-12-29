@@ -40,7 +40,8 @@ class Laboratory(unittest.TestCase):
         self.args = ["--candidate", REV, "--binary", str(self.root / "binary"), "--binary-sha256",
                      CID, "--ce-source", str(self.ce)]
         self.enterContext(patch.object(driver, "check_capacity", return_value=None))
-        self.enterContext(patch.object(driver, "check_runtime", return_value=None))
+        self.enterContext(patch.object(driver, "check_runtime", side_effect=lambda env, facts: facts.update(
+            clients=dict(postgres="17.3", initdb="17.3", pg_dump="17.3", pg_isready="17.3", psql="17.3"))))
         self.enterContext(patch.object(driver, "check_engine", return_value=None))
         self.enterContext(patch.object(driver, "sqlx_digest", return_value="e"*64))
         self.sources = self.enterContext(patch.object(driver, "check_sources",
@@ -82,6 +83,7 @@ class Laboratory(unittest.TestCase):
         self.assertNotIn("PGPASSWORD", env)
         self.assertEqual(env["DOCKER_HOST"], driver.LOCAL)
         self.assertEqual(env["SWAP_SQLX_SHA256"], "e"*64)
+        self.assertEqual(env["SWAP_POSTGRES_VERSION_NUM"], "170003")
         evidence = Path(command[command.index("--out") + 1])
         evidence.mkdir(mode=0o700)
         with patch.dict(os.environ, env, clear=True), self.lab.clean():
@@ -118,6 +120,7 @@ class Fixture(Laboratory):
 
     def test_preflight_blockers_are_preserved_without_raw_output(self):
         self.sources.side_effect = ValueError("private-local-config")
+        driver.check_runtime.side_effect = None
         driver.check_runtime.return_value = "missing_postgres"
         code, result = self.cli()
         self.assertEqual(code, 2)
@@ -245,7 +248,7 @@ class Fixture(Laboratory):
                     self.assertIn("incomplete_evidence", status["blockers"])
 
     def test_passing_report_requires_both_origin_probes(self):
-        for mutation in ("omit", "swap", "worker", "history", "cluster"):
+        for mutation in ("omit", "swap", "worker", "history", "cluster", "server"):
             def edited(*args):
                 self.child(*args)
                 path = self.out / "db_swap" / "results.json"
@@ -255,6 +258,8 @@ class Fixture(Laboratory):
                     del runs["rust"]["runtime"]
                 elif mutation == "cluster":
                     runs["rust"]["runtime"]["postgres"]["cluster_sha256"] = "1"*64
+                elif mutation == "server":
+                    runs["rust"]["runtime"]["postgres"]["server_version_num"] = 170004
                 elif mutation == "history":
                     runs["rust"]["runtime"]["postgres"]["sqlx_sha256"] = "1"*64
                 elif mutation == "swap":
@@ -462,8 +467,30 @@ class Preflight(unittest.TestCase):
             self.assertEqual(driver.check_engine({}, facts), "docker_image_probe")
             self.assertNotIn("image_id", facts)
 
+    def test_patch_versions_and_compatible_dump(self):
+        clients = dict(postgres="17.12", pg_dump="18.1", initdb="17.2", psql="16.4", pg_isready="17.9")
+        self.assertEqual(driver.postgres_version(clients), 170012)
+        self.assertEqual(driver.postgres_version(dict(clients, postgres="17.0")), 170000)
+
+    def test_incompatible_or_ambiguous_versions(self):
+        clients = dict(postgres="17.12", initdb="17.12", pg_dump="17.12", pg_isready="17.12", psql="17.12")
+        for change in (dict(pg_dump="16.12"), dict(initdb="16.12"), dict(initdb="18.0"),
+                       dict(postgres="17.12.1"), dict(postgres="17.012"), dict(pg_dump="17.12beta"),
+                       dict(psql="17."), dict(pg_isready="17")):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                driver.postgres_version(dict(clients, **change))
+
+    def test_wrong_binary_or_unreleased_build(self):
+        for changed in ("psql (PostgreSQL) 17.1", "postgres (PostgreSQL) 17.1rc1", "wrapper 1.0"):
+            self.probe.return_value = changed
+            with self.assertRaises(ValueError):
+                driver.pg_client({}, "postgres")
+        self.probe.return_value = "postgres (PostgreSQL) 17.12 (Debian 17.12-1.pgdg13+1)"
+        self.assertEqual(driver.pg_client({}, "postgres"), "17.12")
+
     def test_gem_probe_failure_does_not_leak_client_output(self):
-        self.probe.side_effect = ["client 1.2"] * 6 + [
+        self.probe.side_effect = ["client 1.2"] * 3 + [
+            f"{tool} (PostgreSQL) 17.12" for tool in driver.PG_TOOLS] + [
             subprocess.CalledProcessError(1, ["ruby"], stderr=b"private-client-path")]
         facts = {}
         with patch.object(driver.shutil, "which", return_value="/tool"), patch.object(

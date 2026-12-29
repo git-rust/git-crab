@@ -68,6 +68,13 @@ outside both checkouts and delegates seed, freeze, both replays, measurement and
 `db_swap/bench.py`. Each run requires a fresh destination below an existing caller-owned parent
 without group or public write access. Symlinks in the destination path are rejected.
 
+Preflight records the versions of `initdb`, `postgres`, `pg_isready`, `psql`
+and `pg_dump` from the isolated PATH. Use released PostgreSQL tools with
+the two-part version format. The server and cluster initializer must
+agree on the major version. An older major of pg_dump cannot dump the
+native server for C. A mismatched tool name, unsupported version string
+or incompatible combination gives the `postgres_toolchain` blocker.
+
 ## Origin readiness
 
 Before issuing the CE admin token, repeat the startup check against
@@ -97,6 +104,13 @@ digest again and requires a different native digest. Native startup checks
 that identity before creating workload tokens. Both digests are checked again
 before fencing writers. A changed or shared cluster blocks the exchange.
 Phases B and C reuse the exchanged stores and make no new origin claims.
+
+The native server version number must also match the preflight
+`postgres --version` output down to the minor release. For example,
+17.12 yields 170012. This is checked before creating native workload
+tokens and again when reading evidence. The CE database has its own
+version and is independent of the local tools. Older isolation receipts
+without the initializer and readiness client versions need a new run.
 
 Before allocating the pair, the supervisor reads the selected commit's migration
 blobs and computes `sqlx_sha256`. Each line contains the decimal version, a colon

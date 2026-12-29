@@ -101,21 +101,46 @@ def check_sources(args, env, facts):
     return None
 
 
+PG_TOOLS = ("postgres", "initdb", "pg_dump", "psql", "pg_isready")
+PG_VERSION = r"[1-9][0-9]+\.(?:0|[1-9][0-9]{0,3})"
+
+
+def pg_client(env, tool):
+    line = probe(env, tool, "--version")
+    match = re.fullmatch(re.escape(tool) + r" \(PostgreSQL\) (" + PG_VERSION + r")(?: [^\n]+)?", line)
+    if not match:
+        raise ValueError("unexpected PostgreSQL tool or version")
+    return match[1]
+
+
+def postgres_version(clients):
+    for tool in PG_TOOLS:
+        ledger.require(re.fullmatch(PG_VERSION, clients[tool]), "invalid PostgreSQL version")
+    major, patch = map(int, clients["postgres"].split("."))
+    ledger.require(int(clients["initdb"].split(".")[0]) == major, "initdb and postgres majors differ")
+    ledger.require(int(clients["pg_dump"].split(".")[0]) >= major, "pg_dump older than server major")
+    return major * 10000 + patch
+
+
 def check_runtime(env, facts):
     if (os.geteuid() == 0 or sys.version_info < (3, 12) or sys.platform != "linux"
             or platform.machine() != "x86_64"):
         return "requires_nonroot_linux_amd64_python312"
-    tools = ("git", "ssh", "ssh-keygen", "docker", "bash", "initdb", "postgres", "pg_dump",
-             "psql", "pg_isready", "ruby", "tar", "sha256sum")
+    tools = ("git", "ssh", "ssh-keygen", "docker", "bash", *PG_TOOLS, "ruby", "tar", "sha256sum")
     missing = [tool for tool in tools if not shutil.which(tool, path=env["PATH"])]
     if missing:
         return "missing_" + "_".join(missing)
     versions = facts["clients"] = {"python": platform.python_version()}
-    for tool in ("git", "docker", "postgres", "pg_dump", "psql", "ruby"):
+    for tool in ("git", "docker", "ruby"):
         match = re.search(r"\b\d+(?:\.\d+)+", probe(env, tool, "--version"))
         if not match:
             return "version_" + tool
         versions[tool] = match[0]
+    try:
+        versions.update({tool: pg_client(env, tool) for tool in PG_TOOLS})
+        postgres_version(versions)
+    except (ValueError, OSError, subprocess.SubprocessError):
+        return "postgres_toolchain"
     try:
         probe(env, "ruby", "-e", "gem 'json_schemer', '= 2.4.0'; require 'json_schemer'")
     except (OSError, subprocess.SubprocessError):
@@ -261,16 +286,16 @@ def supervise(command, env, timeout):
             return code, True
 
 
-def evidence(args, scratch):
+def evidence(args, scratch, clients):
     out = args.out / "db_swap"
     raw = ledger.decode(ledger.read_file(out, "results.json"))
     if raw["runs"]["ce"].get("started") is True and raw.get("origin_label") != journal(args.out)[0]["label"]:
         raise ValueError("unrelated origin")
     return review(args, scratch, raw, ledger.decode(ledger.read_file(out, "diff.json")),
-                  digest(out / "compat_report.md"))
+                  digest(out / "compat_report.md"), clients)
 
 
-def review(args, scratch, raw, saved, markdown_sha256):
+def review(args, scratch, raw, saved, markdown_sha256, clients):
     if (raw["gitcrab"] != args.candidate or raw["binary_sha256"] != args.binary_sha256
             or raw["ce"] != lab.PIN or raw["version"] != "19.6.2" or raw["image"] != lab.IMAGE
             or raw["source_dirty"] is not False or raw["schemas"] != "CE 19.6.2 + projections"
@@ -290,6 +315,8 @@ def review(args, scratch, raw, saved, markdown_sha256):
             if cluster in clusters:
                 raise ValueError("shared origin database")
             clusters.add(cluster)
+            if origin == "rust" and run["runtime"]["postgres"]["server_version_num"] != postgres_version(clients):
+                raise ValueError("unexpected native PostgreSQL version")
             if origin == "rust" and run["runtime"]["postgres"]["sqlx_sha256"] != sqlx_digest(args.candidate):
                 raise ValueError("unexpected SQLx history")
     if result["passed"]:
@@ -323,6 +350,8 @@ def execute(args, scratch):
     status = dict(blockers=checks["blockers"], container="not_requested", legs={}, exit=2)
     if not status["blockers"]:
         env["SWAP_SQLX_SHA256"] = checks["facts"]["sqlx_sha256"]
+        clients = checks["facts"]["clients"]
+        env["SWAP_POSTGRES_VERSION_NUM"] = str(postgres_version(clients))
         command = [sys.executable, "-B", str(SWAP / "bench.py"), "--out", str(args.out / "db_swap"),
                    "--samples", str(args.samples)]
         try:
@@ -335,7 +364,7 @@ def execute(args, scratch):
         if status["container"] != "stopped":
             status["blockers"].append("container_" + status["container"])
         try:
-            status["legs"], passed = evidence(args, scratch)
+            status["legs"], passed = evidence(args, scratch, clients)
             if code in (0, 1) and passed is not (code == 0):
                 status["blockers"].append("inconsistent_exit")
         except ERRORS:

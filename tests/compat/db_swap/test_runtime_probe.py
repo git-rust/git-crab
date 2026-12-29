@@ -67,7 +67,7 @@ class Runtime(unittest.TestCase):
     def test_supervised_seed_requires_a_matching_pin_before_token_creation(self):
         result = subprocess.CompletedProcess([], 0, stdout=json.dumps(captured("rust")).encode())
         with (patch.object(subprocess, "run", return_value=result),
-              patch.dict(os.environ, {"SWAP_LAB_JOURNAL": "private"}, clear=True)):
+              patch.dict(os.environ, {"SWAP_LAB_JOURNAL": "private", "SWAP_POSTGRES_VERSION_NUM": "170003"}, clear=True)):
             for value in (None, "0"*64, "e"*64):
                 if value is not None:
                     os.environ["SWAP_SQLX_SHA256"] = value
@@ -76,6 +76,20 @@ class Runtime(unittest.TestCase):
                     self.assertEqual(probe.native({"DATABASE_URL": "local"}, 2223, self.base), receipt("rust"))
                 else:
                     with self.assertRaisesRegex(ValueError, "SQLx history"):
+                        probe.native({"DATABASE_URL": "local"}, 2223, self.base)
+
+    def test_supervised_native_server_matches_preflight_exactly(self):
+        result = subprocess.CompletedProcess([], 0, stdout=json.dumps(captured("rust")).encode())
+        with (patch.object(subprocess, "run", return_value=result),
+              patch.dict(os.environ, {"SWAP_LAB_JOURNAL": "private", "SWAP_SQLX_SHA256": "e"*64}, clear=True)):
+            for value in (None, "170004", "0170003", "170003"):
+                if value is not None:
+                    os.environ["SWAP_POSTGRES_VERSION_NUM"] = value
+                self.channel.recv.side_effect = [b"SSH-2.0-test\r\n"]
+                if value == "170003":
+                    self.assertEqual(probe.native({"DATABASE_URL": "local"}, 2223, self.base), receipt("rust"))
+                else:
+                    with self.assertRaisesRegex(ValueError, "PostgreSQL version"):
                         probe.native({"DATABASE_URL": "local"}, 2223, self.base)
 
     def test_database_identity_required_and_must_not_overlap(self):
