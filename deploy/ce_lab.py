@@ -135,7 +135,7 @@ def ssh_relay(http_relay):
 
 
 @contextmanager
-def disposable(peer=False, project_runner=False, with_container=False, with_ssh=False):
+def disposable(peer=False, project_runner=False, with_container=False, with_ssh=False, *, external_diffs=False):
     os.umask(0o077)
     os.chdir(Path(__file__).resolve().parents[1])
     project = "rollback-" + secrets.token_hex(12)
@@ -155,6 +155,8 @@ def disposable(peer=False, project_runner=False, with_container=False, with_ssh=
         require(all(v["type"] == "volume" for v in gitlab["volumes"]))
         isolated = Path(work, "isolated.json")
         config = gitlab["environment"]["GITLAB_OMNIBUS_CONFIG"]
+        if external_diffs:
+            config += "\ngitlab_rails['external_diffs_enabled'] = true\n"
         isolated.write_text(json.dumps({
             "networks": {"default": {"internal": True}},
             "services": {"gitlab": {"environment": {"GITLAB_OMNIBUS_CONFIG": config +
