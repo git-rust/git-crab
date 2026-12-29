@@ -28,6 +28,10 @@ def git_tools():
             "ssh-keygen": dict(version="9.2p1", sha256="3"*64)}
 
 
+def pg_tools():
+    return {tool: dict(version="17.3", sha256=str(i)*64) for i, tool in enumerate(driver.PG_TOOLS, 1)}
+
+
 class Laboratory(unittest.TestCase):
     def setUp(self):
         directory = self.enterContext(tempfile.TemporaryDirectory())
@@ -46,6 +50,7 @@ class Laboratory(unittest.TestCase):
         self.args = ["--candidate", REV, "--binary", str(self.root / "binary"), "--binary-sha256",
                      CID, "--ce-source", str(self.ce)]
         self.enterContext(patch.object(driver, "check_capacity", return_value=None))
+        self.pg = self.enterContext(patch.object(driver, "pg_clients", side_effect=lambda env: pg_tools()))
         self.tools = self.enterContext(patch.object(driver, "git_clients", side_effect=lambda env: git_tools()))
         self.enterContext(patch.object(driver, "check_runtime", side_effect=lambda env, facts: facts.update(
             clients=dict(git="2.40", postgres="17.3", initdb="17.3", pg_dump="17.3", pg_isready="17.3", psql="17.3"))))
@@ -154,6 +159,39 @@ class Fixture(Laboratory):
             self.assertEqual(self.cli(out=out)[0], 2)
         self.assertFalse(list(self.out.iterdir()))
         self.sources.assert_not_called()
+
+    def test_missing_database_fingerprint_stops_before_launch(self):
+        self.pg.side_effect = OSError("private path")
+        code, status = self.cli()
+        self.assertEqual((code, status["blockers"]), (2, ["pg_clients_probe"]))
+        self.popen.assert_not_called()
+        self.docker.assert_not_called()
+        self.assertNotIn("private path", (self.out / "preflight.json").read_text())
+
+    def test_inconsistent_postgres_version_before_launch(self):
+        different = pg_tools()
+        different["pg_dump"]["version"] = "17.4"
+        self.pg.side_effect = [different]
+        code, status = self.cli()
+        self.assertEqual((code, status["blockers"]), (2, ["pg_clients_probe"]))
+        self.docker.assert_not_called()
+
+    def test_changed_database_tool_with_same_version_after_stop_blocks_success(self):
+        changed = pg_tools()
+        changed["pg_dump"]["sha256"] = "9"*64
+        self.pg.side_effect = [pg_tools(), changed]
+        with patch.object(driver, "supervise", side_effect=self.child):
+            code, status = self.cli()
+        self.assertEqual((code, status["blockers"]), (2, ["pg_clients_changed"]))
+        self.assertEqual(status["container"], "stopped")
+        self.assertEqual(set(status["legs"]), {"ce", "rust", "B", "C"})
+
+    def test_lost_database_tool_after_stop_is_inconclusive(self):
+        self.pg.side_effect = [pg_tools(), OSError("private path")]
+        with patch.object(driver, "supervise", side_effect=self.child):
+            code, status = self.cli()
+        self.assertEqual((code, status["blockers"]), (2, ["pg_clients_unverified"]))
+        self.assertNotIn("private path", (self.out/"status.json").read_text())
 
     def test_missing_git_fingerprint_stops_before_launch(self):
         self.tools.side_effect = ValueError("private executable")
@@ -482,6 +520,37 @@ class Fixture(Laboratory):
 class Preflight(unittest.TestCase):
     def setUp(self):
         self.probe = self.enterContext(patch.object(driver, "probe"))
+
+    def test_database_launchers_come_from_the_child_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            env = dict(PATH=str(root))
+            for name in driver.PG_TOOLS:
+                path = root / name
+                path.write_bytes(name.encode())
+                path.chmod(0o700)
+            with patch.object(driver, "pg_client", return_value="17.3"):
+                baseline = driver.pg_clients(env)
+                for tool in driver.PG_TOOLS:
+                    self.assertEqual(baseline[tool], dict(version="17.3", sha256=driver.digest(root/tool)))
+                (root/"psql").write_bytes(b"changed")
+                self.assertNotEqual(driver.pg_clients(env), baseline)
+                (root/"pg_dump").chmod(0o600)
+                with self.assertRaises(ValueError):
+                    driver.pg_clients(env)
+
+    def test_database_launcher_replaced_while_reading_version(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp).resolve() / "postgres"
+            path.write_bytes(b"before")
+            path.chmod(0o700)
+
+            def replace(env, name):
+                path.write_bytes(b"after")
+                return "17.3"
+
+            with patch.object(driver, "pg_client", side_effect=replace), self.assertRaisesRegex(ValueError, "changed"):
+                driver.pg_clients(dict(PATH=str(path.parent)))
 
     def test_transport_versions_and_binary_digests_are_independent(self):
         tools = git_tools()

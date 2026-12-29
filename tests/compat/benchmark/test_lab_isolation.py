@@ -29,7 +29,11 @@ class Isolation(fixture.Laboratory):
         lab.secrets.token_hex.side_effect = ["3"*24, "4"*24]
         clients = dict(python="3.12.0", git="2.40", docker="27.0", postgres="17.3", initdb="17.3", pg_isready="17.3",
                        pg_dump="17.1", psql="17.1", ruby="3.3", json_schemer="2.4.0")
-        facts = dict(gitcrab=fixture.REV, binary_sha256=fixture.CID, arch="x86_64", locale="C",
+        pg = fixture.pg_tools()
+        for tool in pg:
+            pg[tool]["version"] = clients[tool]
+        self.pg.side_effect = lambda env: pg
+        facts = dict(pg_clients=pg, gitcrab=fixture.REV, binary_sha256=fixture.CID, arch="x86_64", locale="C",
                      timezone="UTC", clients=clients, git_clients=fixture.git_tools(), migrations=3, sqlx_sha256="e"*64, migrations_tree="c"*40,
                      validator="d"*40, image_id=lab.DIGEST, available_memory=driver.MIN_MEMORY,
                      free_scratch=driver.MIN_DISK, free_docker=driver.MIN_DISK, memory_shortfall=0,
@@ -173,6 +177,21 @@ class Isolation(fixture.Laboratory):
             path = directory / "preflight.json"
             record = ledger.decode(path.read_bytes())
             record["facts"]["clients"]["postgres"] = "17.4"
+            path.write_bytes(ledger.encode(record))
+            self.args_cli[self.hashes[i]] = receipt(directory, i == 2)
+        self.audit()
+
+    def test_each_launch_requires_the_same_database_tools(self):
+        for i in range(3):
+            self.alter(i, "preflight.json", lambda r: r["facts"].pop("pg_clients"))
+            self.alter(i, "preflight.json", lambda r: r["facts"]["pg_clients"].pop("psql"))
+            self.alter(i, "preflight.json", lambda r: r["facts"]["pg_clients"]["initdb"].update(sha256="8"*64))
+
+    def test_identically_rehashed_database_tools_must_match_runtime_versions(self):
+        for i, directory in enumerate(self.roots):
+            path = directory / "preflight.json"
+            record = ledger.decode(path.read_bytes())
+            record["facts"]["pg_clients"]["pg_dump"]["version"] = "17.2"
             path.write_bytes(ledger.encode(record))
             self.args_cli[self.hashes[i]] = receipt(directory, i == 2)
         self.audit()
