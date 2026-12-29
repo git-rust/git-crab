@@ -390,7 +390,7 @@ fn directory_updated_order_uses_account_changes_and_stable_page_boundaries() {
             "-Xq",
             "-v",
             "ON_ERROR_STOP=1",
-            &db.dsn,
+            db.dsn.as_str(),
             "-c",
             statement,
         ]));
