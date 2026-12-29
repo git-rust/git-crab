@@ -19,6 +19,7 @@ import rest_integrations as integrations
 import rest_variables as variables
 import rest_snippet_notes as conversations
 import rest_templates as templates
+import rest_work_items as items
 import rest_snippets as snippets
 import rest_schedules as schedules
 import rest_client
@@ -34,6 +35,7 @@ PLAN = "3853037368309b12fe2985b207049c639574113ecd7a6a27ba51e09a2c8dc292"
 UNSIGNED = "cb3b3eee8029c6243b0d12c7c6557987e67faf2052ef11a1d8745da676a1fbee"
 FILE_HEAD = "b2e4941316211e9b8fcbd9c7f1d6f785997fb33f9d09eaa9478a3782597e8200"
 STATUSES = "7a26f4a6a2bbe366b0fdf06dc7386f6d84c8f85f664baf7d6dd7287389b63ba9"
+WORK_ITEMS = "23ecf2de936f51565dfee3bfa7ce9aa0184b80eae42971c52f67e2dd3cc5ef67"
 TEMPLATES = "62a0d34546eff8ff928df2923ce75c622cba83b4cedd59689187f71ae8522ffb"
 SNIPPET_NOTES = "679aace48515e375bec5e1c8e4a408625cf49a6c675a40e06499271eb773f636"
 SNIPPETS = "42cddd3041ea166af40b443c9d43826bb198f11472754a57f03cf816874ae917"
@@ -116,10 +118,10 @@ def resource_cases(data, mode, routes, domain, fixture, state, schedule, project
 def replay(data, source, binary, driver, *, unsigned=False, file_head=False, commit_statuses=False,
            markdown_uploads=False, group_uploads=False, badge_scope=False, label_scope=False,
            milestone_scope=False, board_scope=False, schedule_scope=False, integration_scope=False,
-           variable_scope=False, snippet_scope=False, note_scope=False, template_scope=False):
+           variable_scope=False, snippet_scope=False, note_scope=False, template_scope=False, work_scope=False):
     ledger.require(sum((unsigned, file_head, commit_statuses, markdown_uploads, group_uploads, badge_scope,
                         label_scope, milestone_scope, board_scope, schedule_scope, integration_scope, variable_scope, snippet_scope,
-                        note_scope, template_scope)) <= 1,
+                        note_scope, template_scope, work_scope)) <= 1,
                    "mixed T02 plans")
     pins = selector_inventory.pins("rest", data)
     ledger.require(pins == dict(driver_sha=driver, source_sha_declared=source, binary_sha256=binary),
@@ -129,8 +131,10 @@ def replay(data, source, binary, driver, *, unsigned=False, file_head=False, com
                   "request_plan_sha256".split())
     ledger.hexadecimal(data["commit"], 40)
     if (milestone_scope or board_scope or schedule_scope or integration_scope or variable_scope or snippet_scope
-            or note_scope or template_scope):
-        if template_scope:
+            or note_scope or template_scope or work_scope):
+        if work_scope:
+            module, pin, domains = items, WORK_ITEMS, items.DOMAINS
+        elif template_scope:
             module, pin, domains = templates, TEMPLATES, templates.DOMAINS
         elif note_scope:
             module, pin, domains = conversations, SNIPPET_NOTES, "W06"
@@ -221,11 +225,15 @@ def replay(data, source, binary, driver, *, unsigned=False, file_head=False, com
 
 
 def bind(row, cases, route=rest_tags.ROUTE):
-    resource = route in uploads.ALIASES or any(route in m.ROUTES for m in (badges, labels, milestones, boards, schedules, integrations, variables, snippets, conversations, templates))
+    resource = route in uploads.ALIASES or any(route in m.ROUTES for m in (badges, labels, milestones, boards, schedules, integrations, variables, snippets, conversations, templates, items))
     ledger.require(route in SLUGS or resource, "unknown route")
     domain, roles = "W03", list(ROLES)
     if resource:
-        if route in templates.ROUTES:
+        if route in items.ROUTES:
+            fixture, state, domain = items.FIXTURE, items.STATE, items.DOMAINS[route]
+            plan = items.requests(False)
+            slug = items.ROUTES[route]
+        elif route in templates.ROUTES:
             fixture, state, domain = templates.FIXTURE, templates.STATE, templates.DOMAINS[route]
             plan = templates.requests(False)
             slug = templates.ROUTES[route]
@@ -314,7 +322,9 @@ def run(args):
         ledger.require(ledger.digest(ledger.read_file(ledger.ROOT, path)) == lock["inputs"][path],
                        "different scope compiler")
     rest.check_ce(args.ce_source)
-    if args.template_catalog:
+    if args.work_items:
+        items.check_ce(args.ce_source)
+    elif args.template_catalog:
         templates.check_ce(args.ce_source)
     elif args.snippet_notes:
         conversations.check_ce(args.ce_source)
@@ -354,7 +364,7 @@ def run(args):
                           label_scope=args.labels, milestone_scope=args.milestones, board_scope=args.boards,
                           schedule_scope=args.schedules, integration_scope=args.task_integrations,
                           variable_scope=args.ci_variables, snippet_scope=args.snippet_files, note_scope=args.snippet_notes,
-                          template_scope=args.template_catalog)
+                          template_scope=args.template_catalog, work_scope=args.work_items)
     routes = data["routes"]
     matches = {}
 
@@ -373,7 +383,9 @@ def run(args):
         if args.boards and boards.existing(matches[route]):
             preserved[route] = matches[route]["scenario_ids"]
             continue
-        if route in templates.ROUTES:
+        if route in items.ROUTES:
+            prefix = items.ROUTES[route]
+        elif route in templates.ROUTES:
             prefix = templates.ROUTES[route]
         elif route in conversations.ROUTES:
             prefix = conversations.ROUTES[route]
@@ -415,12 +427,12 @@ def run(args):
                    unchanged=data["unchanged"], outcome=data["outcome"], paired=False, approved=False,
                    behavioral_passes=0, blocked_legs=list(ledger.LEGS),
                    files={name: ledger.digest(raw) for name, raw in files.items()})
-    if (args.template_catalog or args.snippet_notes or args.snippet_files or args.ci_variables or args.task_integrations or args.schedules or args.boards or args.milestones or args.labels or args.badges or args.unsigned_refs or args.file_head or args.commit_statuses
+    if (args.work_items or args.template_catalog or args.snippet_notes or args.snippet_files or args.ci_variables or args.task_integrations or args.schedules or args.boards or args.milestones or args.labels or args.badges or args.unsigned_refs or args.file_head or args.commit_statuses
             or args.markdown_uploads or args.group_uploads):
         summary["routes"] = routes
     else:
         summary["route"] = rest_tags.ROUTE
-    if args.template_catalog or args.snippet_notes or args.snippet_files or args.ci_variables or args.task_integrations or args.schedules:
+    if args.work_items or args.template_catalog or args.snippet_notes or args.snippet_files or args.ci_variables or args.task_integrations or args.schedules:
         summary.update(route_gaps=route_gaps(observed), observed_steps=len(observed))
     if args.boards:
         summary.update(route_gaps=route_gaps(observed), observed_steps=len(observed),
@@ -438,6 +450,7 @@ def main():
     for key in ("source-sha", "driver-sha", "binary-sha256", "receipt", "scope-receipt", "profile-receipt"):
         cli.add_argument("--" + key, required=True)
     plan = cli.add_mutually_exclusive_group()
+    plan.add_argument("--work-items", action="store_true")
     plan.add_argument("--template-catalog", action="store_true")
     plan.add_argument("--snippet-notes", action="store_true")
     plan.add_argument("--snippet-files", action="store_true")

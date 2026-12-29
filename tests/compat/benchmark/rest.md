@@ -711,3 +711,35 @@ specifications, schemas and ordered catalogs are checked by digest.
 Keep responses and generated reviews outside the checkout. This scenario
 does not exercise custom instance templates, repository issue and merge
 request templates or a live CE application. All six legs remain blocked.
+
+### Work items under the default CE feature flag (W04 and W05)
+
+Use `--work-items` with `rest_local.py` and `rest_tag_bindings.py`.
+The GitLab FOSS 19.6.2 source ships `work_item_rest_api` disabled.
+The benchmark checks the flag file, API helpers, endpoint classes and
+request specifications at the pinned revision. For each of the project,
+group and namespace mounts, 30 operations authenticate before checking
+the flag. Anonymous requests must return 401. Authenticated requests
+must return 404 even for the owner. Compare the exact JSON error as well
+as the status so an unrelated fallback can remain visible. These 90
+routes have denial cases only. An identical 404 cannot establish that
+an endpoint is implemented. An enabled-flag run remains outstanding.
+
+The list endpoint at each mount works independently of this flag. Seed
+three private issues including two with the same title, plus a discussion
+with a real note. Resolve requests using the actual project and group IDs,
+encoded paths, issue IIDs, child IDs and discussion handles. Check the
+fixture from the separate issues API before and after the probes on both
+starts. All writes target the disposable installation only.
+
+Exercise owner, reporter, outsider and anonymous requests. Compare the
+ordered default fields including global IDs, the empty closed filter,
+size limits, malformed cursor and explicit offset refusal. Traverse
+forward and back by cursor. Rebuild requests on the original owned
+endpoint and never follow a supplied URL. Check the next link, cursor
+headers, filters and absence of offset counts. A missing continuation
+cursor blocks traversal. Repeat all 252 reads after the 420 initial
+requests. The 372 role and route cases preserve the default flag state.
+Keep missing operations, other response differences and the six blocked
+legs visible. No enabled-mode coverage or paired pass follows from this
+single-engine experiment.
