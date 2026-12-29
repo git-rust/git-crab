@@ -276,6 +276,23 @@ allows for their timeouts. Forced termination targets only the newly created pro
 leaves cleanup unverified. Preserve the private journal for manual review on an interrupted host.
 There is no automatic attachment, reuse, retry or broad cleanup.
 
+For managed runs the child also defers SIGTERM and SIGINT while acquiring each
+local PostgreSQL or GitCrab process handle and while stopping and reaping that
+child. Cancellation immediately after spawn must unwind through the handle's
+cleanup before a readiness check or workload can start. Readiness polling and
+the workload remain interruptible. The process handles belong to this launch.
+The driver never searches by name or recovers a PID from a previous run.
+
+```sh
+python3 -B -m unittest discover -s tests/compat/db_swap -p test_bench.py -k NativeCancellation -v
+```
+
+These controls signal the benchmark process just before a real child handle
+returns and again during teardown. They substitute short-lived Python children
+for the services. A passing result does not attest cleanup after SIGKILL or
+host failure. Keep the failed run's directory and use a new destination for
+a fresh run. The directory is evidence only, never a resumable checkpoint.
+
 [Compare two completed runs and an interruption](lab_isolation.md) using
 the saved reports and independent receipts. The offline tests simulate Docker.
 
