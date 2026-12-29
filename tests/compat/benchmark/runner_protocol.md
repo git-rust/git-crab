@@ -35,8 +35,43 @@ Workhorse sendfile test demonstrates local file slicing. It does not establish h
 CE artifact route behaves for every storage backend. Pair this route before calling it
 a product discrepancy.
 
+## Artifact lifecycle
+
+Run the longer variant with a fresh output file and the same pinned inputs.
+
+```sh
+python3 -B tests/compat/benchmark/runner_local.py --artifact-lifecycle \
+  --scope "$SCOPE" --ce-source "$CE" --binary "$FORGE_BIN" \
+  --binary-sha256 "$DIGEST" --source-sha "$BUILD_SHA" --out "$FRESH_FILE"
+python3 -B scripts/compat.py run compat.benchmark.test_runner_retention
+```
+
+Only the new private project has `keep_latest_artifact` disabled and read back.
+The producer and consumer upload distinct ZIPs with five-minute and five-second
+lifetimes. Check their UTC deadlines against the observed transfer windows with
+one second of tolerance. The Reporter can read exact bytes, the outsider cannot.
+Denied keep calls must preserve the deadline. Two owner keep calls must each clear
+the producer deadline explicitly.
+
+The short artifact loses its download metadata, member and tree access at expiry.
+Keep must fail there. Collection of the whole ZIP is asynchronous. Inspect
+`expiry.collected.first_status` and `whole_before_collection` for downloads that
+succeeded in this interval. Each must match the original short ZIP exactly.
+An empty inventory already requires immediate absence. Otherwise require a 404
+within 40 seconds and at most 41 probes. This is a local collection budget.
+Check both job details and both project and pipeline lists before and after restart.
+
+Denied erase calls must preserve the producer ZIP and trace. The owner's erase
+must return 201, record a fresh timestamp, remove both inventory entries and leave
+an empty trace. Repeat those checks after one more application restart. An earlier
+failed handoff or lifecycle check blocks dependent writes. The independent range
+checks still require 206 before and after restart.
+
+The pinned CE job and artifact request specs anchor individual expectations. The
+time budget, local collector and full sequence still require paired measurements.
+
 Exit 0 means the selected local expectations held, 1 means differences, blocked reads
 or drift, and 2 means a lab failure. Assignment to W07R and borrowed W07 pipeline
 metadata carry no execution credit. Pending work includes the official Runner and
-executor, caches, secure files, retries, expiry and erasure, settings, UI, imported
+executor, caches, secure files, retries, group retention policy, UI, imported
 jobs and every paired, swap, conversion and rollback leg.

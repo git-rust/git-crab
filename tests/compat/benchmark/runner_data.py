@@ -43,6 +43,8 @@ ROUTES = {
     "archive": "GET /projects/:id/jobs/:job_id/artifacts",
     "file": "GET /projects/:id/jobs/:job_id/artifacts/*artifact_path",
     "tree": "GET /projects/:id/jobs/:job_id/artifacts/tree",
+    "keep": "POST /projects/:id/jobs/:job_id/artifacts/keep",
+    "erase": "POST /projects/:id/jobs/:job_id/erase",
 }
 CONFIG = """stages: [verify, package]
 producer:
@@ -57,6 +59,13 @@ consumer:
   needs: [producer]
   script: ':'
 """
+RETENTION_CONFIG = CONFIG.replace(
+    "    paths: [receipt.txt]", '    paths: [receipt.txt]\n    expire_in: "5 minutes"'
+) + """  artifacts:
+    paths: [receipt.txt]
+    expire_in: "5 seconds"
+"""
+SHORT = b"synthetic temporary receipt\n"
 RECEIPT = b"synthetic\n"
 HEAD = b"lab-start\n"
 TAIL = b"end\n"
