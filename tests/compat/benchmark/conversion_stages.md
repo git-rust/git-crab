@@ -77,6 +77,20 @@ outcome is allowed. A changed byte, swapped SQL dumps, a missing export, a
 resumed input or a different attempt returns 2. Rebuilding a local checksum
 list cannot replace the original receipt.
 
+For the fixed round A fixture, verify both clients' LFS receipts using
+the same seed and payload length as the capacity check. Require the
+`ce/lfs` export to contain the one expected OID and size. Check the actual
+65,536 bytes in each uncompressed storage tar, at the CE uploader path
+and under exactly one GitCrab repository's `forge-lfs` directory. Missing,
+duplicate, indirect, truncated and corrupt objects block the copy even if
+the outer digests have been updated. The two successful byte checks are
+reported as `lfs_origins_verified` and `lfs_bytes_per_origin`.
+
+This check is specific to the one-object fixture. It leaves the Git pointer
+and database-to-repository UUID mapping for the converter's project checks.
+It does not authorize extraction of other archive members. A historical
+input without both round A LFS receipts needs a fresh capture.
+
 The check never unpacks a tar, loads a dump, starts a converter or changes the
 paired launcher. It checks bytes at read time only. Keep the source fenced
 and the checked copy isolated from other writers. A match cannot establish
