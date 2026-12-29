@@ -206,6 +206,8 @@ if [[ -s $work/ci/queues/fetches ]]; then
 fi
 failure=registry
 bash tools/e8/forward-registry.sh verify > "$work/registry-proof.json"
+failure=identity-after-reads
+forward_identity verify
 failure=proof
 jq -en --slurpfile ci "$work/ci-proof.json" --slurpfile registry "$work/registry-proof.json" \
     --slurpfile links "$work/links.json" --arg digest "$(<"$work/source_sha256")" \
