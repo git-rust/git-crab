@@ -252,3 +252,30 @@ Exit 0 confirms the draft matches the capture, including any differences.
 Exit 2 rejects an inconsistent capture, pin or package. Recompile the resulting
 `reviews.jsonl` against the [prior inventory](inventory.md) and check the diff.
 Only the tag list ID should change. None of the six legs earns behavioral credit.
+
+### Unsigned commits and lightweight tags
+
+Run the single-engine command with `--unsigned-refs` on a new disposable
+fixture. This mode and `--tag-pages` are mutually exclusive. The driver
+checks the unsigned root, the pushed heads and the five lightweight tags.
+It requests commit signatures by SHA and branch, the signature of one
+existing tag and both missing-object controls. Each batch covers numeric
+and escaped project paths as Reporter, outsider and anonymous. It repeats
+all 30 calls after restarting the application.
+
+For a Reporter, distinguish the exact 404 messages for a missing signature,
+commit or tag. For private denials expect the project error. These expectations
+come from the pinned CE request specs and the private project contract.
+Check status, JSON media type, unexpected contract headers and the full
+error envelope. Retain only known message classes and header names.
+
+Use the same binding commands as above with `--unsigned-refs` added to
+**both** write and verify. Supply the new report, matching pins, an unbound
+pair of signature routes and a fresh output path. Review the expected and
+observed message classes for each call in `selectors.jsonl`. No successful
+signature response is exercised in this fixture. A matching local result
+still needs paired CE replay.
+
+```bash
+python3 -B scripts/compat.py run compat.benchmark.test_rest_signatures --timeout 90
+```

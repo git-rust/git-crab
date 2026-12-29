@@ -266,6 +266,7 @@ compat.benchmark.rest_branches	tests/compat/benchmark/rest_branches.py	helper	0	
 compat.benchmark.rest_client	tests/compat/benchmark/rest_client.py	helper	0	benchmark-rest	fixture	python	compat.benchmark.test_rest_client	-
 compat.benchmark.rest_requests	tests/compat/benchmark/rest_requests.py	helper	0	benchmark-rest	fixture	python	compat.benchmark.test_rest	-
 compat.benchmark.rest_tags	tests/compat/benchmark/rest_tags.py	helper	0	benchmark-rest	fixture	python	compat.benchmark.test_rest_tags	-
+compat.benchmark.rest_signatures	tests/compat/benchmark/rest_signatures.py	helper	0	benchmark-rest	fixture	python	compat.benchmark.test_rest_signatures	-
 compat.benchmark.rest_review	tests/compat/benchmark/rest_review.py	manual	1	benchmark-inventory	files	ce-source,git,python	compat.benchmark.case_links	<write|verify> --scope <lock-directory> --scope-receipt <digest> --selectors <index> --selector-receipt <digest> --evidence <reports> --source-sha <commit> --binary-sha256 <digest> --links <queue> --ce-source <checkout> --e8 <export> --out <new-directory>
 compat.benchmark.planning	tests/compat/benchmark/planning.py	helper	0	benchmark-planning	fixture	python	compat.benchmark.planning_local	-
 compat.benchmark.planning_contract	tests/compat/benchmark/planning_contract.py	helper	0	benchmark-planning	fixture	python	compat.benchmark.planning_local	-
@@ -306,6 +307,7 @@ compat.benchmark.test_rest	tests/compat/benchmark/test_rest.py	pr	19	benchmark-r
 compat.benchmark.samples	tests/compat/benchmark/samples.py	helper	0	benchmark-samples	fixture	python	compat.db_swap.bench	-
 compat.benchmark.test_rest_client	tests/compat/benchmark/test_rest_client.py	pr	13	benchmark-rest	fixture	python	-	-
 compat.benchmark.test_rest_tags	tests/compat/benchmark/test_rest_tags.py	pr	9	benchmark-rest	fixture	python	-	-
+compat.benchmark.test_rest_signatures	tests/compat/benchmark/test_rest_signatures.py	pr	7	benchmark-rest	fixture	python	-	-
 compat.benchmark.rest_tag_bindings	tests/compat/benchmark/rest_tag_bindings.py	manual	1	benchmark-rest	files	ce-source,git,python	-	--help
 compat.benchmark.test_rest_tag_bindings	tests/compat/benchmark/test_rest_tag_bindings.py	pr	8	benchmark-rest	fixture	python	-	-
 compat.benchmark.test_rest_review	tests/compat/benchmark/test_rest_review.py	pr	15	benchmark-inventory	fixture	python	-	-

@@ -16,6 +16,7 @@ import rest
 import rest_branches as adapter
 import rest_client as client
 import rest_requests as plan
+import rest_signatures as refs
 import rest_tags as tags
 
 TESTS = Path(__file__).resolve().parents[2]
@@ -110,8 +111,8 @@ def check_fixture(origin, credentials, root, fixture, *, tag_pages=False):
     heads = remote(origin, owner, root, "ls-remote", "--refs", "--heads", origin.base + plan.PROJECT + ".git")
     require(sorted(heads.splitlines()) == [commit + "\trefs/heads/" + name for name in ("main", "zulu")])
     if tag_pages:
-        refs = remote(origin, owner, root, "ls-remote", "--refs", "--tags", origin.base + plan.PROJECT + ".git")
-        tags.check_refs(refs, commit)
+        tag_refs = remote(origin, owner, root, "ls-remote", "--refs", "--tags", origin.base + plan.PROJECT + ".git")
+        tags.check_refs(tag_refs, commit)
 
 
 def inspect(response, step, base, target, case_id):
@@ -181,8 +182,9 @@ def read(origin, credentials, commit, pid):
     return rows, responses
 
 
-def diagnostic(output, binary, *, tag_pages=False):
-    reader = tags.read if tag_pages else read
+def diagnostic(output, binary, *, tag_pages=False, unsigned=False):
+    reader = refs.read if unsigned else tags.read if tag_pages else read
+    tag_pages = tag_pages or unsigned
     env = {k: os.environ[k] for k in ("PATH", "LD_LIBRARY_PATH", "PGSHAREDIR") if k in os.environ}
     pg = subprocess.check_output(["postgres", "--version"], env=env, text=True).split()[2]
     require(pg.startswith("17."))
@@ -205,6 +207,9 @@ def diagnostic(output, binary, *, tag_pages=False):
                 port = client.endpoint(origin)
                 output["stage"] = "seed"
                 fixture = seed(origin, credentials, source)
+                if unsigned:
+                    raw = git_ops._local(source, git_ops._environment(source), "cat-file", "commit", fixture[2])
+                    require(not any(line.startswith(b"gpgsig") for line in raw.split(b"\n\n", 1)[0].splitlines()))
                 if tag_pages:
                     remote(origin, credentials["owner"], source, "push", "--atomic", origin.base + plan.PROJECT + ".git",
                            *(fixture[2] + ":refs/tags/" + name for name in tags.TAGS))
@@ -232,7 +237,9 @@ def main():
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--source-sha", required=True)
     parser.add_argument("--binary-sha256", required=True)
-    parser.add_argument("--tag-pages", action="store_true", help="use the separate private tag fixture")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--unsigned-refs", action="store_true", help="compare missing and unsigned refs")
+    mode.add_argument("--tag-pages", action="store_true", help="use the separate private tag fixture")
     args = parser.parse_args()
     if (args.out.is_symlink() or args.out.exists() or not args.out.parent.is_dir()
             or any(args.out.resolve().is_relative_to(root.resolve()) for root in (ledger.ROOT, args.ce_source))
@@ -242,7 +249,9 @@ def main():
     output = dict(format_version=1, request_plan_sha256=request_plan_sha256(),
                   mode="single_engine", stage="pins", outcome="blocked", routes=list(plan.ROUTES),
                   ce_sha=ledger.CE, paired=False, behavioral_passes=0, blocked_legs=list(ledger.LEGS))
-    if args.tag_pages:
+    if args.unsigned_refs:
+        output.update(request_plan_sha256=refs.digest(), mode=refs.MODE, routes=list(refs.ROUTES))
+    elif args.tag_pages:
         output.update(request_plan_sha256=tags.digest(), mode="single_engine_tag_pages", routes=[tags.ROUTE])
     try:
         binary = args.binary.resolve(strict=True)
@@ -258,7 +267,9 @@ def main():
         rest.check_ce(args.ce_source)
         if args.tag_pages:
             tags.check_ce(args.ce_source)
-        diagnostic(output, binary, tag_pages=args.tag_pages)
+        if args.unsigned_refs:
+            refs.check_ce(args.ce_source)
+        diagnostic(output, binary, tag_pages=args.tag_pages, unsigned=args.unsigned_refs)
     except Exception as error:
         # Keep command lines, server logs, URLs and HTTP bodies in the disposable workspace.
         output["fault"] = type(error).__name__
