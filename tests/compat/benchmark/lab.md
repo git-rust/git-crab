@@ -19,6 +19,17 @@ of available memory, 12 GiB free under both `/tmp` and the Docker data root and 
 IPv4 loopback binds. These are minimum checks. Reserve additional space for shared disks and VFS.
 Port probes release their sockets before the services start.
 
+The memory check takes the smaller of host `MemAvailable` and the unused
+hard limit at each visible level of the worker's cgroup. It reads the
+process membership under `/proc/self/cgroup` and expects a unified hierarchy
+at `/sys/fs/cgroup` or the v1 memory controller at `/sys/fs/cgroup/memory`.
+With a 10 GiB parent limit and 4 GiB already in use, an unlimited child
+has at most 6 GiB available. This blocks setup even on a larger host.
+Missing or ambiguous membership, inaccessible counters and a group change
+during the probe yield `capacity_probe`. The output omits cgroup paths.
+The measurement cannot reserve memory or detect limits outside the
+worker's visible hierarchy.
+
 Use a clean checkout with the pinned `tools/ce` submodule and an unchanged GitLab FOSS checkout
 at `1d622aeef067af01274e9569ac3760c8c15c7e1d`. The FOSS checkout may be sparse with the
 REST schemas under `spec/fixtures/api/schemas`. Use only a trusted checkout,
