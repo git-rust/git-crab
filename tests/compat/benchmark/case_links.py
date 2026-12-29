@@ -82,6 +82,9 @@ def direct(module, data, calls):
                        "changed direct binding")
         if route in SUPPLEMENTAL.get(module, ()):
             continue
+        if module == "projects" and selector in ("null.put", "null.readback"):
+            # CE null semantics remain unconfirmed. The report's review flag is outside the plan pin.
+            continue
         if extended and role in ("maintainer", "outsider"):
             role = "fixture-" + role
         if module == "runner":
@@ -91,7 +94,10 @@ def direct(module, data, calls):
             role = "trigger-token"
         kind = "write"
         if route.startswith("GET ") or route in ("POST /projects/:id/ci/lint", "POST /runners/verify"):
-            kind = "readback" if selector.startswith("restart.") else "read"
+            readback = (selector.startswith("restart.")
+                        or (module == "projects" and selector.endswith(".readback"))
+                        or (module == "runner" and selector in ("recovered", "recovered-prefix")))
+            kind = "readback" if readback else "read"
         name = f"{domain.lower()}.{selector}"
         profile.append(dict(case_id=name, domain=domain, config=config, data_state=state,
                             client="rest-v4", role=role, driver="contract", legs=list(ledger.LEGS),
@@ -146,7 +152,7 @@ def propose(row, cases):
 # The legacy application report records ordered selectors but omits the actor.
 # These positions follow exercise(), overview() and denied() in admin_local.py.
 ADMIN_REV = "7218955fcd9bfd8d7ecafff7d7fd8ae36e3f8152"
-# The series checkout contains the same admin_local.py blob as ADMIN_REV.
+# The series driver uses the same ordered settings plan and actor positions.
 ADMIN_SERIES_REV = "ac6117f3feb02a58993e3ebe28d1a1affeaa5aac"
 ADMIN_PLAN = "9a60566bb984704f3d53b86b8a646326fda3fa92f82ac04663b20dc1b6f656e5"
 INSTANCE = {"GET /application/settings", "PUT /application/settings",

@@ -9,6 +9,7 @@ and Git. Reading CE uses local objects with lazy fetching disabled.
 python3 -B tests/compat/benchmark/ui.py \
   --scope "$SCOPE" --ce-source "$CE" --out "$OUT"
 python3 -B scripts/compat.py run compat.benchmark.test_ui
+python3 -B scripts/compat.py run compat.benchmark.test_ui_topic
 ```
 
 The importer verifies the CE version, source paths and blobs, fixture digests,
@@ -32,6 +33,9 @@ diagnostic. Editing both the inventory and lock cannot establish provenance.
 - `ui.json` records scope, catalog digest and unresolved work. A successful
   command means the diagnostic completed. The report always records zero paired
   matches and zero behavioral passes. Counts for pages and states are separate.
+  `status.local_probe` counts available state adapters in the catalog.
+  `observed_web_states` counts actual observations by state in this invocation,
+  excluding negative controls. A catalog-only run leaves it empty.
 
 ## Run the private GitCrab probe
 
@@ -75,12 +79,50 @@ lossless WebP files with pixel digests. DOM evidence is limited to script
 names, page ID, dimensions, anchor geometry and booleans. Review every missing
 baseline and any drift manually before proposing masks.
 
+## Exercise an anonymous project topic
+
+Use the same prerequisites and a separate output directory. This runs only
+`explore/project topic`, which has no declared page script.
+
+```sh
+FORGE_BIN="$BIN" CHROMIUM="$BROWSER" python3 -B tests/compat/benchmark/ui.py \
+  --scope "$SCOPE" --ce-source "$CE" --out "$TOPIC_OUT" --local-topics
+```
+
+In a disposable database one owner creates 21 public projects with topic
+`guide/rust+web`, one private match, and one public project on a different
+topic. Anonymous Chromium opens the encoded topic path. Keyboard actions
+advance to the second page and submit three filters in sequence. The short
+query `to` must show minimum-length feedback even though the API returns
+matches. The query `absent` must show an empty result. The query `topic-21`
+must display exactly one public project and link to it under the seeded owner.
+
+The five variants run on each of the four clients. The driver sets the
+`preferred_language` cookie as well as the browser locale. It checks each
+variant on arrival and reload against the expected order, visible labels,
+links, focus, layout and anonymous REST results. The session endpoint must
+return 401 and the private project must return 404. Each client also gets
+one intercepted HTML response with the filtered link changed to another
+project while its label stays intact. Only `changed:destinations` should
+fail for that control. The run writes 40 normal and four control screenshots.
+
+Review `ui.json` for `local.observations`, `local.controls`, and source
+hashes under `topic_source`. Exit 0 means the local checks and negative
+controls behaved as expected, 1 means a local difference, and 2 means an
+incomplete run. Separately, `ce_copy_differences` counts Russian filter,
+heading and minimum-length prompt differences from the pinned CE translation
+catalog across ordinary snapshots. These differences require review even
+when the local checks pass. Reading the templates and translations cannot
+establish what a running CE browser renders. This probe contributes zero votes.
+
 ## Remaining work
 
-These three state adapters run only the GitCrab side of phase A. The other 142
+These four state adapters run only the GitCrab side of phase A. The other 141
 states need adapters. Reference execution, paired image review, full keyboard
 traversal, loading and mutation journeys, localization assertions, reviewed
 runtime and asset pins, restoration after swaps and conversions, and verified
-[F02 records](ledger.md) remain pending. A missing script on these three
+[F02 records](ledger.md) remain pending. A missing script on the three `--local`
 routes is flagged even if fallback HTML happens to contain the expected text.
 The diagnostics alone cannot authenticate packaged versus external assets.
+
+See [T04 binding review](ui_bindings.md) to replay both private captures and propose F01 cases and source links.

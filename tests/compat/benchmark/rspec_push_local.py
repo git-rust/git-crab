@@ -112,12 +112,6 @@ def push(root, origin, tokens, actor, base):
     return dict(branch=branch, base=base, tip=tip), dict(exit=result.returncode, decision=classify(result, remote))
 
 
-def check_reads(reads):
-    return all(reads[key]["public"] is True and reads[key]["main"] is True
-               and reads[key]["project_status"] == 200 and reads[key]["branch_status"] == 200
-               for key in ("id", "path"))
-
-
 def perform(root, origin, tokens, project_ids, before, report):
     proposals = {}
     for key, (line, actor) in upstream.MAPPING.items():
@@ -125,7 +119,7 @@ def perform(root, origin, tokens, project_ids, before, report):
         base = before[group]["main"]
         entry = report["cases"][key] = dict(line=line, membership=actor, operation="push")
         entry["reads"] = fixture.reads(origin, tokens[actor], group, project_ids[group], base)
-        ledger.require(check_reads(entry["reads"]), "cannot establish project visibility")
+        ledger.require(fixture.check_reads(entry["reads"]), "cannot establish project visibility")
         if actor == "subgroup":
             entry["receive_get"] = {"before": receive_read(origin, tokens[actor])}
         proposals[key], entry["push"] = push(root, origin, tokens, actor, base)
@@ -178,7 +172,7 @@ def readback(root, origin, tokens, project_ids, proposals, report, stage):
 
 def verdict(report):
     ledger.require(report["cases"].keys() == upstream.MAPPING.keys(), "missing inherited pushes")
-    matched = report["stable_refs"] is True
+    matched = fixture.flags(report, "stable_refs")
     for key, (line, actor) in upstream.MAPPING.items():
         row = report["cases"][key]
         result = row["push"]
@@ -186,7 +180,10 @@ def verdict(report):
         if actor == "subgroup":
             readings = row["receive_get"]
             ledger.require(readings.keys() == {"before", "restart"} and all(
-                type(item["status"]) is int and item["status"] in (200, 403, 404) for item in readings.values()),
+                isinstance(item, dict) and item.keys() == {"status", "media", "body"}
+                and type(item["status"]) is int and item["status"] in (200, 403, 404)
+                and isinstance(item["media"], str) and isinstance(item["body"], str)
+                for item in readings.values()),
                 "incomplete Git discovery")
             matched &= all(item == dict(status=403, media="text/plain", body="ce_exact") for item in readings.values())
             if result["exit"] == 128 and all(item["status"] == 404 for item in readings.values()):
@@ -195,14 +192,15 @@ def verdict(report):
                        "unknown transport outcome")
         expected = (result["exit"] == 0 and result["decision"] == "accepted" if actor == "parent"
                     else result["exit"] in (1, 128) and result["decision"] == "denied")
-        ledger.require((row["line"], row["membership"], row["operation"]) == (line, actor, "push")
-                       and check_reads(row["reads"]), "unverified actor or scenario")
+        ledger.require(type(row["line"]) is int
+                       and (row["line"], row["membership"], row["operation"]) == (line, actor, "push")
+                       and fixture.check_reads(row["reads"]), "unverified actor or scenario")
         matched &= expected
         for stage in ("initial", "restart"):
             state = row[stage]
             fields = ("git_content", "api_content") if actor == "parent" else ("no_new_branch",)
-            matched &= check_reads(state["reads"])
-            matched &= all(state[k] is True for k in ("owner_heads", "actor_heads", *fields))
+            matched &= fixture.check_reads(state["reads"])
+            matched &= fixture.flags(state, "owner_heads", "actor_heads", *fields)
     return "local_match" if matched else "difference"
 
 

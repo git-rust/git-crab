@@ -13,6 +13,12 @@ counts as the frozen scoring rules. A case stays on one worker with both
 sides, every required leg and all its retries. Never split the state of a
 partially executed case between workers.
 
+Version 2 of the private schedule includes the run ID, the legs of each
+case and its ordered step IDs. Before collecting a new run, regenerate and
+pin the schedule from the original profile and bindings. Version 1 lacks
+the information needed to diagnose an absent leg during collection. Keep
+old schedules with their original verifier for historical analysis.
+
 1. Before starting, call `shards.schedule(run, scope, profile, bindings, parallel=3)`.
    Keep the returned plan and `shards.digest(plan)` in independent custody.
    Changes to any pin, environment, case, prerequisite or resource setting
@@ -29,8 +35,12 @@ partially executed case between workers.
    `shards.envelope(plan, case_id, batch)`. Include blocked attempts. Send
    data through the private artifact channel, retaining all original outputs.
 4. Call `shards.reconcile(plan, envelopes, trusted_plan=expected_hash)` to
-   identify absent jobs. Reconciliation checks scheduling metadata and
-   attempts. It cannot certify completeness or validity of observations alone.
+   identify absent jobs. A missing job appears in the returned list. A
+   delivered job must include one record for each planned leg, attempt,
+   side and step. Blocked observations still need a body. A job that loses
+   an entire leg or duplicates a record fails at collection even when its
+   remaining attempt numbers look complete. The ledger and comparison
+   still need to validate the evidence and its meaning.
 5. Call `shards.finalize(out, run, scope, profile, bindings, envelopes,
    parallel=3, trusted_plan=expected_hash)` to rebuild the full schedule and
    produce one ledger receipt in a fresh directory. It enforces all required
@@ -39,6 +49,131 @@ partially executed case between workers.
    Preserve the receipt separately. Run the independent comparison and
    [score](scoring.md) only after verification.
 
+For a complete HTTP contract profile, the [local retention command](retention.md#retain-a-complete-http-shard-delivery)
+performs steps 4 and 5, reconstructs the sanitized report and checks the retained files.
+It also diagnoses missing jobs by wave and lists the absent direct prerequisites.
+
 This library provides no release authorization. Trusted metadata, artifact
 retention, driver ownership, service supervision, timeouts and protected
 execution remain obligations of the calling runner.
+
+## Select a rerun from the repository history
+
+For a private diagnosis, retain the base SHA from the prior comparison and
+the new candidate commit independently. Use the SHA-256 of the new **full**
+schedule and the original concurrency setting. The candidate must match
+the run and inventory. Git must have both commits and enough local history
+to establish ancestry. The working tree and index are ignored.
+
+```bash
+umask 077
+b=tests/compat/benchmark
+args=(--base "$BASE" --head "$CANDIDATE" --schedule-sha256 "$FULL_SHA256"
+      --parallel 3 --run "$RUN" --scope "$SCOPE" --profile "$PROFILE"
+      --bindings "$BINDINGS" --out "$PRIVATE/focus.json")
+python3 -B "$b/shard_focus.py" write "${args[@]}"
+python3 -B "$b/shard_focus.py" verify "${args[@]}"
+python3 -B scripts/compat.py run compat.benchmark.test_shard_focus --timeout 90
+```
+
+The command checks the full schedule, then compares the two committed
+trees. It disables rename detection so both sides of a move participate
+in selection. Deletions, mode changes and submodule changes count. The
+comparison uses NUL-separated names. Empty diffs, unsupported paths and
+shared or unbound files retain every case. Missing history or inconsistent
+receipts block planning with exit 2.
+
+Keep the private output and its printed digest. Verify with the original
+inputs before dispatch. Review the selected waves and explicit omissions.
+The command starts no workers and issues no passes. Never substitute the
+focused digest for the full schedule when collecting release evidence.
+
+## Collect private deliveries in waves
+
+On a private local filesystem with hard links, use the inputs of a
+pinned **full** schedule. Start the collector before allowing the
+trusted worker controller to submit any results.
+
+```bash
+umask 077
+b=tests/compat/benchmark
+python3 -B "$b/shard_watch.py" --run "$RUN" --scope "$SCOPE" \
+  --profile "$PROFILE" --bindings "$BINDINGS" --parallel 3 \
+  --schedule-sha256 "$FULL_SHA256" --out "$NEW_PRIVATE_DIR"
+python3 -B scripts/compat.py run compat.benchmark.test_shard_watch --timeout 90
+```
+
+The collector creates the directory once. Each atomic `wave-N.json`
+starts at N=1 and names the schedule digest and current jobs. Validate
+that digest and wave against the controller's own plan. For each job
+write the step 3 envelope to a temporary file **outside** `incoming/`.
+Publish it once into `incoming/` under `publication.alias(case_id) + ".json"`
+with a hard link. Leave previous deliveries in place. Use a new run ID,
+schedule digest and directory for every attempt.
+
+The monotonic deadline starts before each ticket appears. Delivery and
+validation, including hashing the file, must finish before the job limit and the
+total schedule limit. Submit all legs, both sides and every attempt
+even when blocked. A missing or invalid delivery stops later waves.
+After each wave, the collector checks the exact set of tickets and
+deliveries. A changed ticket, an indirect file or a changed earlier
+delivery stops dispatch before the next ticket. Every barrier, including
+the last one, must finish strictly before the total deadline. If the final
+barrier reaches that deadline, the collector retains the accepted hashes
+and records a timeout even when no jobs remain. It issues no ledger receipt.
+Keep writers on a private local filesystem.
+The collector caches digests for unchanged files between barriers using
+device, inode, size and nanosecond modification and change times. These
+checks cannot prevent concurrent writes. After the last wave the
+collector reads every input again without that cache before sealing the
+private ledger. Final reconciliation and ledger writing follow the
+delivery deadline. Save the printed receipt independently and verify
+the ledger before comparison.
+
+Exit 0 means collection finished, including when every observation is
+blocked. Exit 2 indicates invalid inputs, timeout or a failed check.
+SIGINT and SIGTERM request exit 130. Inspect `status.json` for the last
+wave, pending aliases and accepted file hashes. On failure, `unaccepted`
+covers the entire plan, including later waves. Each row has a private case
+alias, wave, observation budget and missing direct prerequisites. The list
+uses the collector's acceptance record. A file that arrives after its
+deadline remains unaccepted even if it is present on disk. An empty list
+does not confirm success. A ticket or the ledger may have failed after
+the final job arrived. Retain partial attempts.
+The controller must cancel its own workers on failure or interruption.
+This command has no service credentials and launches no workers. It
+cannot attest execution order on remote machines, authorize a release
+or provide matched capacity. It refuses capacity jobs.
+
+### Reopen a finished collection
+
+Keep both SHA-256 values printed by the collector outside its directory.
+`receipt` pins the ledger. `status_sha256` also binds that receipt to the
+schedule, delivery filenames and hashes, final wave, empty pending list
+and zero release credit. The collector checks its tickets before sealing.
+For an independent check, first stop the worker controller and all writers.
+Reopen the same immutable directory with the original schedule inputs.
+
+```bash
+python3 -B "$b/shard_watch.py" --run "$RUN" --scope "$SCOPE" \
+  --profile "$PROFILE" --bindings "$BINDINGS" --parallel 3 \
+  --schedule-sha256 "$FULL_SHA256" --out "$NEW_PRIVATE_DIR" \
+  --verify-status "$STATUS_SHA256"
+```
+
+Use the saved pin. Deriving it from the directory under review would lose
+the independent check. Exit 0 with `verified=true` requires every ticket in
+order, an exact delivery set, a matching status and a verified ledger.
+Each original observation and attempt must match the corresponding ledger
+record. A changed ticket, missing shard, replacement ledger, stale status
+or extra file blocks verification. No worker starts and no file is written
+in this mode. Initial collection prints `verified=false`.
+
+The check establishes consistency of the retained files. It cannot prove
+remote job timing, protected execution, artifact retention or a positive
+compatibility result. A complete ledger can contain only blocked attempts.
+
+For full HTTP contract profiles, [retain the collected report](retention.md#retain-a-complete-http-shard-delivery)
+using both saved pins. Keep the original spool intact alongside the separate
+retention directory. A verified collection can still produce exit 1 when
+the retained comparison contains differences.

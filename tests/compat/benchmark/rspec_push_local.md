@@ -49,6 +49,10 @@ The parent Developer's new tip, parent, bytes and subject must match and
 the REST file response must refer to that tip. The subgroup Developer's
 push must leave no new branch in the parent project. Neither default branch
 may move. The report includes all three sets of visibility checks per actor.
+Each check needs both the numeric and path observations. A failed check
+still requires the remaining fields, including file contents or absence of
+a new branch. An incomplete receive-pack response blocks comparison even
+when the first response already differed.
 
 Exit 0 means `local_match`, 1 means `difference` and 2 means `blocked`.
 No external origin is accepted. The upstream Ruby process, CE server,

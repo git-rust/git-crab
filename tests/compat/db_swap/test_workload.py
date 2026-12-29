@@ -112,10 +112,57 @@ class TestWorkload(unittest.TestCase):
               patch("bench.smoke.cluster", return_value=nullcontext("dsn")),
               patch("bench.smoke.run", return_value=Mock(stdout=b"seed")),
               patch("bench.smoke.application", application), patch("bench.puma"), patch("bench.exercise"),
+              patch("bench.runtime_probe.separate", return_value="2"*64), patch("bench.runtime_probe.native"),
+              patch("bench.runtime_probe.workers") as workers,
               patch("bench.save"), patch("bench.exchange.fence"), patch("bench.run_b"), patch("bench.run_c")):
             clock.now.side_effect = [before, after]
             bench.run(Mock(url="ce"), self.workdir, "seed", 4, data)
+        workers.assert_called_once_with("rust", "rust", "seed")
         self.assertEqual(dates, {"ce": ["2028-01-02"] * 3, "rust": ["2028-01-02"] * 3})
+
+    def test_failed_native_worker_check_stops_before_identity_creation(self):
+        target = bench.record("seed")
+        (self.workdir / "app.log").write_text("SSH listening on 127.0.0.1:2200\n")
+        with (patch("bench.smoke.application", return_value=nullcontext(("rust", Mock()))),
+              patch("bench.runtime_probe.native", return_value={}),
+              patch("bench.runtime_probe.workers", side_effect=TimeoutError),
+              patch("bench.client.token_set") as token, patch("bench.exercise") as exercise,
+              self.assertRaises(TimeoutError)):
+            bench.rust_run(target, self.workdir, {}, self.workdir, 4, admin="seed")
+        token.assert_not_called()
+        exercise.assert_not_called()
+        self.assertNotIn("workers", target["runtime"])
+
+    def test_shared_database_fails_before_any_workload_writes(self):
+        data = {"runs": {label: bench.record(phase) for phase, labels in bench.compare.PAIRS.items()
+                         for label in labels}}
+        with (patch("bench.smoke.cluster", return_value=nullcontext("dsn")),
+              patch("bench.runtime_probe.separate", side_effect=ValueError("shared database")) as verify,
+              patch("bench.client.token_set") as token, patch("bench.smoke.run") as create,
+              patch("bench.exchange.fence") as fence, patch("bench.save")):
+            bench.run(Mock(url="ce"), self.workdir, "seed", 4, data)
+        verify.assert_called_once()
+        token.assert_not_called()
+        create.assert_not_called()
+        fence.assert_not_called()
+        self.assertTrue(data["runs"]["rust"]["errors"])
+
+    def test_database_switch_blocks_exchange(self):
+        data = {"runs": {label: bench.record(phase) for phase, labels in bench.compare.PAIRS.items()
+                         for label in labels}}
+        with (patch("bench.smoke.cluster", return_value=nullcontext("dsn")),
+              patch("bench.runtime_probe.separate", side_effect=["2"*64, ValueError("changed")]) as verify,
+              patch("bench.smoke.run", return_value=Mock(stdout=b"seed")), patch("bench.client.token_set"),
+              patch("bench.puma"), patch("bench.exercise"), patch("bench.rust_run"),
+              patch("bench.run_b") as phase_b, patch("bench.run_c") as phase_c,
+              patch("bench.exchange.fence") as fence, patch("bench.save")):
+            bench.run(Mock(url="ce"), self.workdir, "seed", 4, data)
+        self.assertEqual(verify.call_args.kwargs["expected"], "2"*64)
+        fence.assert_not_called()
+        phase_b.assert_not_called()
+        phase_c.assert_not_called()
+        for phase in ("B", "C"):
+            self.assertTrue(data["runs"][phase]["errors"])
 
     def test_seed_and_replay(self):
         self.seed()

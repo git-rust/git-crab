@@ -1,0 +1,13 @@
+{
+  "profile": "large-history-v1",
+  "operation": "api.history.c1",
+  "role": "reporter",
+  "request": "GET /api/v4/projects/{project}/repository/commits?ref_name=main&per_page=20",
+  "expect": "200 and exactly git rev-list --max-count=20 main in order",
+  "fixture": {"visibility": "private", "commits": 1024, "branches": 256, "files": 1024, "file_bytes": 8192},
+  "cache": "warm services, fresh curl process",
+  "clients": 1, "warmup": 8, "timed": 80,
+  "tools": ["curl", "git"],
+  "sources": ["examples/e7/api.rs", "tools/e7/git.sh"],
+  "missing_adapter": "large fixture setup and verification with isolated single-client history"
+}

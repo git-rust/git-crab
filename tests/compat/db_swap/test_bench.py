@@ -1,5 +1,6 @@
 """Orchestration and safety checks. No Docker daemon or network required."""
 import copy
+from email.message import Message
 import hashlib
 import json
 from pathlib import Path
@@ -474,11 +475,106 @@ class Regression(unittest.TestCase):
         self.assertEqual(compare._preparation({"cases": cases}), ["changes_count", "detailed_merge_status"])
 
 
+class ApplicationReadiness(unittest.TestCase):
+    base = "http://127.0.0.1:24444"
+
+    def setUp(self):
+        self.connect = self.enterContext(patch.object(lab.http.client, "HTTPConnection"))
+        self.conn = self.connect.return_value
+        self.response = self.conn.getresponse.return_value
+        self.response.status = 200
+        self.response.headers = Message()
+        self.response.headers["Content-Type"] = "application/json; charset=utf-8"
+
+    def test_only_local_origins_and_fixed_paths(self):
+        for base in ("https://127.0.0.1:24444", "http://localhost:24444", self.base + "/",
+                     "http://127.0.0.1:80", "http://127.0.0.1:65536"):
+            with self.subTest(base=base), self.assertRaises(ValueError):
+                lab.check_application(base, "ce")
+        with self.assertRaises(ValueError):
+            lab.check_application(self.base, "other")
+        self.connect.assert_not_called()
+
+    def test_native_requires_both_real_booleans(self):
+        self.response.read.return_value = b'{"database":true,"storage":true}'
+        self.assertEqual(lab.check_application(self.base, "rust"), {"database": True, "storage": True})
+        self.connect.assert_called_once_with("127.0.0.1", 24444, timeout=5)
+        self.conn.request.assert_called_once_with("GET", "/health/ready", headers={"Accept": "application/json"})
+        self.response.read.assert_called_once_with(4097)
+        for raw in (b'{"database":true}', b'{"database":true,"storage":1}', b'{"database":false,"storage":true}',
+                    b'{"database":true,"storage":false}', b'{"database":true,"storage":false,"storage":true}',
+                    b'[]', b'{}', b'not json', b'{"database":true,"storage":true}' + b' ' * 4096):
+            self.response.read.return_value = raw
+            with self.subTest(raw=raw[:64]), self.assertRaises(ValueError):
+                lab.check_application(self.base, "rust")
+
+    def test_worker_credentials_only_go_to_fixed_loopback_endpoints(self):
+        for base in ("http://example.invalid:24444", self.base+"/redirect", "http://localhost:24444"):
+            with self.assertRaises(ValueError):
+                lab.fetch_status(base, "ce", admin="synthetic")
+        for token in ("", "test\nheader", True):
+            with self.assertRaises(ValueError):
+                lab.fetch_status(self.base, "rust", admin=token)
+        self.connect.assert_not_called()
+        self.response.read.return_value = b"{}"
+        for origin, path in (("ce", "/api/v4/sidekiq/process_metrics"), ("rust", "/api/v4/admin/worker_status")):
+            self.assertEqual(lab.fetch_status(self.base, origin, admin="synthetic"), {})
+            self.conn.request.assert_called_with("GET", path, headers={"Accept": "application/json",
+                                                                      "PRIVATE-TOKEN": "synthetic"})
+
+    def test_worker_credentials_never_follow_redirects(self):
+        self.response.status = 302
+        self.response.headers["Location"] = "http://example.invalid/"
+        with self.assertRaises(ValueError):
+            lab.fetch_status(self.base, "ce", admin="synthetic")
+        self.conn.request.assert_called_once()
+        self.conn.close.assert_called_once()
+
+    def test_ce_projects_are_checked_then_discarded(self):
+        self.response.read.return_value = b'[{"name":"private"}]'
+        self.assertEqual(lab.check_application(self.base, "ce"), {"projects": True})
+        self.conn.request.assert_called_once_with("GET", "/api/v4/projects", headers={"Accept": "application/json"})
+        self.response.read.assert_called_once_with(65537)
+        self.response.read.return_value = b'{"database":true,"storage":true}'
+        with self.assertRaises(ValueError):
+            lab.check_application(self.base, "ce")
+
+    def test_valid_json_in_truncated_or_ambiguous_response_is_rejected(self):
+        self.response.read.return_value = b"[]"
+        for sizes, chunked in ((["5"], False), (["2", "2"], False), (["2"], True), (["-1"], False)):
+            del self.response.headers["Content-Length"]
+            for size in sizes:
+                self.response.headers["Content-Length"] = size
+            self.response.chunked = chunked
+            with self.subTest(sizes=sizes, chunked=chunked), self.assertRaises(ValueError):
+                lab.check_application(self.base, "ce")
+
+    def test_no_redirect_or_stale_http_error(self):
+        for status in (301, 302, 307, 401, 500, 503):
+            self.response.status = status
+            with self.subTest(status=status), self.assertRaises(ValueError):
+                lab.check_application(self.base, "ce")
+        self.response.read.assert_not_called()
+        self.assertEqual(self.conn.request.call_count, 6)
+        self.assertEqual(self.conn.close.call_count, 6)
+
+    def test_reject_html_duplicate_header_and_broken_transport(self):
+        for media in ([], ["text/html"], ["application/json"] * 2):
+            self.response.headers = Message()
+            for value in media:
+                self.response.headers["Content-Type"] = value
+            with self.subTest(media=media), self.assertRaises(ValueError):
+                lab.check_application(self.base, "rust")
+        self.conn.getresponse.side_effect = lab.http.client.BadStatusLine("private")
+        with self.assertRaises(ValueError) as caught:
+            lab.check_application(self.base, "rust")
+        self.assertNotIn("private", str(caught.exception))
+        self.assertEqual(self.conn.close.call_count, 4)
+
+
 class Readiness(unittest.TestCase):
     def test_lab_timeout_chains_the_last_network_error(self):
-        opener = Mock()
-        opener.open.side_effect = ConnectionRefusedError()
-        with patch("lab.build_opener", return_value=opener), patch("lab.time.sleep"):
+        with patch("lab.check_application", side_effect=ConnectionRefusedError), patch("lab.time.sleep"):
             with self.assertRaises(TimeoutError) as exc:
                 lab.Lab().wait()
         self.assertIsInstance(exc.exception.__cause__, ConnectionRefusedError)

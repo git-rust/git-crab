@@ -343,12 +343,48 @@ pub(in crate::v4) fn render_wiki(source: &str, base: &str) -> String {
     render_from(source, Some(Uploads::Wiki(base)), None)
 }
 
+pub(in crate::v4) async fn render_project_wiki(
+    app: &App,
+    actor: &str,
+    project: &Project,
+    source: &str,
+    base: &str,
+) -> WebResult<String> {
+    let references = References {
+        issues: references::visible_links(app, actor, project, source).await?,
+        ..Default::default()
+    };
+    Ok(render_document(
+        source,
+        Some(Uploads::Wiki(base)),
+        references,
+        None,
+    ))
+}
+
 pub(in crate::v4) fn render_tracked(
     source: &str,
     project: Option<i64>,
     tracker: Option<&tracker::Tracker>,
 ) -> String {
     render_from(source, project.map(Uploads::Project), tracker)
+}
+
+pub(super) async fn render_merge_request_description(
+    app: &App,
+    actor: &str,
+    project: &Project,
+    source: &str,
+    tracker: Option<&tracker::Tracker>,
+) -> WebResult<String> {
+    let mut references = References {
+        tracker,
+        ..Default::default()
+    };
+    if tracker.is_none() {
+        references.issues = references::visible_links(app, actor, project, source).await?;
+    }
+    Ok(render_document(source, None, references, None))
 }
 
 fn render_from(

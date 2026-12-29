@@ -38,7 +38,9 @@ Exit 1 identifies an incomplete or failed workload. Exit 2 indicates setup,
 input or collection problems. A directory without a final diagnostic is
 incomplete. Use a new destination for every invocation.
 
-Keep `inputs.json`, `samples.json` and `diagnostic.json` private.
+Keep `inputs.json`, `runtime.json`, `samples.json` and `diagnostic.json` private.
+The runtime file records the same [native origin checks](lab.md#origin-readiness)
+as the paired driver. Its SHA-256 is included in the diagnostic.
 The console reports counts and fixed case names only. The timing summary
 uses wall time including sampling overhead. The default 100 requests supply
 only 25 per operation. This is a diagnostic sample, insufficient for a p99

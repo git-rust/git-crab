@@ -13,6 +13,7 @@ import clients
 import clients_git as t05
 import git_content as content
 import ledger
+import protected_refs as policy
 
 git = t05.git_ops
 LIMIT = 1024 * 1024
@@ -92,7 +93,7 @@ def exercise(row, directory, proc, ports, key, tokens, pid):
         row["api"].append(dict(case_id="w03." + name, status=response[0], differences=differences))
 
 
-def run(report, binary):
+def run(report, binary, *, protected=False, fault=None):
     env = {k: os.environ[k] for k in ("PATH", "LD_LIBRARY_PATH", "PGSHAREDIR") if k in os.environ}
     pg = subprocess.check_output(["postgres", "--version"], env=env, text=True).split()[2]
     if not pg.startswith("17."):
@@ -110,12 +111,17 @@ def run(report, binary):
             tokens = {role: t05.smoke.run(binary, "create-user", name, env=env).stdout.decode().strip()
                       for role, name in t05.ROLES.items()}
             previous, ports = None, (0, 0)
-            for batch in (("seed",), ("restarted", "advanced")):
+            batches = policy.BATCHES if protected else (("seed",), ("restarted", "advanced"))
+            for batch in batches:
                 report["stage"] = batch[0]
                 with t05.serve(binary, root, env, ports) as (proc, ports, key):
                     if previous is None:
                         t05.register(root, proc, ports, tokens)
-                        pid, _, _ = t05.setup(directory, proc, ports, tokens, "http")
+                        fixture = t05.setup(directory, proc, ports, tokens, "http")
+                        if protected:
+                            report["commits"] = dict(main=fixture[1], topic=fixture[2])
+                            actor = t05.api(proc, ports[0], tokens["reporter"], "/user")
+                            fixture = (*fixture, actor["id"])
                     elif previous.poll() is None or proc.pid == previous.pid:
                         raise RuntimeError("unverified restart")
                     previous = proc
@@ -123,8 +129,12 @@ def run(report, binary):
                         report["stage"] = stage
                         row = dict(stage=stage, calls=[], api=[], git="blocked")
                         report["results"].append(row)
-                        exercise(row, directory, proc, ports, key, tokens, pid)
-    report["outcome"] = complete(report["results"])
+                        if protected:
+                            policy.exercise(row, directory, proc, ports, key, tokens, fixture, fault)
+                        else:
+                            exercise(row, directory, proc, ports, key, tokens, fixture[0])
+    report["outcome"] = (policy.complete(report["results"], report["commits"]) if protected
+                         else complete(report["results"]))
     report["stage"] = "finished"
 
 
@@ -158,7 +168,11 @@ def main():
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--source-sha", required=True)
     parser.add_argument("--binary-sha256", required=True)
+    parser.add_argument("--protected-refs", action="store_true")
+    parser.add_argument("--fault", choices=["moved-ref"])
     args = parser.parse_args()
+    if args.fault and not args.protected_refs:
+        parser.error("--fault requires --protected-refs")
     if (args.out.is_symlink() or args.out.exists() or not args.out.parent.is_dir()
             or any(args.out.resolve().is_relative_to(root.resolve()) for root in (ledger.ROOT, args.ce_source))
             or any(os.environ.get(k) for k in ("DATABASE_URL", "BASE_URL", "FORGE_REPOS"))):
@@ -179,18 +193,25 @@ def main():
         driver = subprocess.check_output([*repo, "rev-parse", "HEAD"], text=True).strip()
         dirty = subprocess.check_output([*repo, "status", "--porcelain", "--",
                                          "tests/compat/benchmark", "tests/compat/db_swap", "tests/smoke.py"])
-        profile = content.profile()
+        suite = policy if args.protected_refs else content
+        profile = suite.profile()
         list(ledger.plan_steps(profile))
-        cases = {"w03." + name: v for name, v in content.catalog(args.ce_source).items()}
+        cases = {"w03." + name: v for name, v in suite.catalog(args.ce_source).items()}
+        if args.protected_refs:
+            report.update(fault_injected=args.fault, suite="protected-refs", component_votes=0,
+                          cases_sha256=ledger.digest(ledger.encode(cases)))
         report.update(source_sha_declared=args.source_sha, binary_sha256=args.binary_sha256,
                       driver_sha=driver, driver_dirty=bool(dirty), cases=cases, profile=profile,
-                      profile_sha256=ledger.digest(ledger.encode(profile)), review=list(content.reviews()),
+                      profile_sha256=ledger.digest(ledger.encode(profile)),
+                      review=[] if args.protected_refs else list(content.reviews()),
                       tools={k: matrix["tools"][k] for k in ("git", "ssh", "ssh-keygen")})
-        run(report, binary)
+        run(report, binary, protected=args.protected_refs, fault=args.fault)
     except t05.Difference as error:
         report.update(outcome="difference", reason=str(error))
     except Exception as error:
         report["fault"] = type(error).__name__
+    if args.protected_refs:
+        report["blocked_cases"] = policy.blocked_cases(report["results"])
     with args.out.open("xb") as file:
         file.write(ledger.encode(report))
     print("W03 single-engine", report["stage"], report["outcome"])

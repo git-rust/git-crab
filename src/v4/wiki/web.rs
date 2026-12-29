@@ -113,6 +113,20 @@ pub(super) fn rendered(page: &Page, base: &str) -> String {
         format!("<pre>{}</pre>", escape(body(page)))
     }
 }
+pub(super) async fn rendered_detail(
+    app: &App,
+    actor: &str,
+    project: &Project,
+    page: &Page,
+    base: &str,
+) -> WebResult<String> {
+    if page.format == "markdown" {
+        markdown::render_project_wiki(app, actor, project, body(page), base).await
+    } else {
+        Ok(rendered(page, base))
+    }
+}
+
 fn title(page: &Page) -> &str {
     page.front_matter["title"]
         .as_str()

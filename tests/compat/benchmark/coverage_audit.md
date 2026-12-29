@@ -29,6 +29,8 @@ Include `--reviews "$REVIEW_FILE"` if used when freezing F01. The review file di
 
 `coverage.jsonl` contains one row per F01 key in canonical order. Each `local_http` reference includes the report, client, case, step and one-based line in the retained `observations.jsonl`. Check the recorded digests before following references. E8 assignment and local HTTP activity are independent dimensions. `summary.json` keeps counts by kind and E8 assignment, outstanding reasons, empty module names and observed step counts. Reasons can overlap. `index_counts` describes the frozen index, while `local_http_keys` and `current_steps` additionally require the requested server pins. Keep both files private.
 
+For [T02](rest.md), `t02-http` identifies direct repository reads. Case names preserve the role and path or numeric ID selection. Step names start with `initial.` or `reloaded.`. Any current call with a failed assertion adds the `local_difference` blocker to that route. Historical calls cannot add a current blocker or fill a module. Restarting one server supplies no restored-read or paired evidence. These selectors carry no F01 case votes.
+
 Exit 1 means the audit completed and R00 remains blocked. Exit 2 indicates invalid inputs or an output error. This first adapter consumes only single-engine REST diagnostics. It has no successful release path. It leaves all paired legs, restored reads, new writes, non-REST clients and composed journeys unverified. A named profile case alone cannot prove role, data, client and leg coverage. Use the paired ledger and scoring gates for behavioral results.
 
 ## Controls

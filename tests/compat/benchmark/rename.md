@@ -25,7 +25,7 @@ private fork, uploads a Git LFS object and embeds a PNG in the wiki. A reporter
 inherits the original group. A maintainer inherits the destination. Reads at
 four checkpoints test the original path, the new namespace, the renamed project
 and a new server process on the same storage. A transfer uses exactly one PUT.
-The recorder observes its status but withholds the acknowledgement from the
+By default the recorder observes its status but withholds the acknowledgement from the
 caller. Recovery reads the stable numeric ID and each path independently.
 This simulates an acknowledgement lost at the application boundary. It does
 not interrupt the socket, kill the process mid-write or retry a mutation.
@@ -44,5 +44,114 @@ Project search is supplementary to the pinned route capture. Git, LFS and
 image reads have no REST vote. Exit 1 signals a difference, blockage or restart
 drift. Exit 2 signals an incomplete run. A clean run is still single-engine
 evidence. The source SHA is declared, and the executable digest is checked
-on both starts. CE runtime, DB swap, conversion, UI, real Runner, external LFS
-client, isolated versus composed timing and crash recovery remain unverified.
+on both starts. CE runtime, DB swap, conversion, UI, real Runner, isolated versus
+composed timing and crash recovery remain unverified.
+
+## Lose a transfer response at the socket
+
+Add `--disconnect-transfer` for the real client disconnect. Run the same
+command again with a fresh output and `--fault wrong-transfer-readback`
+for a negative control. Both runs can include `--lfs`.
+
+The owner sends one PUT. The client waits for the first byte of the HTTP
+response with a non-consuming socket peek, then closes the connection
+without reading the status or body. The report counts the status as
+`unobserved` separately from successful reads and differences.
+An error before the first byte blocks the run. The client never repeats
+the PUT, including on timeout.
+
+Recovery opens a new connection to read the numeric project ID. Require
+HTTP 200, the original identity, private visibility and the expected
+destination namespace and path before proceeding to rename. The fault
+control deliberately reads the private fork, requires its exact identity
+and expects recovery to stop at `unconfirmed_transfer` with exit 1.
+Check `recovery_control_matched` and the absence of any later writes.
+The normal run continues through the old paths, fork, issue history,
+access checks and restart. Any redirect or graph differences still fail.
+This probes a lost response after the server starts replying. It does
+not test a server crash during the write.
+
+## Bind Git LFS downloads to the transferred project and its fork
+
+Add `--lfs` to use the [T05 client pins](clients.tsv) for Git 2.56.1 and Git LFS
+3.6.1. Without this option the driver keeps its original owner HTTP download
+and Git pointer checks. For the two runs below, set `OUT_DIR` to an empty private
+directory outside the source and lock directories. Use the same trusted inputs
+as above.
+
+```sh
+run_handoff() {
+  python3 -B tests/compat/benchmark/rename_local.py \
+    --scope "$SCOPE" --ce-source "$CE" --binary "$FORGE_BIN" \
+    --binary-sha256 "$DIGEST" --source-sha "$SOURCE" \
+    --lfs --fault "$1" --out "$OUT_DIR/$1.json"
+}
+run_handoff none
+run_handoff wrong-fork-lfs
+```
+
+At each of the four checkpoints the owner uses the two fresh clones to run
+`git lfs fetch origin HEAD`. A changed commit or pointer blocks the fetch.
+The driver checks the origin, the endpoint from `git lfs env` and the absence
+of a cached object before handing the LFS client an owner credential. It checks
+the downloaded bytes by size and SHA-256 and runs `git lfs fsck --objects HEAD`.
+Each REST project ID, current path and HTTP clone URL must identify the
+repository used by the LFS client.
+
+The eight W03 selectors end in `project.lfs.client` or `fork.lfs.client`.
+Each records the synthetic repository path, commit, fetch and fsck exit codes,
+size and digest. They add no REST keys, component votes or CE passes.
+
+The control changes only the fork's LFS endpoint for the last fetch after
+restart. The renamed source has the same commit, pointer and bytes. Both
+fetch and fsck must still succeed. Expect exit 1, `lfs_control_matched=true`
+and a `repository` difference at `restart.verify.fork.lfs.client` owned by W03.
+An incomplete schedule or a different failure in the clone and LFS checks
+invalidates the control with exit 2. Unrelated journey differences remain in
+the report. Compare them with the run using `--fault none`.
+
+## Check inherited Git access on old and current paths
+
+Add `--git-access` to the normal run. Use Git 2.56.1 from the T05 matrix.
+Repeat with `--fault wrong-git-actor` and a distinct private output. Both
+modes work with `--lfs` and `--disconnect-transfer`.
+
+Run each check on the current repository and all previous paths. This
+gives one path before transfer, two after transfer and three after rename,
+then the same three on restart. The source Reporter can read only before
+transfer. The destination Maintainer can read only after transfer. The
+outsider has no access throughout. Validate each of the 27 reads with an
+independent smart HTTP advertisement and a fresh `git ls-remote`. Expect
+nine reads of the exact main tip and eighteen denials with HTTP 404, no
+refs and a corresponding Git failure. The CE anchors for moved downloads
+and nonmember denials are in `spec/requests/git_http_spec.rb` at lines
+1227 and 1241. No alias follows an HTTP redirect. These checks add no
+REST votes. The report omits headers, URLs and Git diagnostics.
+
+The control uses the destination Maintainer for the source Reporter's
+first alias after restart. Both clients must read the correct tip for
+this intentionally wrong actor. Expect exit 1 and
+`git_access_control_matched=true` with one W03 access difference at
+`restart.verify.git_access.0.reporter`. A missing selector, another Git
+access difference or a failed control read blocks the control with exit 2.
+All unrelated journey differences remain visible.
+
+## Reconcile event pages across a lost response
+
+Run the handoff with `--event-pages --disconnect-transfer --lfs --git-access`.
+Repeat with a fresh output path and `--fault repeat-event-page`. The focused
+offline suite is `python3 scripts/compat.py run compat.benchmark.test_rename_events`.
+
+At each checkpoint, request single-event pages in ascending and descending
+order, including the empty third page. Bind both pushes to the IDs from
+the unpaginated history, the owner, the original project and the exact
+branch and commit boundaries. This adds 24 W06 reads of the existing
+project events route without adding votes. The pinned CE source declares
+the sort and pagination options in `lib/api/project_events.rb`.
+
+The control requests the first ascending page again in place of the
+second after restart. Check that both real responses carry the same event.
+Expect exit 1, `event_pages_control_matched=true` and a single new
+`event` difference on `restart.verify.event_pages.asc.2`. A missing page
+or unrelated event failure invalidates the control with exit 2. Keep
+unrelated redirect differences in both runs.

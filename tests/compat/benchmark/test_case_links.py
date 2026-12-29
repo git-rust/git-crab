@@ -166,6 +166,25 @@ class DirectTests(unittest.TestCase):
         profile, calls = self.convert()
         self.assertEqual([route for route, _, _ in links.complete(profile, calls)], [ROUTE])
 
+        plan = [["edit.readback", "owner", ROUTE, 200],
+                ["null.put", "owner", "PUT /projects/:id", None],
+                ["null.readback", "owner", ROUTE, 200],
+                ["off.readback", "owner", ROUTE, 200]]
+        pin = (*links.DIRECT["projects"][:3], ledger.digest(ledger.encode(plan)))
+        rows = [(n, dict(selector=s, id=k, step="http", state="called", current=True))
+                for n, (s, _, k, _) in enumerate(plan, 1)]
+        for review in ({}, {"review": "unconfirmed-null-semantics"}, {"review": "approved"}):
+            steps = [dict(selector=s, role=r, route=k, expected_status=c,
+                          **(review if s.startswith("null.") else {})) for s, r, k, c in plan]
+            with self.subTest(review=review), patch.dict(links.DIRECT, projects=pin):
+                profile, indexed = links.direct("projects", {"steps": steps}, rows)
+                self.assertEqual([c["case_id"] for c in profile], ["w02.edit.readback", "w02.off.readback"])
+                self.assertEqual([c["steps"][0]["kind"] for c in profile], ["readback", "readback"])
+                self.assertEqual([lines for _, _, lines in links.complete(profile, indexed)], [[1], [4]])
+                self.assertEqual([r["state"] for _, r in rows], ["called"] * 4)
+                with self.assertRaisesRegex(ValueError, "incomplete direct index"):
+                    links.direct("projects", {"steps": steps}, rows[:1] + rows[3:])
+
 
 class RunnerTests(unittest.TestCase):
     def test_protocol_actors_are_not_guest_reads(self):
@@ -185,14 +204,17 @@ class RunnerTests(unittest.TestCase):
 
     def test_pipeline_is_owned_by_w07_and_claims_are_writes(self):
         plan = [["queued", "owner", "GET /projects/:id/pipelines/:pipeline_id", 200],
-                ["busy", "anonymous", "POST /jobs/request", 204]]
+                ["busy", "anonymous", "POST /jobs/request", 204],
+                ["running", "owner", "GET /projects/:id/jobs/:job_id", 200],
+                ["recovered", "owner", "GET /projects/:id/jobs/:job_id", 200],
+                ["recovered-prefix", "owner", "GET /projects/:id/jobs/:job_id/trace", 200]]
         data = dict(steps=[dict(selector=s, role=r, route=k, expected_status=c) for s, r, k, c in plan])
         calls = [(n, dict(selector=s, id=k, step="http")) for n, (s, _, k, _) in enumerate(plan, 1)]
         pin = (*links.DIRECT["runner"][:3], ledger.digest(ledger.encode(plan)))
         with patch.dict(links.DIRECT, runner=pin):
             profile, rows = links.direct("runner", data, calls)
-        self.assertEqual(len(profile), 1)
-        self.assertEqual(rows[0][0], 2)
+        self.assertEqual([line for line, _ in rows], [2, 3, 4, 5])
+        self.assertEqual([c["steps"][0]["kind"] for c in profile], ["write", "read", "readback", "readback"])
         self.assertEqual(profile[0]["role"], "runner-token")
         self.assertEqual(profile[0]["steps"], [dict(id="http", kind="write")])
 
@@ -214,12 +236,16 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(profile[1]["role"], "member")
 
     def test_extended_membership_does_not_infer_authority_from_fixture_names(self):
-        plan = [["before", "maintainer", ROUTE, 404], ["restart.after", "outsider", ROUTE, 200]]
+        plan = [["before", "maintainer", ROUTE, 404],
+                ["null.put", "owner", "PUT /projects/:id", None],
+                ["null.readback", "owner", ROUTE, 200],
+                ["restart.after", "outsider", ROUTE, 200]]
         fingerprint = ledger.digest(ledger.encode(plan))
         data = dict(steps=[dict(selector=s, role=r, route=k, expected_status=status)
                            for s, r, k, status in plan])
-        calls = [(n, dict(selector=s, id=ROUTE, step="http", current=True, state=state))
-                 for n, (s, state) in enumerate([("before", "called"), ("restart.after", "blocked")], 1)]
+        calls = [(n, dict(selector=s, id=k, step="http", current=True,
+                          state="blocked" if s == "restart.after" else "called"))
+                 for n, (s, _, k, _) in enumerate(plan, 1)]
         with patch.dict(links.W02_PLANS, {fingerprint: ("lifecycle", "mixed")}):
             profile, rows = links.direct("projects", data, calls)
             self.assertEqual([x["role"] for x in profile], ["fixture-maintainer", "fixture-outsider"])

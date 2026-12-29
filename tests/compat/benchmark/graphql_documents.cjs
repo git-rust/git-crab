@@ -67,7 +67,7 @@ function projection(gql, schema, candidate, recipe, localFragments) {
   return {
     selection: recipe.directClient || importedClient ? 'mixed' : 'server',
     fragments, fields, roots: [...roots].sort(),
-    page_info: fields.some((field) => field.response_key === 'pageInfo'),
+    page_info: fields.some((field) => field.name === 'pageInfo'),
     projected: recipe.query, projected_sha256: digest(recipe.query),
     source_validation: validate(gql, schema, document, recipe.kind),
     candidate_validation: validate(gql, candidate, document, recipe.kind),

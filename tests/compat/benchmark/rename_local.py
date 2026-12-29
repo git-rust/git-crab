@@ -11,14 +11,41 @@ import sys
 import tempfile
 
 import ce_sources as ce
+import clients
 import ledger
 import pipelines_local as lab
 import rename as p
+import rename_access
 import rename_clients as transport
 import rename_data as c
+import rename_events
 import rest
 import rest_client as client
 import rest_local as local
+
+
+def lfs_control(rows):
+    """Require the complete schedule even if both processes missed the same probe."""
+    probes = [row for row in rows if row["selector"].endswith((".clone", ".lfs.client"))]
+    expected = [
+        f"{stage}.{label}"
+        for stage in ("before", "moved", "initial.verify", "restart.verify")
+        for label in ("clone", "project.lfs.client", "fork.clone", "fork.lfs.client")
+    ]
+    ledger.require([row["selector"] for row in probes] == expected, "incomplete LFS schedule")
+    ledger.require(
+        all(
+            row["role"] == "owner" and row["domain"] == "W03" and row["route"] is None
+            for row in probes
+        ),
+        "unbound LFS owner",
+    )
+    failures = [(row["selector"], row["differences"]) for row in probes if row["differences"]]
+    return (
+        all(row["status"] == "observed" for row in probes)
+        and failures == [("restart.verify.fork.lfs.client", ["repository"])]
+        and probes[-1]["repository"] == c.FINAL
+    )
 
 
 def register(repo, directory):
@@ -81,6 +108,46 @@ def register(repo, directory):
     )
 
 
+def handoff(journey, output):
+    if not output["disconnect_transfer"]:
+        journey.transfer()
+        return True
+    output["stage"] = "transfer_disconnect"
+    recovered = journey.transfer(disconnect=True, wrong_readback=output["control"] == "wrong-transfer-readback")
+    output["recovered"] = recovered
+    output["stage"] = "initial" if recovered else "unconfirmed_transfer"
+    if output["control"] == "wrong-transfer-readback":
+        ledger.require(not recovered and journey.rows[-1]["status"] == 200
+                       and "project" in journey.rows[-1]["differences"], "wrong transfer control")
+        output["recovery_control_matched"] = True
+    return recovered
+
+
+def summarize(output):
+    rows = output["steps"]
+    unknown = [row for row in rows if row["status"] == "unobserved"]
+    if output["disconnect_transfer"]:
+        ledger.require(len(unknown) == 1 and unknown[0]["selector"] == "handoff.transfer"
+                       and unknown[0]["route"] == c.ROUTES["transfer"]
+                       and "expected_status" not in unknown[0] and not unknown[0]["differences"]
+                       and sum(r["route"] == c.ROUTES["transfer"] for r in rows) == 1,
+                       "missing or repeated transfer")
+    else:
+        ledger.require(not unknown, "unexpected unobserved request")
+    summary = lab.summarize([r for r in rows if r["status"] != "unobserved"])
+    if unknown:
+        summary["unobserved"] = len(unknown)
+    return summary
+
+
+def verify_stage(journey, output, prefix, index):
+    journey.verify(prefix, index)
+    if output.get("event_pages"):
+        rename_events.observe(journey, output["control"] == "repeat-event-page")
+    if output["git_access"]:
+        rename_access.observe(journey, output["control"] == "wrong-git-actor")
+
+
 def run(output, binary):
     env = {k: os.environ[k] for k in ("PATH", "PGSHAREDIR", "LD_LIBRARY_PATH") if k in os.environ}
     pg = subprocess.check_output(["postgres", "--version"], env=env, text=True).split()[2]
@@ -120,12 +187,19 @@ def run(output, binary):
                     if stage == "initial":
                         port = client.endpoint(origin)
                         previous = child.pid
-                        journey = p.Journey(transport.Client(origin, tokens, root), ids)
+                        journey = p.Journey(
+                            transport.Client(origin, tokens, root),
+                            ids,
+                            with_lfs=output["with_lfs"],
+                            fault="wrong-fork-lfs" if output["control"] == "wrong-fork-lfs" else "none",
+                        )
                         output["steps"] = journey.rows
                         journey.seed()
-                        journey.verify("before", 0)
-                        journey.transfer()
-                        journey.verify("moved", 1)
+                        verify_stage(journey, output, "before", 0)
+                        if not handoff(journey, output):
+                            output["summary"] = summarize(output)
+                            return
+                        verify_stage(journey, output, "moved", 1)
                         journey.rename()
                     else:
                         ledger.require(
@@ -135,11 +209,29 @@ def run(output, binary):
                             "wrong restart",
                         )
                         journey.client = transport.Client(origin, tokens, root)
-                    journey.verify(stage + ".verify", 2)
+                    verify_stage(journey, output, stage + ".verify", 2)
                 ledger.require(child.poll() is not None, "child alive")
+    if output["event_pages"]:
+        output["stage"] = "event_pages_check"
+        fault = output["control"] == "repeat-event-page"
+        rename_events.check(output["steps"], fault)
+        if fault:
+            output["event_pages_control_matched"] = True
+    if output["git_access"]:
+        output["stage"] = "git_access_check"
+        fault = output["control"] == "wrong-git-actor"
+        rename_access.check(output["steps"], fault)
+        if fault:
+            output["git_access_control_matched"] = True
+    if output["with_lfs"]:
+        output["stage"] = "lfs_check"
+        detected = lfs_control(output["steps"])
+        if output["control"] == "wrong-fork-lfs":
+            output["lfs_control_matched"] = detected
+            ledger.require(detected, "requested LFS control was not isolated")
     output.update(
         stage="finished",
-        summary=lab.summarize(output["steps"]),
+        summary=summarize(output),
         restart_drift=lab.drift(output["steps"]),
         requested_routes=sorted(
             {
@@ -157,7 +249,22 @@ def main():
         parser.add_argument("--" + name, type=Path, required=True)
     for name in ("source-sha", "binary-sha256"):
         parser.add_argument("--" + name, required=True)
+    parser.add_argument(
+        "--lfs", action="store_true", help="fetch the source and fork objects with Git LFS"
+    )
+    parser.add_argument("--event-pages", action="store_true", help="check push event pagination in both orders")
+    parser.add_argument("--git-access", action="store_true", help="read each Git alias with the inherited roles")
+    parser.add_argument("--disconnect-transfer", action="store_true", help="close the socket before reading status")
+    parser.add_argument("--fault", choices=("none", "wrong-fork-lfs", "wrong-transfer-readback", "wrong-git-actor", "repeat-event-page"), default="none")
     args = parser.parse_args()
+    if args.fault == "repeat-event-page" and not args.event_pages:
+        parser.error("--fault repeat-event-page requires --event-pages")
+    if args.fault == "wrong-transfer-readback" and not args.disconnect_transfer:
+        parser.error("--fault wrong-transfer-readback requires --disconnect-transfer")
+    if args.fault == "wrong-git-actor" and not args.git_access:
+        parser.error("--fault wrong-git-actor requires --git-access")
+    if args.fault == "wrong-fork-lfs" and not args.lfs:
+        parser.error("--fault wrong-fork-lfs requires --lfs")
     if (
         args.out.exists()
         or args.out.is_symlink()
@@ -174,6 +281,12 @@ def main():
         ce_version=ce.VERSION,
         paired=False,
         behavioral_passes=0,
+        component_votes=0,
+        with_lfs=args.lfs,
+        git_access=args.git_access,
+        event_pages=args.event_pages,
+        disconnect_transfer=args.disconnect_transfer,
+        control=args.fault,
         blocked_legs=list(ledger.LEGS),
         stage="pins",
     )
@@ -195,6 +308,14 @@ def main():
             driver_dirty=bool(dirty),
         )
         output.update(register(args.ce_source, args.scope))
+        if args.lfs or args.git_access:
+            matrix = clients.compile_matrix(args.ce_source)
+            for name, version in matrix["clients"]["git.lfs" if args.lfs else "git.http"]["tools"].items():
+                tool = matrix["tools"][name]
+                ledger.require(tool and tool["version"] == version, "unapproved Git client")
+            output["client"] = matrix["tools"]["git"]
+            if args.lfs:
+                output["lfs_client"] = matrix["tools"]["git-lfs"]
         run(output, binary)
     except Exception as exc:
         output["fault"] = type(exc).__name__
@@ -203,6 +324,8 @@ def main():
     print("R00 single-engine", output["stage"], output.get("summary", "incomplete"))
     if "fault" in output:
         return 2
+    if output["stage"] == "unconfirmed_transfer":
+        return 1
     return int(
         bool(
             output["summary"]["difference"]

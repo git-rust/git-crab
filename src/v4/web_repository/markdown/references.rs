@@ -60,7 +60,7 @@ pub(super) async fn visible_links(
     ));
     Ok(rows.into_iter().map(|(iid, id)| {
         let link = format!(
-            r#"<a class="gfm gfm-issue" data-reference-type="issue" data-project="{}" data-issue="{id}" href="{base}/{iid}">#{iid}</a>"#,
+            r#"<a href="{base}/{iid}" class="gfm gfm-issue" data-reference-type="issue" data-project="{}" data-issue="{id}">#{iid}</a>"#,
             project.api_id
         );
         (iid, link)

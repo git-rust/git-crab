@@ -149,6 +149,31 @@ class PushLocal(unittest.TestCase):
             with self.subTest(field=key), patch.dict(body, {key: "changed"}):
                 self.assertIs(runner.file_matches(answer, "topic", "a" * 40, "subgroup"), False)
 
+    def test_failed_checks_do_not_hide_missing_later_fields(self):
+        state = self.parent["restart"]
+        state["owner_heads"] = False
+        with patch.dict(state), self.assertRaises((KeyError, ValueError)):
+            del state["api_content"]
+            runner.verdict(self.report)
+        state["reads"]["id"]["main"] = False
+        del state["reads"]["path"]["main"]
+        with self.assertRaises((KeyError, ValueError)):
+            runner.verdict(self.report)
+
+    def test_incomplete_discovery_after_initial_difference_is_blocked(self):
+        self.subgroup["receive_get"]["before"]["status"] = 404
+        del self.subgroup["receive_get"]["restart"]["media"]
+        with self.assertRaises(ValueError):
+            runner.verdict(self.report)
+
+    def test_numbers_and_strings_cannot_stand_in_for_observations(self):
+        state = self.subgroup["initial"]
+        for obj, key, value in ((state, "no_new_branch", 1), (self.report, "stable_refs", "yes"),
+                                (state["reads"]["path"], "branch_status", 200.0),
+                                (state["reads"]["id"], "public", 1)):
+            with self.subTest(key=key), patch.dict(obj, {key: value}), self.assertRaises(ValueError):
+                runner.verdict(self.report)
+
     def test_origin_must_be_owned_loopback(self):
         for base, dead in (("http://fixture.invalid", None), ("http://127.0.0.1:10101", 0)):
             origin = runner.local.Local(base, SimpleNamespace(poll=lambda: dead))
