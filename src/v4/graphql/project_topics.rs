@@ -22,7 +22,6 @@ impl ScalarType for OrganizationId {
 }
 
 #[derive(SimpleObject)]
-#[graphql(name = "ProjectsTopic")]
 struct Topic {
     id: ID,
     name: String,

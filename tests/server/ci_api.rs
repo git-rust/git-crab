@@ -846,16 +846,25 @@ fn topic_search_and_detail_use_stable_ids_and_visible_project_counts() {
         owner.expect("GET", "/api/v4/topics?per_page=0", None, 400);
         assert_eq!(reporter.get(&search), json!([]));
         reporter.expect("GET", &topic, None, 404);
-        let query = json!({
-            "query":"query CheckTopic($search:String){topics(search:$search){nodes{id name title avatarUrl}}}",
-            "variables":{"search":term}
-        });
-        let result: Value =
-            serde_json::from_str(&owner.expect("POST", "/api/graphql", Some(query), 200)).unwrap();
-        assert_eq!(
-            result["data"]["topics"]["nodes"][0]["name"],
-            hits[0]["name"]
-        );
+        let topics = |actor: Api<'_>| {
+            let query = json!({
+                "query":r#"query CheckTopic($search:String) {
+                    __type(name:"Topic") { name }
+                    topics(search:$search) { nodes { ...TopicFields } }
+                }
+                fragment TopicFields on Topic { __typename id name title avatarUrl }"#,
+                "variables":{"search":term}
+            });
+            let body = actor.expect("POST", "/api/graphql", Some(query), 200);
+            let result: Value = serde_json::from_str(&body).expect("topic response");
+            assert!(result.get("errors").is_none(), "{result}");
+            assert_eq!(result["data"]["__type"]["name"], "Topic");
+            result["data"]["topics"]["nodes"].clone()
+        };
+        let visible = topics(owner);
+        assert_eq!(visible[0]["__typename"], "Topic");
+        assert_eq!(visible[0]["name"], hits[0]["name"]);
+        assert_eq!(topics(reporter), json!([]));
         owner.put(p, json!({"topics":["aaa",term]}));
         assert_eq!(owner.get(&topic)["total_projects_count"], 2);
         assert_eq!(reporter.get(&topic), hits[0]);
