@@ -529,3 +529,36 @@ fn unsigned_object_signatures_report_a_specific_missing_signature() {
         }
     });
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn protected_tag_access_levels_keep_ids_across_reads() {
+    fixture(|base, scope, _, owner, _| {
+        let path = format!("{scope}/protected_tags");
+        let detail = format!("{path}/v%2A");
+        let get = |url: &str| api(base, url, owner, "GET", None, 200);
+        let create = |name: &str| api(base, &path, owner, "POST", Some(json!({"name":name})), 201);
+        assert_eq!(get(&path), json!([]));
+        let rule = create("v*");
+        let access = &rule["create_access_levels"][0];
+        assert!(access["id"].as_u64().is_some_and(|id| id > 0));
+        assert_eq!(access["access_level"], 40);
+        assert_eq!(access["access_level_description"], "Maintainers");
+        assert_eq!(access.get("deploy_key_id"), Some(&Value::Null));
+        assert_eq!(get(&detail), rule);
+        assert_eq!(get(&path)[0], rule);
+        let other = create("alpha*");
+        assert_ne!(other["create_access_levels"][0]["id"], access["id"]);
+        assert_eq!(get(&detail), rule);
+        api(
+            base,
+            &format!("{path}/alpha%2A"),
+            owner,
+            "DELETE",
+            None,
+            204,
+        );
+        api(base, &detail, owner, "DELETE", None, 204);
+        assert_eq!(get(&path), json!([]));
+    });
+}
