@@ -156,3 +156,8 @@ in this mode. Initial collection prints `verified=false`.
 The check establishes consistency of the retained files. It cannot prove
 remote job timing, protected execution, artifact retention or a positive
 compatibility result. A complete ledger can contain only blocked attempts.
+
+For full HTTP contract profiles, [retain the collected report](retention.md#retain-a-complete-http-shard-delivery)
+using both saved pins. Keep the original spool intact alongside the separate
+retention directory. A verified collection can still produce exit 1 when
+the retained comparison contains differences.

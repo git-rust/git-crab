@@ -1,6 +1,6 @@
 """Reproduce HTTP publications from actual private shard files under a fixed retention clock."""
 
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from copy import deepcopy
 from pathlib import Path
 import io
@@ -16,6 +16,7 @@ import publication
 import retention
 import shard_retention as tool
 import shards
+import shard_watch
 import test_publication
 import test_retention
 
@@ -264,6 +265,115 @@ class ShardRetention(unittest.TestCase):
         changed["deliveries"][path.name] = ledger.digest(path.read_bytes())
         index.write_bytes(ledger.encode(changed))
         self.execute(args, 2, receipt=ledger.digest(index.read_bytes()))
+
+    def collect(self, outcomes=("match", "match"), *, attempt="run-1"):
+        args = self.prepare(outcomes, attempt=attempt)
+        root = args["out"].parent / "spool"
+        run, profile, bindings = map(ingest.read, (args["run"], args["profile"], args["bindings"]))
+        scope = ledger.check_inventory(args["scope"], profile)
+
+        def worker(_pause):
+            ticket = max(root.glob("wave-*.json"), key=lambda item: int(item.stem.split("-")[-1]))
+            for job in ingest.read(ticket)["jobs"]:
+                name = publication.alias(job["case_id"]) + ".json"
+                (root/"incoming"/name).write_bytes((args["incoming"]/name).read_bytes())
+
+        with patch.object(shard_watch.time, "sleep", side_effect=worker):
+            status = shard_watch.collect(root, run, scope, profile, bindings, parallel=args["parallel"],
+                                         trusted=args["schedule_sha256"])
+        return dict(args, incoming=root/"incoming", collector_status_sha256=ledger.digest(ledger.encode(status)),
+                    collector_ledger_sha256=status["receipt"])
+
+    def test_retained_index_carries_collector_status_and_verified_ledger(self):
+        args = self.collect()
+        issued = self.execute(args)
+        index = ingest.read(args["out"]/"index.json")
+        self.assertEqual(index["version"], 2)
+        self.assertEqual(index["collector_status_sha256"], args["collector_status_sha256"])
+        self.assertEqual(index["ledger_sha256"], args["collector_ledger_sha256"])
+        self.assertTrue(issued["collector_verified"])
+        self.assertEqual(self.execute(args, receipt=issued["index_sha256"]), issued)
+
+    def test_one_collector_pin_never_issues_a_plain_index(self):
+        args = self.collect()
+        for key in ("collector_status_sha256", "collector_ledger_sha256"):
+            with self.subTest(omitted=key), redirect_stderr(io.StringIO()) as errors:
+                with self.assertRaises(SystemExit) as failure:
+                    self.execute({k: v for k, v in args.items() if k != key})
+                self.assertEqual(failure.exception.code, 2)
+                self.assertIn("supply both collector pins", errors.getvalue())
+                self.assertFalse(args["out"].exists())
+
+    def test_collected_difference_stays_negative_in_store(self):
+        args = self.collect(("match", "difference"))
+        args.update(expires_at=2500)
+        receipt = self.execute(args, 1)["index_sha256"]
+        result = self.execute(self.store(args), 1, receipt=receipt, now=1500, stored=True)
+        self.assertTrue(result["collector_verified"])
+        self.assertFalse(result["compatible"])
+
+    def test_missing_collected_delivery_retains_diagnostics(self):
+        args = self.collect()
+        next(args["incoming"].iterdir()).unlink()
+        result = self.execute(args, 1)
+        self.assertEqual(len(result["missing"]), 1)
+        self.assertNotIn("collector_verified", result)
+        self.assertFalse(args["out"].exists())
+
+    def test_replaced_ticket_after_issue_loses_store_credit(self):
+        args = dict(self.collect(), expires_at=2500)
+        receipt = self.execute(args)["index_sha256"]
+        ticket = args["incoming"].parent/"wave-1.json"
+        ticket.write_bytes(ticket.read_bytes()+b" ")
+        self.execute(self.store(args), 2, receipt=receipt, now=1500)
+
+    def test_changed_spool_during_reconstruction_never_publishes(self):
+        args = self.collect()
+        original = tool.retain
+
+        def replace(*a, **kw):
+            result = original(*a, **kw)
+            path = args["incoming"].parent/"status.json"
+            path.write_bytes(path.read_bytes()+b" ")
+            return result
+
+        with patch.object(tool, "retain", side_effect=replace):
+            self.execute(args, 2)
+        self.assertFalse(args["out"].exists())
+
+    def test_same_release_prior_collector_pins_cannot_authorize_new_attempt(self):
+        first = self.collect(attempt="first")
+        args = self.collect(attempt="second")
+        for key in ("collector_status_sha256", "collector_ledger_sha256"):
+            self.execute(dict(args, **{key: first[key]}), 2)
+            self.assertFalse(args["out"].exists())
+
+    def test_collector_bound_index_cannot_be_downgraded_to_plain_envelopes(self):
+        args = self.collect()
+        receipt = self.execute(args)["index_sha256"]
+        plain = {k: v for k, v in args.items() if not k.startswith("collector_")}
+        plain["incoming"] = args["out"].parent / "incoming"
+        self.execute(plain, 2, receipt=receipt)
+
+    def test_independent_ledger_must_be_available_and_intact(self):
+        args = self.collect()
+        artifact = next((args["incoming"].parent/"ledger/artifacts").iterdir())
+        artifact.write_bytes(artifact.read_bytes()+b" ")
+        self.execute(args, 2)
+        self.assertFalse(args["out"].exists())
+
+    def test_spool_cannot_be_output_parent(self):
+        args = self.collect()
+        args["out"] = args["incoming"].parent/"retained"
+        self.execute(args, 2)
+        self.assertFalse(args["out"].exists())
+
+    def test_same_plan_different_successful_rows_cannot_replace_collected_failure(self):
+        args = self.collect(("match", "difference"))
+        green = self.collect()
+        self.assertEqual(args["schedule_sha256"], green["schedule_sha256"])
+        self.execute(dict(args, incoming=green["incoming"]), 2)
+        self.assertFalse(args["out"].exists())
 
     def test_real_clock_cli_retains_a_standard_http_manifest(self):
         now = int(time.time())
