@@ -131,6 +131,42 @@ under `remapped`. Keep all existing scenarios, profile bytes, roles and
 six required legs. This records source provenance, with zero requests,
 zero behavioral passes and no approval.
 
+## Trace private helper calls inside a mutation
+
+Use a draft containing both reviewed links for the mutation class and
+its direct `resolve` method. Keep the same inputs and trusted Ruby as in
+the mutation review. Supply a fresh output directory.
+
+```bash
+args=(--scope "$SCOPE" --scope-receipt "$SCOPE_RECEIPT" --ce-source "$CE"
+      --reviews "$REVIEWS" --e8 "$E8" --profile "$PROFILE"
+      --profile-receipt "$PROFILE_RECEIPT" --out "$PRIVATE/mutation-helpers")
+python3 -B "$b/graphql_mutation_helpers.py" write "${args[@]}"
+python3 -B "$b/graphql_mutation_helpers.py" verify "${args[@]}"
+python3 -B scripts/compat.py run compat.benchmark.test_graphql_mutation_helpers --timeout 90
+```
+
+The pass rechecks the direct mount, literal GraphQL name, schema input
+and payload, then compares the two previous links to that same required
+root. It inspects class declarations in `app/graphql/mutations/` for
+reopened owners and subclasses. Check `ancestry` back to
+`Mutations::BaseMutation`. Classes with additional top-level statements,
+mixins or ambiguous parents remain open.
+
+Each `calls` entry in `source-links.jsonl` records a call line, definition
+line, method name and positional argument count. For example, in
+`app/graphql/mutations/alert_management/alerts/set_assignees.rb`,
+`resolve` calls `set_assignees`, which calls `find_target_users`.
+Each private method must have one matching call in that class. A nested
+block, another receiver, an inherited name, a prior review or a different
+domain blocks the affected chain. Inspect each method against the class
+blob. A call in a conditional branch remains a static reference.
+
+Recompile the proposed reviews against the input draft. Check that the
+diff remaps only the proposed `ce_method` keys. The profile, previous
+source links, root cases and six required legs must be unchanged. This
+review executes no mutations and leaves missing behavioral cases open.
+
 ## Review direct CE query resolvers
 
 Use the same inputs as the mutation review, with a fresh output directory.

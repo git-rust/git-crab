@@ -55,23 +55,6 @@ def helpers(body):
                                 yield (ident[1], len(required or [])), ident[2][0]
 
 
-def calls(node):
-    """Only unqualified positional calls within the handler's own lexical scope."""
-    if not isinstance(node, list) or not node:
-        return
-    match node:
-        case ["method_add_block" | "lambda" | "def" | "defs" | "class" | "sclass" | "module", *_]:
-            return
-        case ["vcall", ["@ident", name, [line, _]]] | ["method_add_arg", ["fcall", ["@ident", name, [line, _]]], []]:
-            yield (name, 0), line
-        case (["method_add_arg", ["fcall", ["@ident", name, [line, _]]], ["arg_paren", ["args_add_block", args, False]]]
-              | ["command", ["@ident", name, [line, _]], ["args_add_block", args, False]]):
-            if all(isinstance(arg, list) and arg and arg[0] in ("var_ref", "vcall", "aref") for arg in args):
-                yield (name, len(args)), line
-    for child in node:
-        yield from calls(child)
-
-
 def handlers(body):
     for node in body:
         match node:
@@ -87,19 +70,11 @@ def handlers(body):
 def direct_calls(path, owner, body):
     defined = dict(helpers(body))
     for route_line, statements in handlers(body):
-        for signature, call_line in calls(statements):
+        for signature, call_line in ruby_sources.calls(statements):
             if signature in defined:
                 name, arity = signature
                 yield f"{path}#{name}@1", dict(owner=owner, path=path, helper=name, arity=arity,
                                               line=defined[signature], call_line=call_line, route_line=route_line)
-
-
-def identifiers(node):
-    if isinstance(node, list) and node:
-        if node[0] == "@ident":
-            yield node[1]
-        for child in node:
-            yield from identifiers(child)
 
 
 def request_specs(checkout, path, owner):
@@ -139,7 +114,7 @@ def scan(checkout, files, targets):
     def inspected():
         for path, tree in ruby_sources.trees(checkout, files):
             owners.update(files_api.openings(tree))
-            tokens.update(identifiers(tree))
+            tokens.update(ruby_sources.identifiers(tree))
             if path in PINS:
                 classes = list(routes.classes(tree[1]))
                 if len(classes) == 1:

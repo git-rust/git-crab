@@ -83,9 +83,13 @@ def resolver(body):
 
 def declarations(repo, sources, entry):
     files = {ROOT: entry, **sources}
+    return parsed_declarations(ruby_sources.trees(repo, files))
+
+
+def parsed_declarations(trees):
     found, resolvers = {}, {}
     mounted = None
-    for path, tree in ruby_sources.trees(repo, files):
+    for path, tree in trees:
         if path == ROOT:
             mounted = mounts(tree)
             continue
@@ -186,7 +190,7 @@ def propose(sources, roots, schema, declared, mounted, reviewed, *, methods=None
     return proposals, evidence, skipped
 
 
-def run(args):
+def draft(args):
     lock, prior, reviews, reviewed, rows = ruby_sources.draft(args, ("ce_graphql", "graphql_roots", "ce_library", "ce_method"))
     pinned, validated, context = graphql_inventory.read_plan(args.scope, args.ce_source)
     schema = fields(context["schema"])
@@ -194,12 +198,18 @@ def run(args):
                    "mutation register changed")
     files = rows["ce_graphql"]
     sources = {p: row for p, row in files.items() if p.startswith(DIRECTORY) and p.endswith(".rb")}
-    declared, mounted, resolvers = declarations(args.ce_source, sources, files[ROOT])
     helper = rows["ce_library"][MOUNTER]
     blobs = ce_sources.blobs(args.ce_source, {MOUNTER: helper["ce_blob"]})
     (_, raw), = blobs
     ledger.require(raw.decode().splitlines()[14].strip() == "field mutation_class.graphql_name.underscore.to_sym,",
                    "changed mount helper")
+    return lock, prior, reviews, reviewed, rows, schema, sources, helper
+
+
+def run(args):
+    lock, prior, reviews, reviewed, rows, schema, sources, helper = draft(args)
+    files = rows["ce_graphql"]
+    declared, mounted, resolvers = declarations(args.ce_source, sources, files[ROOT])
     patches, evidence, skipped = propose(sources, rows["graphql_roots"], schema, declared, mounted, reviewed,
                                          methods=rows["ce_method"], resolvers=resolvers)
     return ruby_sources.publish(args, lock, prior, reviews, patches, evidence, skipped,
