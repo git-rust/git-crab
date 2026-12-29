@@ -50,7 +50,8 @@ class Push(unittest.TestCase):
         role = "outsider" if args[0] == "push" else "owner"
         credentials = push.git_ops._auth(self.tenant.graph["users"][role], self.tenant.tokens[role])
         for key, value in credentials.items():
-            self.assertTrue(env.get(key) == value)
+            if env.get(key) != value:
+                self.fail(f"Unexpected Git authentication setting for {key}")
         self.assertNotIn("placeholder", str(args))
         self.assertNotIn("Authorization", str(args))
         self.assertEqual(env["GIT_ALLOW_PROTOCOL"], "http")
