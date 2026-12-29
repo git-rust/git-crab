@@ -1,5 +1,6 @@
 """Draft F01 links between literal CE API declarations and the exact registered REST v4 paths."""
 from collections import Counter, defaultdict
+import hashlib
 import os
 import re
 
@@ -108,8 +109,46 @@ def mounts(raw):
     return result
 
 
+ENTRYPOINTS = {
+    "lib/api/ml/mlflow/entrypoint.rb":
+        ("5bdf99b547f584be0bdeedd6e9004bea7763065a", "API::Ml::Mlflow", 43),
+    "lib/api/ml/mlflow_artifacts/entrypoint.rb":
+        ("b6d87658a97847431b63fab10939ec2fabd0c2fd", "API::Ml::MlflowArtifacts", 39),
+}
+
+
+def entrypoint(lines, namespace, mounted, resource):
+    """Read only the two reviewed project-scoped MLflow mounts."""
+    parent = namespace + "::Entrypoint"
+    count = 5 if namespace == "API::Ml::Mlflow" else 1
+    match = re.fullmatch(r"        MLFLOW_API_PREFIX = '(:id/ml/mlflow/api/2[.]0/mlflow(?:-artifacts)?)/'", lines[10])
+    ledger.require(match and match[1].endswith("-artifacts") == namespace.endswith("Artifacts")
+                   and len(mounted.get(parent, [])) == 1
+                   and lines[resource-1] == "        resource :projects, requirements: ::API::NAMESPACE_OR_PROJECT_REQUIREMENTS do"
+                   and lines[resource+4] == "          namespace MLFLOW_API_PREFIX do"
+                   and lines[resource+5+count] == "          end", "unexpected MLflow entrypoint")
+    result = {}
+    for i in range(resource+5, resource+5+count):
+        mount = re.fullmatch(r"            mount ::(" + re.escape(namespace) + r"::[A-Z][A-Za-z0-9]*)", lines[i])
+        ledger.require(mount and mount[1] not in result and mount[1] not in mounted, "ambiguous MLflow mount")
+        result[mount[1]] = dict(parent=parent, mounts=mounted[parent], prefix="/projects/"+match[1], line=i+1)
+    return result
+
+
+def nested_mounts(checkout, files, mounted):
+    children = {}
+    for path, (blob, namespace, resource) in ENTRYPOINTS.items():
+        raw = rest.git_blob(checkout, ledger.CE, path)
+        oid = hashlib.sha1(b"blob %d\0" % len(raw) + raw, usedforsecurity=False).hexdigest()
+        ledger.require(oid == files[path]["ce_blob"] == blob, "changed entrypoint blob")
+        for owner, edge in entrypoint(raw.decode().splitlines(), namespace, mounted, resource).items():
+            children[owner] = dict(edge, path=path, ce_blob=blob)
+    return children
+
+
 def collect(checkout, files, paths):
     mounted = mounts(rest.git_blob(checkout, ledger.CE, MOUNT))
+    nested = nested_mounts(checkout, files, mounted)
     result = []
     for offset in range(0, len(paths), 16):
         group = {p: files[p] for p in paths[offset:offset+16]}
@@ -117,11 +156,15 @@ def collect(checkout, files, paths):
         trees = ruby_sources.parse(group, ce_sources.blobs(checkout, entries), ".rb")
         for path, tree in trees.items():
             for owner, body in classes(tree[1]):
-                if owner not in mounted:
+                via = nested.get(owner)
+                if owner not in mounted and not via:
                     continue
-                for line, route in methods(body):
-                    result.append(dict(path=path, line=line, owner=owner, mounts=mounted[owner],
-                                       ce_blob=entries[path], route=route))
+                lines = via["mounts"] if via else mounted[owner]
+                for line, route in methods(body, via["prefix"] if via else ""):
+                    item = dict(path=path, line=line, owner=owner, mounts=lines, ce_blob=entries[path], route=route)
+                    if via:
+                        item["entrypoint"] = via
+                    result.append(item)
     return result
 
 

@@ -65,6 +65,13 @@ all six legs. Unclassified owners, dynamic or ambiguous declarations
 and previously reviewed sources stay unchanged. These links establish source provenance only. The tool
 executes no requests and awards no compatibility credit.
 
+For the two MLflow entrypoints, check the extra `entrypoint` record.
+It contains the reviewed CE file and blob, the outer mount, the project
+prefix and the inner mount line for the child class. The prefix constant
+is accepted only in these two pinned files. A missing or ambiguous parent,
+an unexpected child or a changed blob blocks the draft. Keep wildcard
+paths and cross-domain declarations unresolved.
+
 A literal Grape `segment` preserves all path parameters. For example, in
 `lib/api/boards.rb` and `lib/api/group_boards.rb`, the same
 `segment ':id/boards/:board_id'` belongs to different parent resources.
