@@ -75,3 +75,68 @@ no behavioral credit. All six legs still require independent evidence.
   even with a minimal selection. Preserve cursor follow-ups, opposite-origin
   writes and fresh reads, subscription events and teardown as separate
   requirements.
+
+## Check projected variables and conditional root fields
+
+A document may mention a root field without selecting it for a given
+variable map. Use the same CE source pin and private F01 lock as above.
+The diagnostic rebuilds the source inventory and queue without reading
+a candidate capture. GraphQL.js 16.11.0 supplies the same field collector
+it uses for execution. No resolver runs.
+
+```bash
+variables=(
+  --scope "$SCOPE_DIR" --scope-receipt "$SCOPE_SHA256"
+  --ce-source "$CE_CHECKOUT" --graphql-module "$GRAPHQL_MODULE"
+  --out "$OUT/graphql-variables.json"
+)
+python3 -B "$b/graphql_variables.py" write "${variables[@]}"
+python3 -B "$b/graphql_variables.py" verify "${variables[@]}"
+python3 -B scripts/compat.py run compat.benchmark.test_graphql_variables --timeout 90
+GRAPHQL_MODULE="$GRAPHQL_MODULE" node --test "$b/graphql_documents.test.cjs"
+```
+
+The 1,510 checked documents include 865 server operations, six Apollo
+network projections and 639 generated probes. The `blocked` map retains 109 local operations,
+ten invalid CE projections and one unresolved import. Browser interaction
+and the actual Apollo network payload remain unverified.
+
+* Compare `variables` and `removed` with the original operation. Projection
+  drops three variables from `getDeployKeys` and 37 from `getWorkItemsRest`.
+  Only the projected definitions drive coercion and `required_inputs`.
+* The first input supplies required variables, leaving optional values
+  and defaults to GraphQL.js. A second input supplies all top-level
+  variables. Input objects supply their required members and lists
+  contain one item. The `rejected` counters record single changes that
+  GraphQL.js rejected on the affected variable. The CE pin yields 9,580
+  rejections across missing values, nulls, invalid enums and built-in
+  scalars, and unknown object fields. For 740 documents the `opaque` list
+  names custom scalars represented by placeholders. Introspection cannot
+  provide their server-side parsers.
+* `initial` lists the root fields selected with the first input. The
+  driver varies Boolean conditions on root selections and fragment
+  spreads. It records the first working overrides per field in `enable`.
+  Aliases resolve to schema field names. A directive on a nested selection
+  alone does not gate its parent. The initial input omits 31 field
+  references. Five operations initially select no root fields. The driver
+  rejects documents with more than eight switch variables to bound
+  enumeration.
+
+For the 953 queued roots, inspect `roots[key].overrides`. An empty map
+means no change to the initial input. A null means no tested branch
+selected the field. Two regression selectors require explicit changes.
+
+| Selector | Document | Override |
+| --- | --- | --- |
+| #728 `Query.project` | `BoardLabels` | `{"isProject":true}` |
+| #730 `Query.group` | `listProjects` | `{"useGroupBranch":true}` |
+
+Bind real fixture paths and IDs before sending any request. For example,
+the default `groupFullPath` is an empty string in `listProjects`. Selecting
+the group branch alone provides no evidence of a resolved group, access
+or persistence. The two #825 tag probes remain generated documents.
+
+Exit 0 means every referenced root had a selectable branch. Exit 1
+retains unreachable roots. Invalid inputs, a failed coercion control or
+a changed report block verification with exit 2. Source diagnostics leave
+all HTTP attempts, behavioral passes and transfer evidence at zero.

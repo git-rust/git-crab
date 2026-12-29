@@ -1,8 +1,11 @@
 const { test } = require('node:test');
+const { resolve } = require('node:path');
 const assert = require('node:assert/strict');
 const gql = require(process.env.GRAPHQL_MODULE);
 const { hasClient, projection } = require('./graphql_documents.cjs');
 const { sourceProof } = require('./graphql_imports.cjs');
+const { diagnose } = require('./graphql_variables.cjs');
+const { collectFields } = require(resolve(process.env.GRAPHQL_MODULE, 'execution/collectFields.js'));
 
 const ce = gql.buildSchema(`
   type Query { project: Project! }
@@ -41,7 +44,7 @@ test('a comment is not an Apollo local selection', () => {
     'unsupported_directive');
 });
 
-test('fragments, aliases and pagination survive projection and type validation', () => {
+test('fragments, aliases, variables and pagination survive projection and type validation', () => {
   const valid = projection(gql, ce, ce, recipe, new Set());
   assert.equal(valid.source_validation, 'valid');
   assert.equal(valid.candidate_validation, 'valid');
@@ -55,6 +58,29 @@ test('fragments, aliases and pagination survive projection and type validation',
   assert.equal(changed.candidate_validation, 'invalid');
   assert.equal(changed.source_validation, 'valid');
   assert.equal(changed.projected_sha256, valid.projected_sha256);
+  const selections = diagnose(gql, collectFields, ce, 'Card', recipe.query);
+  assert.deepEqual(selections.initial, ['Query.project']);
+  assert.deepEqual(selections.switches, []); // The directive only gates a nested selection.
+  assert.equal(selections.variables[0].default, 'true');
+
+  const typed = gql.buildSchema(`
+    enum State { READY STOPPED }
+    input Payload { names: [String!]!, state: State!, steps: [Int!]! = [1] }
+    type Query { item(input: Payload!): Boolean!, note: String }
+  `);
+  const query = `query Card($arg: Payload!, $flag: Boolean! = false) {
+    ...Details @include(if: $flag)
+    note @skip(if: $flag)
+  }
+  fragment Details on Query { alias: item(input: $arg) }`;
+  const switches = diagnose(gql, collectFields, typed, 'Card', query);
+  assert.deepEqual(switches.initial, ['Query.note']);
+  assert.deepEqual(switches.enable, { 'Query.item': { flag: true }, 'Query.note': {} });
+  assert.deepEqual(switches.rejected, { null: 5, missing: 3, scalar: 2, enum: 1, unknown_field: 1 });
+  const changedDefault = diagnose(gql, collectFields, typed, 'Card', query.replace('= false', '= true'));
+  assert.deepEqual(changedDefault.initial, ['Query.item']);
+  assert.deepEqual(changedDefault.enable['Query.note'], { flag: false });
+  assert.throws(() => diagnose(gql, collectFields, typed, 'Card', query.replace('Boolean!', 'Int!')));
   const link = proof();
   assert.equal(link.status, 'verified');
   assert.deepEqual(link.fragments, [
@@ -77,6 +103,7 @@ test('do not treat a missing subscription root as a validated operation', () => 
 test('reject a client-only directive in projected bytes', () => {
   const local = { ...recipe, query: 'query Card { project { title @client } }' };
   assert.throws(() => projection(gql, ce, ce, local, new Set()), /client selection/);
+  assert.throws(() => diagnose(gql, collectFields, ce, 'Card', local.query), /client selection/);
   assert.equal(proof({}, transmitted.replace('headline: title', 'title')).status, 'projection_changed');
   for (const invalid of ['ee/private.graphql', './absent.graphql', '../../outside.graphql', './read.graphql']) {
     assert.equal(proof({ [details]: imported[details].replace('~/shared/paging.graphql', invalid) }).status,
