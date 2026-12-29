@@ -432,6 +432,8 @@ compat.benchmark.fixtures_local	tests/compat/benchmark/fixtures_local.py	manual	
 compat.benchmark.fixtures_service	tests/compat/benchmark/fixtures_service.py	helper	0	database-exchange	fixture	python	compat.benchmark.test_fixtures_service	-
 compat.benchmark.fixtures_overlap	tests/compat/benchmark/fixtures_overlap.py	helper	0	database-exchange	fixture	python	compat.benchmark.test_fixtures_overlap	-
 compat.benchmark.test_fixtures_service	tests/compat/benchmark/test_fixtures_service.py	pr	12	database-exchange	fixture	python	-	-
+compat.benchmark.fixtures_push	tests/compat/benchmark/fixtures_push.py	helper	0	database-exchange	fixture	python	compat.benchmark.test_fixtures_push	-
+compat.benchmark.test_fixtures_push	tests/compat/benchmark/test_fixtures_push.py	pr	15	database-exchange	fixture	git,python	-	-
 compat.benchmark.test_fixtures_overlap	tests/compat/benchmark/test_fixtures_overlap.py	pr	26	database-exchange	fixture	python	-	-
 compat.benchmark.fixtures_group_share	tests/compat/benchmark/fixtures_group_share.py	helper	0	database-exchange	fixture	python	compat.benchmark.test_fixtures_group_share	-
 compat.benchmark.test_fixtures_group_share	tests/compat/benchmark/test_fixtures_group_share.py	pr	11	database-exchange	fixture	python	-	-

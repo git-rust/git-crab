@@ -2,6 +2,7 @@
 from contextlib import ExitStack
 
 import fixtures
+import fixtures_push
 import fixtures_share as share
 import ledger
 
@@ -22,7 +23,7 @@ PHASES = {
 }
 
 
-def expected(phase, *, writes=False):
+def expected(phase, *, writes=False, push=False):
     direct, inherited = PHASES[phase]
     level = max(direct or 0, inherited or 0) or None
     visible = 200 if level else 404
@@ -30,12 +31,16 @@ def expected(phase, *, writes=False):
                listed=level, private=visible, personal=404, main=visible,
                main_protected=True if level else None, main_push=level >= MAINTAINER if level else None,
                point=visible, point_protected=False if level else None, can_push=level >= DEVELOPER if level else None)
-    if writes:
+    if writes or push:
         if level and level >= DEVELOPER:
             row.update(create=201, after_create=200, delete=204, after_delete=404)
         else:
             denied = 403 if level else 404
             row.update(create=denied, after_create=404, delete=denied, after_delete=200)
+    if push:
+        allowed = bool(level and level >= DEVELOPER)
+        row.update(git_push="created" if allowed else "forbidden" if level else "hidden",
+                   git_ref=allowed, fork_push="hidden", fork_ref=False)
     return row
 
 
@@ -142,7 +147,7 @@ def observe(tenant, phase, project, team, uid):
                 point=point, point_protected=protected_point, can_push=can_push, **projects["outsider"])
 
 
-def cycle(pair, results, *, writes=False):
+def cycle(pair, results, *, writes=False, push=False):
     for tenant in pair:
         uid = tenant.ids["users"]["outsider"]
         project = tenant.project+"/members"
@@ -173,8 +178,10 @@ def cycle(pair, results, *, writes=False):
                         tenant.request("owner", "POST", path, dict(user_id=uid, access_level=level), status=201)
                         current[path] = level
                 phases[phase] = observe(tenant, phase, project, team, uid)
-                if writes:
+                if writes or push:
                     phases[phase].update(write_probe(tenant, phase))
+                if push:
+                    phases[phase].update(fixtures_push.probe(tenant, phase))
         finally:
             with ExitStack() as cleanup:
                 for path in current:
@@ -183,24 +190,29 @@ def cycle(pair, results, *, writes=False):
         tenant.check_members("private", inherited=True)
 
 
-def differences(results, *, writes=False):
+def differences(results, *, writes=False, push=False):
     ledger.fields(results, fixtures.SIDES)
     changed = []
     for side in fixtures.SIDES:
         ledger.fields(results[side], PHASES)
         for phase in PHASES:
             row = results[side][phase]
-            want = expected(phase, writes=writes)
+            want = expected(phase, writes=writes, push=push)
             ledger.fields(row, want)
             for key in ("direct", "inherited"):
                 ledger.require(ledger.encode(row[key]) == ledger.encode(want[key]), "wrong grant history")
             for key in ("private", "personal", "main", "point", "effective"):
                 ledger.require(type(row[key]) is int and 200 <= row[key] <= 599, "invalid access status")
-            if writes:
+            if writes or push:
                 for key in ("create", "delete"):
                     ledger.require(type(row[key]) is int and 200 <= row[key] <= 599, "invalid branch write status")
                 for key in ("after_create", "after_delete"):
                     ledger.require(type(row[key]) is int and row[key] in (200, 404), "incomplete owner read")
+            if push:
+                for key in ("git_push", "fork_push"):
+                    ledger.require(row[key] in ("created", "forbidden", "hidden"), "invalid Git push outcome")
+                for key in ("git_ref", "fork_ref"):
+                    ledger.require(type(row[key]) is bool, "missing Git readback")
             for key in ("level", "listed"):
                 value = row[key]
                 ledger.require(value is None or (type(value) is int and value in fixtures.LEVELS.values()),
