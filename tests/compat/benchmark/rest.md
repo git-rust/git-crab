@@ -617,6 +617,31 @@ write must use a different ID. Repeat the final 126 reads after restart.
 Captures retain verdicts, without raw responses or credentials. This
 schedule does not test successful setup for the other 41 integrations.
 
+## Registry protection rules
+
+Use `--registry-rules` for both `rest_local.py` and `rest_tag_bindings.py`.
+Run `python3 -B scripts/compat.py run compat.benchmark.test_rest_registry_rules --timeout 90`
+for the offline controls. This mode requires OpenSSL 3 to generate a
+one-day issuer in the temporary directory. The private key never leaves
+the fixture. The test only calls GitCrab's local management routes.
+It does not start a registry, push an image or prove enforcement.
+
+Check empty and populated lists, malformed and absent rule IDs, role
+denials, missing patterns, invalid levels, duplicate patterns and the
+surviving rule by numeric and encoded project path. For package and tag
+rules create a second rule, partially update the first, delete the second,
+repeat both writes and verify state again after restart. Lists are compared
+by rule ID within a family. A response missing the CE entity's project ID
+fails even when the new ID and pattern allow subsequent reads. A conflicting
+project ID blocks further writes. The CE package deletion flag defaults
+to off, so the delete level must be null in the package entity.
+
+Repository rules have a separate contract. Test creation, its duplicate
+and subsequent lists. PATCH and DELETE cover missing and malformed IDs
+and permissions only. Keep absent handlers visible as differences.
+Successful repository edits and removals, feature-on behavior and live
+comparison against CE with a supported registry are still outstanding.
+
 ## CI variables
 
 Use `--ci-variables` for both `rest_local.py` and `rest_tag_bindings.py`.
