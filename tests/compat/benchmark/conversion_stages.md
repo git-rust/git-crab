@@ -96,16 +96,36 @@ as `tools/e8/reverse/identities.sh`. The checkpoint export omits verified
 email values. CE 19.6.2 creates a direct Owner membership on each personal
 project in `app/services/projects/create_service.rb:190-197`. The Git and
 registry fixtures in `tools/e7` also grant Developer and Reporter on both
-projects. The project with protected `feature-02` must be one of these two.
+projects. Check the four project IDs in `rounds.A.state.ce.projects`
+against the repository index. Git owns the protected `feature-02`,
+CI and registry have a protected main branch each and UI has no branch rule.
 The outsider retains no grant after revocation. Require eight permanent,
 active direct grants and the same eight grants in the effective export,
 ordered by numeric project ID and username in the C locale. Report counts
 only. Empty exports, unknown or duplicate principals, pending requests and
 stale authorizations block publication of the clone.
 
-This checks consistency within the fixed input profile. The exports alone
-cannot distinguish two main-only repositories by name or prove that the
-converter restored their permissions. Recheck the target independently.
+Check the two JSON lines in `ce/issues` against the CE round A UI read,
+work item IID, origin marker and deleted IID. Both issues must belong to
+the fixture owner in the UI project and share a namespace. Only the work
+item can have events. Require 44 alternating closes and reopens by the
+owner, with increasing source IDs and times before marker creation.
+Gaps between IDs are valid. Reject conflicting commit, merge request or
+automatic closure records. Recomputing both checksums after substituting
+one event's author must still block the clone.
+
+The [E8 export](../../../tools/e8/exchange.sh) applies `AT TIME ZONE 'UTC'`
+to issue creation and update times. Event creation times already have a
+time zone in CE 19.6.2 `db/structure.sql:31400-31413`. Require offsets
+and compare instants at PostgreSQL precision. The full rows can exceed
+the 16 KiB index limit, so only `ce/issues` has a 64 KiB limit.
+
+Run `python3 -B scripts/compat.py run compat.benchmark.test_conversion_issues --timeout 90`
+for offline controls. The copy report includes only the counts
+`ui_issues` and `issue_state_events` for this check. These checks cover
+the source export. They cannot establish that it came from the SQL dump
+or that the converter restored permissions and history. Recheck the
+target independently.
 
 For the fixed round A fixture, verify both clients' LFS receipts using
 the same seed and payload length as the capacity check. Require the
