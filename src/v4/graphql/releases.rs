@@ -173,6 +173,28 @@ impl Release {
                 .and_then(|id| row.paths.get(&id).cloned());
             links.push(ReleaseAssetLink::from_data(link, path)?);
         }
+        let filtered = |collection: &str, state: &str| -> Result<Option<String>> {
+            if !project.code_visible() {
+                return Ok(None);
+            }
+            let mut url =
+                stock_shell::with_path(&app.origin, path.split('/').chain(["-", collection]))
+                    .map_err(graphql_error)?;
+            url.query_pairs_mut()
+                .append_pair("release_tag", &tag_name)
+                .append_pair("scope", "all")
+                .append_pair("state", state);
+            Ok(Some(url.to_string()))
+        };
+        let navigation = ReleaseLinks {
+            edit_url: row.editable.then(|| format!("{self_url}/edit")),
+            self_url,
+            opened_issues_url: filtered("issues", "opened")?,
+            closed_issues_url: filtered("issues", "closed")?,
+            opened_merge_requests_url: filtered("merge_requests", "opened")?,
+            merged_merge_requests_url: filtered("merge_requests", "merged")?,
+            closed_merge_requests_url: filtered("merge_requests", "closed")?,
+        };
         Ok(Self {
             id: ID(format!("gid://gitlab/Release/{}", row.id)),
             name: string(&data, "name")?,
@@ -184,15 +206,7 @@ impl Release {
             created_at: Time::millis(created_at),
             released_at: Time::millis(released_at),
             upcoming_release: data["upcoming_release"] == true,
-            links: ReleaseLinks {
-                edit_url: row.editable.then(|| format!("{self_url}/edit")),
-                self_url,
-                opened_issues_url: None,
-                closed_issues_url: None,
-                opened_merge_requests_url: None,
-                merged_merge_requests_url: None,
-                closed_merge_requests_url: None,
-            },
+            links: navigation,
             assets: ReleaseAssets {
                 count: sources.len() + links.len(),
                 sources: ReleaseSourceConnection { nodes: sources },

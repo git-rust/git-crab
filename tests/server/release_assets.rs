@@ -401,6 +401,59 @@ fn graphql_release_link_update_reuses_permissions_and_preserves_omitted_fields()
     assert_eq!(list[0]["url"], url);
 }
 
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn graphql_release_statistics_link_to_tag_and_state_for_code_readers() {
+    let dir = tempfile::tempdir().expect("test directory");
+    let db = Postgres::start(dir.path());
+    let (app, base) = serve(db.forge(), dir.path());
+    let owner = super::GitAccount::create(&db, dir.path(), &base, "owner");
+    let reporter = super::GitAccount::create(&db, dir.path(), &base, "reporter");
+    let api = super::Api::new(&base, &owner);
+    let path = release_project(api);
+    api.post(
+        &format!("{path}/members"),
+        json!({"username":"reporter","access_level":20}),
+    );
+    let tag = "stable/v1+build";
+    api.post(
+        &format!("{path}/releases"),
+        json!({"name":"extra","tag_name":tag,"ref":"main"}),
+    );
+    let check = |base: &str| {
+        for (actor, editable) in [(&owner, true), (&reporter, false)] {
+            let data = graphql(
+                super::Api::new(base, actor),
+                r#"query($tag:String!){project(fullPath:"owner/lab"){release(tagName:$tag){links{selfUrl editUrl openedIssuesUrl closedIssuesUrl openedMergeRequestsUrl mergedMergeRequestsUrl closedMergeRequestsUrl}}}}"#,
+                json!({"tag":tag}),
+            );
+            let links = &data["project"]["release"]["links"];
+            assert!(links["selfUrl"].is_string());
+            assert_eq!(links["editUrl"].is_string(), editable);
+            for (field, kind, state) in [
+                ("openedIssuesUrl", "issues", "opened"),
+                ("closedIssuesUrl", "issues", "closed"),
+                ("openedMergeRequestsUrl", "merge_requests", "opened"),
+                ("mergedMergeRequestsUrl", "merge_requests", "merged"),
+                ("closedMergeRequestsUrl", "merge_requests", "closed"),
+            ] {
+                let url = url::Url::parse(links[field].as_str().expect("filtered URL"))
+                    .expect("absolute URL");
+                assert_eq!(url.origin().ascii_serialization(), base);
+                assert_eq!(url.path(), format!("/owner/lab/-/{kind}"));
+                let pairs: std::collections::HashMap<_, _> = url.query_pairs().collect();
+                assert_eq!(pairs["scope"], "all");
+                assert_eq!(pairs["state"], state);
+                assert_eq!(pairs["release_tag"], tag);
+            }
+        }
+    };
+    check(&base);
+    drop(app);
+    let (_app, base) = serve(db.forge(), dir.path());
+    check(&base);
+}
+
 fn response_header<'a>(headers: &'a str, name: &str) -> Option<&'a str> {
     headers.lines().find_map(|line| {
         let (key, value) = line.split_once(':')?;
