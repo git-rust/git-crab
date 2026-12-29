@@ -576,28 +576,63 @@ fn missing_wiki_pages_offer_creation_only_to_writers() {
     let reader = GitAccount::create(&db, root, &base, "reader");
     let api = Api::new(&base, &owner);
     let reporter = Api::new(&base, &reader);
-    let project = api.post("/api/v4/projects", json!({"name":"manual"}));
-    let project = format!("/api/v4/projects/{}", project["id"]);
-    api.post(
-        &format!("{project}/members"),
-        json!({"user_id":reporter.get("/api/v4/user")["id"], "access_level":20}),
+    let project = api.post(
+        "/api/v4/projects",
+        json!({"name":"manual","visibility":"private"}),
     );
+    let project = format!("/api/v4/projects/{}", project["id"]);
     let browser = Browser { api, root };
     let missing = "/owner/manual/-/wikis/Unknown/Not-Here";
     let create = format!("{missing}?view=create");
-    assert_eq!(browser.location(missing, &[], 307), create);
+    let html = |viewer: Api<'_>, path: &str, expected: u16| {
+        let (status, page) = request(
+            viewer.base,
+            path,
+            &[
+                "--header",
+                &viewer.user.basic,
+                "--header",
+                "Accept: text/html",
+            ],
+        );
+        assert_eq!(status, expected);
+        page
+    };
+    assert_eq!(
+        browser.location(missing, &["--header", "Accept: text/html"], 307),
+        create
+    );
     api.post(
         &format!("{project}/wikis"),
         json!({"title":"home","content":"start"}),
     );
     let link = format!(r#"href="{create}""#);
-    for (viewer, writer) in [(api, true), (reporter, false)] {
-        let page = viewer.expect("GET", missing, None, 404);
-        assert!(article(&page).is_none());
-        assert_eq!(page.contains(&link), writer);
+    // A nonmember and a missing history route still receive the generic 404.
+    for page in [
+        html(reporter, missing, 404),
+        html(api, &format!("{missing}/history"), 404),
+    ] {
+        assert!(page.contains("404: Page not found"));
+        assert!(!page.contains("Wiki page not found"));
+        assert!(!page.contains(&link));
     }
-    let editor = article(&browser.open(&create)).expect("editor");
+    api.post(
+        &format!("{project}/members"),
+        json!({"user_id":reporter.get("/api/v4/user")["id"], "access_level":20}),
+    );
+    for (viewer, writer) in [(api, true), (reporter, false)] {
+        for page in [
+            viewer.expect("GET", missing, None, 404),
+            html(viewer, missing, 404),
+        ] {
+            assert!(page.contains("Wiki page not found"));
+            assert!(page.contains("The wiki page you requested does not exist."));
+            assert!(article(&page).is_none());
+            assert_eq!(page.contains(&link), writer);
+        }
+    }
+    let editor = article(&html(api, &create, 200)).expect("editor");
     assert_eq!(editor["slug"], "Unknown/Not-Here");
     assert_eq!(editor["persisted"], false);
-    reporter.expect("GET", &create, None, 403);
+    html(reporter, &create, 403);
 }

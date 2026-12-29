@@ -597,6 +597,9 @@ pub(crate) async fn show(
     .await?;
     if missing_article {
         *response.status_mut() = StatusCode::NOT_FOUND;
+        response
+            .extensions_mut()
+            .insert(crate::web::RenderedNotFound);
     }
     Ok(response)
 }
