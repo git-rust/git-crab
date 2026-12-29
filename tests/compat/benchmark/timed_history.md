@@ -61,6 +61,34 @@ python3 -B "$driver" --profile "$profile" "${pins[@]}" \
   Dropping one client's last timed call fails even with a recomputed receipt.
   The 80 timed samples leave p99 below the [minimum](budgets.py) of 100.
 
+## Closed-loop measurement v2
+
+The profile and fixture pins stay the same. The measurement record now
+carries `closed-loop-history-v2`. Replay older receipts with their original
+driver. Do not mix the two formats.
+
+The intended start is the barrier release for each first call and the last
+completion on that client thereafter. This closed loop has no fixed target
+arrival rate. For each phase, divide offered attempts, successful attempts
+and successful response body bytes by elapsed seconds from barrier release
+through the last completion on any client. Count no headers or warm-up
+bytes in the timed rate. A failed, late or missing request blocks the
+trial and keeps its raw evidence. The two request rates are therefore equal
+on accepted trials.
+
+For each client the following four totals add up to the phase window.
+
+- Delay includes waking after the barrier and work between requests.
+- Startup covers creating curl up to the timestamp before supplying headers.
+- Collection runs from that timestamp through process completion. This is
+  client elapsed time, including local transport overhead.
+- Idle time runs from the last completion on this client to the phase end.
+
+Replay recomputes these totals, successful bytes per client, and pooled
+nearest-rank delays, startup, collection and latency. It checks intended
+starts against the preceding completions even when all durations and
+status codes still look correct.
+
 Exit 0 validates this local run. Exit 2 indicates blocked setup, interrupted
 or mismatched work, or invalid evidence. A receipt binds the private file and
 cannot independently attest to its host. The local HTTP trial omits the paired
