@@ -7,7 +7,7 @@ import ledger
 
 SHARED = ("migrations/", "tests/compat/benchmark/", "tests/compat/db_swap/",
           "tests/fixtures/", "tools/ce/", "tools/e8/", "scripts/", ".github/")
-GLOBAL = {"Cargo.lock", "Cargo.toml", "build.rs", "tests/scenarios.tsv", "tools/ce"}
+GLOBAL = {".gitattributes", ".gitmodules", "Cargo.lock", "Cargo.toml", "build.rs", "tests/scenarios.tsv", "tools/ce"}
 
 
 def digest(data):
