@@ -323,6 +323,7 @@ fn preserves_private_issue_history_and_commit_closures_across_replay_and_restore
             .as_i64()
             .expect("internal discussion note ID");
         api.post(&format!("{issue}/notes"), json!({"body":"Local"}));
+        api.post(&format!("{issue}/notes"), json!({"body":"Local backdated"}));
         let events = api.get(&format!("{issue}/resource_state_events"));
         assert_eq!(events.as_array().unwrap().len(), 5);
         let event_ids = [0usize, 1, 2, 3, 4].map(|i| events[i]["id"].as_i64().unwrap());
@@ -338,6 +339,18 @@ fn preserves_private_issue_history_and_commit_closures_across_replay_and_restore
             event_ids,
         });
     }
+    // The later local ID has an earlier timestamp in both projects.
+    checked(std::process::Command::new("psql").args([
+        "-Xq",
+        "-v",
+        "ON_ERROR_STOP=1",
+        db.dsn.as_str(),
+        "-c",
+        "UPDATE issue_notes n SET created_at=v.stamp, updated_at=v.stamp
+         FROM (VALUES ('Local', '2026-01-01T04:05:09Z'::timestamptz),
+                      ('Local backdated', '2026-01-01T04:05:08Z'::timestamptz)) v(body,stamp)
+         WHERE n.body=v.body",
+    ]));
     let verify = |base: &str, revoked: bool| {
         for fixture in &fixtures {
             let issue = &fixture.issue;
@@ -364,10 +377,15 @@ fn preserves_private_issue_history_and_commit_closures_across_replay_and_restore
                 assert_eq!(row["confidential"], true);
                 assert_eq!(row["iid"], 7);
                 let listed = api.get(&format!("{notes}?sort=asc"));
-                assert_eq!(listed.as_array().map(Vec::len), Some(4));
+                assert_eq!(listed.as_array().map(Vec::len), Some(5));
                 assert_eq!(listed[0]["body"], "Before");
                 assert_eq!(listed[2]["body"], "After");
                 assert_eq!(listed[3]["body"], "Local");
+                assert_eq!(listed[4]["body"], "Local backdated");
+                let newest = api.get(&format!("{notes}?order_by=created_at&sort=desc&per_page=2"));
+                assert_eq!(newest, json!([listed[4], listed[3]]));
+                let edited = api.get(&format!("{notes}?order_by=updated_at&sort=desc&per_page=2"));
+                assert_eq!(edited, json!([listed[3], listed[4]]));
                 let internal = &listed[1];
                 assert_eq!(internal["id"], fixture.note_id);
                 assert_eq!(internal["noteable_id"], row["id"]);
@@ -379,14 +397,14 @@ fn preserves_private_issue_history_and_commit_closures_across_replay_and_restore
                 assert_eq!(internal["author"]["username"], "reviewer");
                 assert_eq!(internal["resolved"], true);
                 assert_eq!(internal["resolved_by"]["username"], "owner");
-                for query in ["sort=asc&page=2", "page=3", "order_by=created_at&page=3"] {
+                for query in ["sort=asc&page=2", "page=4", "order_by=created_at&page=4"] {
                     let page = api.get(&format!("{notes}?per_page=1&{query}"));
                     assert_eq!(page, json!([internal]));
                 }
                 let (edited, thread) = if fixture.name == "beta" {
-                    (4, 1)
+                    (5, 1)
                 } else {
-                    (3, 2)
+                    (4, 2)
                 };
                 let by_edit = format!("{notes}?order_by=updated_at&per_page=1&page={edited}");
                 let page = api.get(&by_edit);
@@ -491,10 +509,11 @@ fn preserves_private_issue_history_and_commit_closures_across_replay_and_restore
     api.expect("DELETE", &note, None, 204);
     import(&restored, alpha.name, alpha.source_project, &alpha.data);
     let remaining = api.get(&format!("{notes}?sort=asc"));
-    assert_eq!(remaining.as_array().map(Vec::len), Some(3));
+    assert_eq!(remaining.as_array().map(Vec::len), Some(4));
     assert_eq!(remaining[0]["body"], "Before");
     assert_eq!(remaining[1]["body"], "After");
     assert_eq!(remaining[2]["body"], "Local");
+    assert_eq!(remaining[3]["body"], "Local backdated");
     api.expect("GET", &note, None, 404);
 }
 

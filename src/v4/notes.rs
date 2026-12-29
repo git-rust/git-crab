@@ -417,7 +417,7 @@ async fn list(
         );
         // CE's notes endpoint uses ID for creation order, even for backdated notes.
         keys = if order == "created_at" {
-            format!("{source}, {keys}")
+            source
         } else {
             format!("{keys}, {source}")
         };
