@@ -625,7 +625,6 @@ async fn insert_record(
         .initial(q.squash);
     let remove_source = match q.remove_source_branch {
         Some(choice) => choice,
-        None if source_project != repo.id => false,
         None => {
             sqlx::query_scalar("SELECT remove_source_branch_after_merge FROM projects WHERE id=$1")
                 .bind(source_project)
@@ -1170,11 +1169,12 @@ pub async fn merge_for(
         ));
     }
     let foreign = review_sources::lookup(db, id).await?;
+    // A fork's saved preference cannot authorize deletion in the source project.
+    let remove_source = expected
+        .should_remove_source_branch
+        .unwrap_or(foreign.is_none() && review.remove_source_branch);
     let source_ref = if let Some(source) = &foreign {
-        if expected
-            .should_remove_source_branch
-            .unwrap_or(review.remove_source_branch)
-        {
+        if remove_source {
             return Err(WebError(
                 StatusCode::BAD_REQUEST,
                 "Automatic deletion of a fork branch is unavailable",
@@ -1275,10 +1275,7 @@ pub async fn merge_for(
     };
     let policy = crate::lfs::locks::guard_merge(repo, base, &result).await?;
     require_merge(repo, &review.target_branch, repo.permission)?;
-    let (source_op, source_receipt) = if expected
-        .should_remove_source_branch
-        .unwrap_or(review.remove_source_branch)
-    {
+    let (source_op, source_receipt) = if remove_source {
         let removable = crate::protection::may_remove_source(&repo.path, &review.source_branch)
             .map_err(internal)?;
         let marker = if removable {

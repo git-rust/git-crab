@@ -920,6 +920,73 @@ fn project_merge_request_simple_view_has_only_the_ce_fields() {
     });
 }
 
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn fork_merge_requests_snapshot_the_source_preference_without_deletion_rights() {
+    with_project(|owner, author, target| {
+        owner.post(
+            &format!("{target}/members"),
+            json!({"user_id":author.get("/api/v4/user")["id"],"access_level":20}),
+        );
+        let target_id = owner.get(target)["id"].clone();
+        let fork = author.post(&format!("{target}/fork"), json!({}));
+        let source = format!("/api/v4/projects/{}", fork["id"]);
+        let create = |branch: &str, choice: Option<bool>| {
+            author.post(
+                &format!("{source}/repository/commits"),
+                json!({
+                    "branch":branch,"start_branch":"main","commit_message":"Add work",
+                    "actions":[{"action":"create","file_path":"work","content":branch}]
+                }),
+            );
+            let mut input = json!({
+                "title":branch,"source_branch":branch,"target_branch":"main",
+                "target_project_id":target_id
+            });
+            if let Some(remove) = choice {
+                input["remove_source_branch"] = json!(remove);
+            }
+            author.post(&format!("{source}/merge_requests"), input)
+        };
+        let settings = |remove: bool| {
+            author.put(&source, json!({"remove_source_branch_after_merge":remove}));
+            owner.put(target, json!({"remove_source_branch_after_merge":!remove}));
+        };
+        settings(true);
+        let inherited = create("inherited", None);
+        let keep = create("keep", Some(false));
+        settings(false);
+        let reversed = create("reversed", None);
+
+        let list = format!("{target}/merge_requests");
+        let rows = owner.get(&list);
+        for (created, expected) in [(&inherited, true), (&keep, false), (&reversed, false)] {
+            let detail = owner.get(&format!("{list}/{}", created["iid"]));
+            let listed = rows
+                .as_array()
+                .expect("merge requests")
+                .iter()
+                .find(|row| row["iid"] == created["iid"])
+                .expect("listed fork request");
+            for row in [created, &detail, listed] {
+                assert_eq!(row["force_remove_source_branch"], expected);
+            }
+        }
+        let merge = format!("{list}/{}/merge", inherited["iid"]);
+        owner.expect(
+            "PUT",
+            &merge,
+            Some(json!({"sha":inherited["sha"], "should_remove_source_branch":true})),
+            400,
+        );
+        let merged = owner.put(&merge, json!({"sha":inherited["sha"]}));
+        assert_eq!(merged["state"], "merged");
+        assert_eq!(merged["should_remove_source_branch"], false);
+        let branch = author.get(&format!("{source}/repository/branches/inherited"));
+        assert_eq!(branch["commit"]["id"], inherited["sha"]);
+    });
+}
+
 fn merge_request(api: Api, project: &str, description: &str) -> String {
     api.post(
         &format!("{project}/repository/commits"),
