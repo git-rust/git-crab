@@ -6,11 +6,11 @@ probe() {
         SET search_path=pg_temp;
         CREATE TEMP TABLE projects(id uuid);
         CREATE TEMP TABLE feature_flag_user_list_counters(project_id uuid,last_iid bigint);
-        CREATE TEMP TABLE feature_flag_user_lists(project_id uuid,iid bigint);
+        CREATE TEMP TABLE feature_flag_user_lists(project_id uuid,iid bigint,id bigint,name text,user_xids text);
         INSERT INTO projects VALUES ('00000000-0000-0000-0000-000000000001'),('00000000-0000-0000-0000-000000000002');
         INSERT INTO feature_flag_user_list_counters VALUES
             ('00000000-0000-0000-0000-000000000001',4),('00000000-0000-0000-0000-000000000002',2147483646);
-        INSERT INTO feature_flag_user_lists VALUES ('00000000-0000-0000-0000-000000000001',4);
+        INSERT INTO feature_flag_user_lists VALUES ('00000000-0000-0000-0000-000000000001',4,9,'test','a,b');
         $1" -f tools/e8/reverse/source-list-iids.sql
 }
 reject() {
@@ -22,8 +22,17 @@ reject() {
     grep -Eq "P0001:[[:space:]]+327 $2$" <<<"$error" || { echo "Wrong refusal for $2" >&2; exit 1; }
 }
 before=$(probe '')
-changed=$(probe 'UPDATE feature_flag_user_list_counters SET last_iid=5 WHERE last_iid=4')
-[[ $before =~ ^2[|][0-9a-f]{64}$ && $changed =~ ^2[|][0-9a-f]{64}$ && $changed != "$before" ]]
+[[ $before =~ ^2[|][0-9a-f]{64}$ ]]
+changed() {
+    local after
+    after=$(probe "$1")
+    [[ $after =~ ^2[|][0-9a-f]{64}$ && $after != "$before" ]]
+}
+changed 'UPDATE feature_flag_user_list_counters SET last_iid=5 WHERE last_iid=4'
+changed 'UPDATE feature_flag_user_lists SET id=10'
+changed "UPDATE feature_flag_user_lists SET name='other'"
+changed "UPDATE feature_flag_user_lists SET user_xids='a,c'"
+changed 'DELETE FROM feature_flag_user_lists'
 reject 'UPDATE feature_flag_user_lists SET iid=2147483648' 'list IID outside the positive CE integer range'
 reject 'UPDATE feature_flag_user_lists SET iid=0' 'list IID outside the positive CE integer range'
 reject 'UPDATE feature_flag_user_list_counters SET last_iid=2147483647 WHERE last_iid>4' \

@@ -24,8 +24,10 @@ BEGIN
         RAISE EXCEPTION '327 missing list counter project';
     END IF;
 END $$;
--- Compare the exact allocation state on both copies without returning project IDs.
+-- The API addresses lists by IID, while feature flag strategies reference id.
+-- Keep names and membership private. A deleted list still reserves its counter.
 SELECT count(*),encode(sha256(convert_to(coalesce(jsonb_agg(
-    jsonb_build_array(c.project_id,c.last_iid,l.iid) ORDER BY c.project_id,l.iid),'[]')::text,'UTF8')),'hex')
+    jsonb_build_array(c.project_id,c.last_iid,l.iid,l.id,l.name,l.user_xids)
+    ORDER BY c.project_id,l.iid,l.id),'[]')::text,'UTF8')),'hex')
 FROM feature_flag_user_list_counters c LEFT JOIN feature_flag_user_lists l USING(project_id);
 COMMIT;

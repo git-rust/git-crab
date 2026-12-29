@@ -29,7 +29,9 @@ reject() {
 }
 before=$(probe '')
 deleted=$(probe 'DELETE FROM issue_review_mentions')
-[[ $before == 6 && $deleted == 6 ]]
+swapped=$(probe 'UPDATE issue_design_notes SET id=6; UPDATE issue_review_mentions SET id=5')
+[[ $before =~ ^6[|]6[|][0-9a-f]{64}$ && $deleted =~ ^6[|]5[|][0-9a-f]{64}$ ]]
+[[ $swapped =~ ^6[|]6[|][0-9a-f]{64}$ && $swapped != "$before" ]]
 reject 'UPDATE issue_design_notes SET id=2' 'ambiguous GraphQL note ID'
 reject 'UPDATE issue_review_mentions SET id=5' 'ambiguous GraphQL note ID'
 reject 'UPDATE review_comments SET legacy_graphql_id=6' 'ambiguous GraphQL note ID'

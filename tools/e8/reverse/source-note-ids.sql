@@ -30,6 +30,18 @@ BEGIN
     FROM issue_notes_id_seq JOIN pg_sequence ON seqrelid='issue_notes_id_seq'::regclass;
     IF problem IS NOT NULL THEN RAISE EXCEPTION '%', problem; END IF;
 END $$;
--- Deleted notes still reserve IDs. Compare this position across restores.
-SELECT last_value-(NOT is_called)::int AS reserved_through FROM issue_notes_id_seq;
+-- Deletion preserves the allocator position. A swap between note types can
+-- also preserve that position and every row count. Compare the ID owners.
+WITH ids(kind,id) AS (
+    SELECT 'review',id FROM review_comments
+    UNION ALL SELECT 'issue',id FROM issue_notes
+    UNION ALL SELECT 'wiki',id FROM wiki_notes
+    UNION ALL SELECT 'edit',id FROM issue_edit_events
+    UNION ALL SELECT 'design',id FROM issue_design_notes
+    UNION ALL SELECT 'mention',id FROM issue_review_mentions
+)
+SELECT (SELECT last_value-(NOT is_called)::int FROM issue_notes_id_seq) AS reserved_through,
+       count(*),encode(sha256(convert_to(coalesce(string_agg(kind||':'||id,
+           E'\n' ORDER BY kind COLLATE "C",id),''),'UTF8')),'hex')
+FROM ids;
 COMMIT;
