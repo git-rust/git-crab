@@ -280,12 +280,19 @@ fn preserves_private_issue_history_and_commit_closures_across_replay_and_restore
                 "close_after_error_tracking_resolve":false,"close_auto_resolve_prometheus_alert":false
             })
         };
+        let ordinary = |offset: i64, address: &str, body: &str| {
+            json!({"id":id+offset,"project_id":project,"author_id":1,"noteable_id":id,
+                "noteable_type":"Issue","discussion_id":address.repeat(40),"system":false,
+                "internal":false,"created_at":date,"updated_at":date,"note":body})
+        };
         let data = json!({
             "id":id,"iid":7,"project_id":project,"title":name,"author_id":1,"state":"closed",
             "confidential":true,"created_at":date,"updated_at":date,"closed_at":date,"closed_by_id":2,
-            "notes":[{"id":id+4,"project_id":project,"author_id":2,"noteable_id":id,"noteable_type":"Issue",
+            "notes":[ordinary(3,"b","Before"),
+                {"id":id+4,"project_id":project,"author_id":2,"noteable_id":id,"noteable_type":"Issue",
                 "type":"DiscussionNote","discussion_id":"a".repeat(40),"resolved_at":date,"resolved_by_id":1,
-                "system":false,"internal":true,"created_at":date,"updated_at":date,"note":format!("{name} internal")}],
+                "system":false,"internal":true,"created_at":date,"updated_at":date,"note":format!("{name} internal")},
+                ordinary(5,"c","After")],
             "resource_state_events":[event(3,2,"closed",sha.clone()),event(1,1,"closed",Value::Null),
                 event(2,2,"reopened",Value::Null),event(5,2,"closed",json!("ambiguous")),
                 event(6,1,"reopened",Value::Null),event(7,2,"closed",Value::Null)]
@@ -305,9 +312,11 @@ fn preserves_private_issue_history_and_commit_closures_across_replay_and_restore
         import(&db, name, project, &data);
         let issue = format!("{scope}/issues/7");
         let issue_id = api.get(&issue)["id"].as_i64().unwrap();
-        let note_id = api.get(&format!("{issue}/notes"))[0]["id"]
+        let thread = api.get(&format!("{issue}/discussions/{}", "a".repeat(40)));
+        let note_id = thread["notes"][0]["id"]
             .as_i64()
-            .unwrap();
+            .expect("internal discussion note ID");
+        api.post(&format!("{issue}/notes"), json!({"body":"Local"}));
         let events = api.get(&format!("{issue}/resource_state_events"));
         assert_eq!(events.as_array().unwrap().len(), 5);
         let event_ids = [0usize, 1, 2, 3, 4].map(|i| events[i]["id"].as_i64().unwrap());
@@ -328,6 +337,7 @@ fn preserves_private_issue_history_and_commit_closures_across_replay_and_restore
             let issue = &fixture.issue;
             let notes = format!("{issue}/notes");
             let note = format!("{notes}/{}", fixture.note_id);
+            let discussions = format!("{issue}/discussions");
             let events = format!("{issue}/resource_state_events");
             let event = format!("{events}/{}", fixture.event_ids[0]);
             for (user, allowed) in [
@@ -337,7 +347,7 @@ fn preserves_private_issue_history_and_commit_closures_across_replay_and_restore
             ] {
                 let api = Api::new(base, user);
                 if !allowed {
-                    for path in [issue, &notes, &note, &events, &event] {
+                    for path in [issue, &notes, &note, &discussions, &events, &event] {
                         api.expect("GET", path, None, 404);
                     }
                     continue;
@@ -347,15 +357,30 @@ fn preserves_private_issue_history_and_commit_closures_across_replay_and_restore
                 assert_eq!(row["title"], fixture.name);
                 assert_eq!(row["confidential"], true);
                 assert_eq!(row["iid"], 7);
-                let notes = api.get(&notes);
-                assert_eq!(notes.as_array().unwrap().len(), 1);
-                assert_eq!(notes[0]["id"], fixture.note_id);
-                assert_eq!(api.get(&note)["body"], notes[0]["body"]);
-                assert_eq!(notes[0]["body"], format!("{} internal", fixture.name));
-                assert_eq!(notes[0]["internal"], true);
-                assert_eq!(notes[0]["author"]["username"], "reviewer");
-                assert_eq!(notes[0]["resolved"], true);
-                assert_eq!(notes[0]["resolved_by"]["username"], "owner");
+                let listed = api.get(&format!("{notes}?sort=asc"));
+                assert_eq!(listed.as_array().map(Vec::len), Some(4));
+                assert_eq!(listed[0]["body"], "Before");
+                assert_eq!(listed[2]["body"], "After");
+                assert_eq!(listed[3]["body"], "Local");
+                let internal = &listed[1];
+                assert_eq!(internal["id"], fixture.note_id);
+                assert_eq!(internal["noteable_id"], row["id"]);
+                assert_eq!(internal["noteable_iid"], row["iid"]);
+                assert_eq!(internal["project_id"], row["project_id"]);
+                assert_eq!(api.get(&note)["body"], internal["body"]);
+                assert_eq!(internal["body"], format!("{} internal", fixture.name));
+                assert_eq!(internal["internal"], true);
+                assert_eq!(internal["author"]["username"], "reviewer");
+                assert_eq!(internal["resolved"], true);
+                assert_eq!(internal["resolved_by"]["username"], "owner");
+                for query in ["sort=asc&page=2", "sort=desc&page=3&order_by=updated_at"] {
+                    let page = api.get(&format!("{notes}?per_page=1&{query}"));
+                    assert_eq!(page, json!([internal]));
+                }
+                let page = api.get(&format!("{discussions}?per_page=1&page=2"));
+                assert_eq!(page[0]["id"], "a".repeat(40));
+                assert_eq!(page[0]["notes"][0]["id"], fixture.note_id);
+                assert_eq!(page[0]["notes"][0]["noteable_id"], fixture.issue_id);
                 let history = api.get(&events);
                 assert_eq!(history.as_array().unwrap().len(), 5);
                 for (i, (user, state)) in [
@@ -451,7 +476,11 @@ fn preserves_private_issue_history_and_commit_closures_across_replay_and_restore
     let note = format!("{notes}/{}", alpha.note_id);
     api.expect("DELETE", &note, None, 204);
     import(&restored, alpha.name, alpha.source_project, &alpha.data);
-    assert_eq!(api.get(&notes), json!([]));
+    let remaining = api.get(&format!("{notes}?sort=asc"));
+    assert_eq!(remaining.as_array().map(Vec::len), Some(3));
+    assert_eq!(remaining[0]["body"], "Before");
+    assert_eq!(remaining[1]["body"], "After");
+    assert_eq!(remaining[2]["body"], "Local");
     api.expect("GET", &note, None, 404);
 }
 
