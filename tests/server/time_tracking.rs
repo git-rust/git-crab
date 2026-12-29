@@ -200,3 +200,63 @@ fn issue_and_merge_request_time_tracking_matches_the_sidebar() {
         assert_eq!(reset["timelogs"]["nodes"][0]["timeSpent"], -4500);
     }
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn issue_timelogs_throttle_parent_touches_without_delaying_totals() {
+    let scratch = tempfile::tempdir().expect("test directory");
+    let root = scratch.path();
+    let postgres = Postgres::start(root);
+    let (_app, base) = serve(postgres.forge(), root);
+    let owner = super::GitAccount::create(&postgres, root, &base, "owner");
+    let api = super::Api::new(&base, &owner);
+    let project = api.post("/api/v4/projects", json!({"name":"timing"}));
+    let issues = format!("/api/v4/projects/{}/issues", project["id"]);
+    let issue = api.post(&issues, json!({"title":"Timed"}));
+    let path = format!("{issues}/{}", issue["iid"]);
+    let spend = format!("{path}/add_spent_time");
+    let stamp = || {
+        api.get(&path)["updated_at"]
+            .as_str()
+            .expect("timestamp")
+            .to_owned()
+    };
+    let add = |duration| api.post(&spend, json!({"duration":duration}))["total_time_spent"].clone();
+    assert_eq!(add("1h"), 3600);
+    let first = stamp();
+    assert_eq!(add("1h"), 7200);
+    assert_eq!(stamp(), first);
+
+    // Advance the age of the only issue without sleeping for a minute.
+    checked(std::process::Command::new("psql").args([
+        "-XAtq",
+        "-v",
+        "ON_ERROR_STOP=1",
+        postgres.dsn.as_str(),
+        "-c",
+        "UPDATE issues SET updated_at=now()-interval '67 seconds'",
+    ]));
+    let aged = stamp();
+    api.expect("POST", &spend, Some(json!({"duration":"-1w"})), 400);
+    assert_eq!(
+        api.get(&format!("{path}/time_stats"))["total_time_spent"],
+        7200
+    );
+    assert_eq!(stamp(), aged);
+    assert_eq!(add("1h"), 10800);
+    let touched = stamp();
+    assert!(touched > aged);
+    assert_eq!(add("-1h"), 7200);
+    assert_eq!(stamp(), touched);
+    api.expect(
+        "POST",
+        &format!("{path}/reset_spent_time"),
+        Some(json!({})),
+        200,
+    );
+    assert_eq!(stamp(), touched);
+    assert_eq!(
+        api.get(&format!("{path}/time_stats"))["total_time_spent"],
+        0
+    );
+}
