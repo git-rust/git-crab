@@ -24,7 +24,7 @@ mod dashboard;
 mod directory;
 mod settings;
 use directory::Search;
-pub(in crate::v4) use directory::{Memberships, membership_counts};
+pub(in crate::v4) use directory::membership_counts;
 
 const STATS: &str = "/admin/dashboard/stats";
 const USERS: &str = "/admin/users";

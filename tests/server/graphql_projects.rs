@@ -853,3 +853,43 @@ fn root_issue_matches_project_lookup_before_and_after_a_note() {
         "{hidden}"
     );
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn root_connections_accept_ce_filters_and_limit_user_and_topic_results() {
+    use super::deploy_keys::{api, auth_for};
+    let root = tempfile::tempdir().expect("tempdir");
+    let db = Postgres::start(root.path());
+    let owner = auth_for(&db, "listowner");
+    let _peer = auth_for(&db, "listpeer");
+    let (_app, base) = serve(db.forge(), root.path());
+    let gql = |query: &str| {
+        api(
+            &base,
+            "/api/graphql",
+            &owner,
+            "POST",
+            Some(json!({"query":query})),
+            200,
+        )
+    };
+    let response = gql(r#"{currentUser{id}
+        groups(search:"team",allAvailable:true,sort:"similarity"){count}
+        users(usernames:["listowner","listpeer"],first:1){__typename nodes{id}}
+        zero:users(usernames:["listowner"],first:0){nodes{id}}
+        topics(search:"missing",first:1){__typename nodes{id}}
+    }"#);
+    assert!(response.get("errors").is_none(), "{response}");
+    let data = &response["data"];
+    assert_eq!(
+        data["users"],
+        json!({"__typename":"UserCoreConnection","nodes":[data["currentUser"]]})
+    );
+    assert_eq!(data["zero"]["nodes"], json!([]));
+    assert_eq!(
+        data["topics"],
+        json!({"__typename":"TopicConnection","nodes":[]})
+    );
+    let counts = gql(r#"{users(usernames:["listowner"]){nodes{n:groupCount projectCount}}}"#);
+    assert!(counts.get("errors").is_some(), "{counts}");
+}

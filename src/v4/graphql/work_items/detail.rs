@@ -555,10 +555,7 @@ struct WorkItemWidgetDescription {
     task_completion_status: TaskCompletionStatus,
 }
 
-#[derive(SimpleObject)]
-struct UserCoreConnection {
-    nodes: Vec<PipelineUser>,
-}
+use super::super::UserCoreConnection;
 
 #[derive(SimpleObject)]
 struct WorkItemWidgetAssignees {

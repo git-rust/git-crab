@@ -250,6 +250,19 @@ struct GroupConnection {
     count: i64,
 }
 
+#[derive(SimpleObject)]
+struct UserCoreConnection {
+    nodes: Vec<ScheduleOwner>,
+}
+
+pub(super) fn page_size(first: Option<i32>, default: i32) -> Result<i32> {
+    let n = first.unwrap_or(default);
+    if n < 0 {
+        return Err(Error::new("first must be non-negative"));
+    }
+    Ok(n.min(100))
+}
+
 // CE Issuables::RootArguments inspects top-level filters, including false.
 // Connection pagination and archive visibility do not count as filters.
 fn has_issuable_filter(ctx: &Context<'_>) -> Result<bool> {
@@ -338,11 +351,12 @@ impl Query {
         &self,
         ctx: &Context<'_>,
         search: Option<String>,
+        first: Option<i32>,
         #[graphql(name = "organizationId")] _organization_id: Option<
             project_topics::OrganizationId,
         >,
     ) -> Result<project_topics::Topics> {
-        project_topics::search(ctx.data::<ApiRequest>()?, search).await
+        project_topics::search(ctx.data::<ApiRequest>()?, search, page_size(first, 20)?).await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -639,15 +653,56 @@ impl Query {
         &self,
         ctx: &Context<'_>,
         usernames: Option<Vec<String>>,
-    ) -> Result<super::admin_accounts::browser::Memberships> {
+        first: Option<i32>,
+    ) -> Result<UserCoreConnection> {
         let request = ctx.data::<ApiRequest>()?;
-        super::admin_accounts::browser::membership_counts(
-            &request.app,
-            &request.headers,
-            usernames.unwrap_or_default(),
+        if request.actor.is_empty() {
+            return Err(Error::new(DENIED));
+        }
+        let limit = page_size(first, 100)?;
+        let usernames = usernames.unwrap_or_default();
+        if usernames.len() > 100 {
+            return Err(Error::new("Too many users"));
+        }
+        let nodes = ctx.look_ahead().field("nodes");
+        if nodes.field("groupCount").exists() || nodes.field("projectCount").exists() {
+            let counts = super::admin_accounts::browser::membership_counts(
+                &request.app,
+                &request.headers,
+                usernames,
+                limit,
+            )
+            .await
+            .map_err(graphql_error)?;
+            return Ok(UserCoreConnection {
+                nodes: counts
+                    .into_iter()
+                    .map(|(id, username, name, groups, projects)| {
+                        let mut user = ScheduleOwner::account(&request.app, id, username, name);
+                        user.group_count = Some(groups);
+                        user.project_count = Some(projects);
+                        user
+                    })
+                    .collect(),
+            });
+        }
+        let rows: Vec<(i64, String, String)> = sqlx::query_as(
+            "SELECT api_id, username, coalesce(display_name,username) FROM accounts
+             WHERE username=ANY($1) AND NOT resource_bot ORDER BY api_id LIMIT $2",
         )
+        .bind(usernames)
+        .bind(limit)
+        .fetch_all(&request.app.db)
         .await
-        .map_err(graphql_error)
+        .map_err(|e| graphql_error(internal(e)))?;
+        Ok(UserCoreConnection {
+            nodes: rows
+                .into_iter()
+                .map(|(id, username, name)| {
+                    ScheduleOwner::account(&request.app, id, username, name)
+                })
+                .collect(),
+        })
     }
 
     async fn current_user(&self, ctx: &Context<'_>) -> Result<Option<autocomplete::CurrentUser>> {
@@ -684,6 +739,8 @@ impl Query {
         all_available: Option<bool>,
         active: Option<bool>,
         search: Option<String>,
+        // This connection exposes only count, which is independent of ordering.
+        #[graphql(name = "sort")] _sort: Option<String>,
     ) -> Result<GroupConnection> {
         let request = ctx.data::<ApiRequest>()?;
         let count = sqlx::query_scalar(
@@ -2681,6 +2738,8 @@ pub(super) struct ScheduleOwner {
     merge_request_interaction: Option<mr_list::item::UserMergeRequestInteraction>,
     #[graphql(skip)]
     status_cache: Option<pipeline_header::UserStatus>,
+    group_count: Option<i32>,
+    project_count: Option<i32>,
 }
 
 #[derive(SimpleObject)]
@@ -2764,6 +2823,8 @@ impl ScheduleOwner {
             username,
             avatar_url: Some(format!("/api/v4/users/{id}/avatar")),
             status_cache: None,
+            group_count: None,
+            project_count: None,
             email: None,
             composite_identity_enforced: false,
             user_type: pipeline_header::UserType::Human,
