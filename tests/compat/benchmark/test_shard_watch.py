@@ -230,6 +230,67 @@ class DeliveryWatch(unittest.TestCase):
         self.assertEqual(self.status()["wave"], 1)
         self.assertFalse((self.out/"wave-2.json").exists())
 
+    def final_barrier(self, offset):
+        original = watch.barrier
+
+        def delayed(folder, issued, accepted, checked):
+            original(folder, issued, accepted, checked)
+            if len(issued) == len(self.plan["waves"]):
+                self.clock = self.plan["deadline_s"] * watch.SECOND + offset
+
+        with patch.object(watch, "barrier", side_effect=delayed):
+            return self.run_watch()
+
+    def test_final_barrier_at_deadline_retains_deliveries_without_a_receipt(self):
+        with self.assertRaises(TimeoutError):
+            self.final_barrier(0)
+        status = self.status()
+        self.assertEqual(status["state"], "timeout")
+        self.assertEqual(status["wave"], len(self.plan["waves"]))
+        self.assertEqual(status["pending"], [])
+        self.assertEqual(status["unaccepted"], [])
+        self.assertEqual(len(status["deliveries"]), len(self.batches))
+        self.assertNotIn("receipt", status)
+        self.assertFalse((self.out / "ledger").exists())
+
+    def test_final_barrier_overrun_stops_before_reconciliation(self):
+        with patch.object(watch, "deliveries", wraps=watch.deliveries) as read:
+            with self.assertRaises(TimeoutError):
+                self.final_barrier(1)
+            read.assert_not_called()
+        self.assertFalse(self.status()["release"])
+
+    def test_completed_barrier_leaves_final_sealing_outside_delivery_budget(self):
+        read = watch.deliveries
+
+        def delayed(*args):
+            self.clock += watch.SECOND
+            return read(*args)
+
+        with patch.object(watch, "deliveries", side_effect=delayed):
+            result = self.final_barrier(-1)
+        self.assertEqual(result["state"], "collected")
+        self.assertEqual(self.verify(), result)
+
+    def test_digest_finishing_at_job_deadline_does_not_accept_the_file(self):
+        digest = ledger.digest
+        raw = ledger.encode(self.batches["prepare"])
+
+        def delayed(payload):
+            value = digest(payload)
+            if payload == raw:
+                self.clock = self.args[3]["prepare"]["timeout_s"] * watch.SECOND
+            return value
+
+        with patch.object(ledger, "digest", side_effect=delayed), self.assertRaises(TimeoutError):
+            self.run_watch()
+        status = self.status()
+        self.assertEqual(status["state"], "timeout")
+        self.assertEqual(status["pending"], [publication.alias("prepare")])
+        self.assertEqual(status["deliveries"], {})
+        self.assertTrue(self.path("prepare").is_file())
+        self.assertFalse((self.out / "wave-2.json").exists())
+
     def test_identical_republication_and_final_uncached_read(self):
         def worker(poll):
             self.healthy(poll)
