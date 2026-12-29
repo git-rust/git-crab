@@ -15,6 +15,7 @@ import clients
 import contributor as c
 import contributor_local as local
 import contributor_mail as notice
+import contributor_oci as registry
 import contributor_publish as publish
 import effects
 import effects_local
@@ -64,10 +65,11 @@ def history(rows, first, statuses, durable):
     return ids
 
 
-def start(fault, *, publication=False, mail=False):
+def start(fault, *, publication=False, mail=False, oci=False):
+    registry.requested(oci, oci, publication, fault)
     if mail and not publication or fault == "wrong-mail" and not mail:
         raise ValueError("mail requires publication")
-    if fault not in ("none", "wrong-issue", "wrong-mail") and not (publication and fault == "wrong-file"):
+    if fault not in ("none", "wrong-issue", "wrong-mail") and not (publication and fault in ("wrong-file", "wrong-oci")):
         raise ValueError("unapproved callback control")
     result = c.start("none")
     result.update(mode="composed_contributor_hook", outcome="blocked",
@@ -75,6 +77,8 @@ def start(fault, *, publication=False, mail=False):
     if publication:
         result["mode"] = "composed_publication_hook"
         result["hooks"]["delivered"] = {}
+    if oci:
+        result["oci"] = registry.start()
     if mail:
         result["mail"] = dict(verified=[], steps=[], requested_routes=[])
     return result
@@ -111,7 +115,8 @@ def summarize(result):
 
 
 class Observer:
-    def __init__(self, report, sink, counts, mail=None):
+    def __init__(self, report, sink, counts, mail=None, oci=None):
+        self.oci = oci
         self.mail = mail
         self.report, self.sink, self.counts = report, sink, counts
         self.durable = []
@@ -195,6 +200,8 @@ class Observer:
         if self.publisher:
             # Verify the release first. The callback stops this process on the first phase.
             self.publisher(label, journey, origin, tokens, proc, root)
+        if self.oci:
+            self.oci(label, self.publisher.publication, origin, tokens, proc)
         if self.mail:
             fault = "wrong-file" if self.report["fault"] == "wrong-mail" else "none"
             self.mail(label, journey, origin, marker(journey.merged, self.publisher.publication, fault))
@@ -235,6 +242,10 @@ def complete(result):
             notice.complete(result["mail"], hooks["delivered"]["merged"], PHASES)
             result["remaining"].remove("mail")
             result["remaining"].append("other_notifications")
+        if "oci" in result:
+            registry.complete(result["oci"], result["publication"], PHASES)
+            result["remaining"].remove("OCI")
+            result["remaining"].append("GitLab_registry")
         result["remaining"].remove("release")
         result["remaining"].remove("packages")
         result["remaining"].extend(["other_package_formats", "release_policy", "restored_publication"])
@@ -246,6 +257,8 @@ def complete(result):
 
 def run(args, result):
     result["hooks"]["sources"] = anchors(args.ce_source)
+    if "oci" in result:
+        registry.oci.verify_tools(args)
     if args.mail:
         result["mail"]["sources"] = mail_effects.sources(args.ce_source)
     if args.publication:
@@ -301,7 +314,8 @@ def run(args, result):
             mail = None
             if args.mail:
                 mail = stack.enter_context(notice.receiver(root, result["mail"], binary, env))
-            observer = Observer(result["hooks"], sink, counts, mail)
+            oci = registry.Observer(args, result["oci"], root, env) if "oci" in result else None
+            observer = Observer(result["hooks"], sink, counts, mail, oci)
             local.exercise(root, env, binary, result, observer=observer)
             # Bound the no-extra-event assertion by the final application shutdown.
             observer.queue((0, 2))
@@ -320,8 +334,15 @@ def main():
     parser.add_argument("--lfs", action="store_true", help="Include an inert attachment via the pinned git-lfs.")
     parser.add_argument("--publication", action="store_true", help="bind the event to a released package file")
     parser.add_argument("--mail", action="store_true", help="check a local mention before and after revocation")
-    parser.add_argument("--fault", choices=("none", "wrong-issue", "wrong-file", "wrong-mail"), default="none")
+    parser.add_argument("--distribution", type=Path)
+    parser.add_argument("--skopeo", type=Path)
+    parser.add_argument("--fault", choices=("none", "wrong-issue", "wrong-file", "wrong-mail", "wrong-oci"),
+                        default="none")
     args = parser.parse_args()
+    try:
+        oci = registry.requested(args.distribution, args.skopeo, args.publication, args.fault)
+    except ValueError as exc:
+        parser.error(str(exc))
     if args.mail and not args.publication or args.fault == "wrong-mail" and not args.mail:
         parser.error("use --publication with --mail and --fault wrong-mail")
     if args.fault == "wrong-file" and not args.publication:
@@ -332,7 +353,7 @@ def main():
         parser.error("use an isolated process and fresh output outside both source trees")
     os.umask(0o077)
     signal.signal(signal.SIGTERM, local.interrupt)
-    result = start(args.fault, publication=args.publication, mail=args.mail)
+    result = start(args.fault, publication=args.publication, mail=args.mail, oci=oci)
     with args.out.open("xb") as output:
         try:
             run(args, result)

@@ -57,8 +57,8 @@ history, package files and release link must pass their own checks. Expect
 exit 1 at W10 `event_to_package`. This control tests the link across the two
 observations. Inspect the complete publication and hook schedules before
 attributing that failure. The existing `wrong-issue` control fails earlier.
-These are single-engine observations, with zero component votes. CI, registry
-publication, real deployments and paired execution remain open.
+These are single-engine observations, with zero component votes. CI, the paired registry,
+real deployments and CE execution remain open.
 
 ## Check the contributor notification
 
@@ -81,3 +81,34 @@ the valid baseline file while the release and hook point to the merged
 file. Expect all four checkpoints and 17 mail requests followed by exit 1
 at W10 `mail_to_package`. This local check excludes external SMTP delivery,
 inbound mail and CE behavior.
+
+## Publish the merge artifact as a local OCI image
+
+Use the private [W08O tools and SHA-256 pins](oci_local.md). Add the following
+arguments to the first command, optionally with `--mail`.
+
+```sh
+--publication --distribution "$TOOLS/docker-registry" --skopeo "$TOOLS/skopeo"
+```
+
+Both executables are required together. The developer pushes one inert
+image to the private project's registry under the tag `merged`. Its single
+layer contains the same bytes as the published package. Its configuration
+names the merge commit. The image never runs. Distribution serves the same
+private store in four fresh processes, one per callback checkpoint. Only
+the loopback GitCrab issuer provides credentials. The owner reads the
+manifest by tag and digest, checks complete blobs and ranges, pulls by
+digest through a fresh Skopeo home and compares the project REST listing
+and tag metadata. The repository ID and manifest digest must stay fixed.
+
+A fresh developer grant must allow reads twice before removal. After removal
+and again after another GitCrab restart, fresh grants must deny both reads
+and upload initiation. The owner checks the original bytes after each pair
+of denials. This leaves previously issued tokens untested.
+
+With `--fault wrong-oci` the developer pushes a valid image of the baseline
+file under the correct commit label. All four registry and publication
+checkpoints should complete, followed by exit 1 at W08O `oci_to_package`.
+The report retains status codes, digests, the synthetic repository ID and
+phase outcomes. This local Distribution run gives no GitLab Registry,
+deployment, CI or paired compatibility credit.
