@@ -332,6 +332,8 @@ compat.benchmark.test_rest_file_head	tests/compat/benchmark/test_rest_file_head.
 compat.benchmark.test_rest_statuses	tests/compat/benchmark/test_rest_statuses.py	pr	10	benchmark-rest	fixture	python	-	-
 compat.benchmark.rest_badges	tests/compat/benchmark/rest_badges.py	helper	0	benchmark-rest	fixture	python	compat.benchmark.test_rest_badges	-
 compat.benchmark.test_rest_badges	tests/compat/benchmark/test_rest_badges.py	pr	12	benchmark-rest	fixture	python	-	-
+compat.benchmark.rest_boards	tests/compat/benchmark/rest_boards.py	helper	0	benchmark-rest	fixture	python	compat.benchmark.test_rest_boards	-
+compat.benchmark.test_rest_boards	tests/compat/benchmark/test_rest_boards.py	pr	16	benchmark-rest	fixture	python	-	-
 compat.benchmark.rest_milestones	tests/compat/benchmark/rest_milestones.py	helper	0	benchmark-rest	fixture	python	compat.benchmark.test_rest_milestones	-
 compat.benchmark.test_rest_milestones	tests/compat/benchmark/test_rest_milestones.py	pr	14	benchmark-rest	fixture	python	-	-
 compat.benchmark.rest_labels	tests/compat/benchmark/rest_labels.py	helper	0	benchmark-rest	fixture	python	compat.benchmark.test_rest_labels	-
