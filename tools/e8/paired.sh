@@ -80,7 +80,7 @@ jq -e '.error=="" and .rounds.B==null and .rounds.A!=null and
 E7_LABEL=$(jq -er .run_id "$E8_A")
 export E7_LABEL
 [[ $E7_LABEL =~ ^e7[a-f0-9]{8}$ ]]
-(cd "$CHECKPOINT" && sha256sum --quiet -c SHA256SUMS && cd direct && sha256sum --quiet -c SHA256SUMS)
+e8_verify_checkpoint "$CHECKPOINT" "$E8_A"
 export PGHOST=$FBASE PGPORT=18559 PGUSER=bench PGDATABASE=postgres
 export CE_REVERSE_CREDS=$FBASE/creds.json E8_SLOT=b
 mkdir -m700 "$FBASE"
@@ -128,7 +128,7 @@ echo "$E8_CONVERSION_MS" > "$E8_LAB/transfer.ms"
 for dir in "$FBASE" "$E8_OUTPUT"; do
     jq -e '.complete and .reconciled and .restarted and .original_isolated' "$dir/proof.json" >/dev/null
 done
-(cd "$CHECKPOINT" && sha256sum --quiet -c SHA256SUMS && cd direct && sha256sum --quiet -c SHA256SUMS)
+e8_verify_checkpoint "$CHECKPOINT" "$E8_A"
 unset E8_PAIRED PGHOST PGPORT PGUSER PGDATABASE E7_CE_CREDS E8_MANIFEST E8_CHECKPOINT
 export E7_RUN=$E8_LAB/b
 bash tools/e8/resume.sh

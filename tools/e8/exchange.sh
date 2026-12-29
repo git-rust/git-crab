@@ -501,6 +501,25 @@ e8_hash_checkpoint() (
     sha256sum ./*.tar ce/* fence/{queues,watermark} "${receipts[@]}" > SHA256SUMS
 )
 
+# A queue's jobs and scores can stay the same while its Redis counters change.
+# Bind both manifests to round A before trusting any locally recomputed hashes.
+e8_verify_checkpoint() {
+    local dir=$1
+    jq -se --rawfile files "$dir/SHA256SUMS" --rawfile sql "$dir/direct/SHA256SUMS" '
+        def matches($raw):
+            all(.[]; type=="string" and test("^[0-9a-f]{64}$")) and
+            ((to_entries|map(.value+"  "+.key)|sort)==($raw|split("\n")|map(select(length>0))|sort));
+        select(length==1) | .[0].exchange as $e |
+        ($e.checkpoint.sha256 | has("./ce.tar") and has("./forge.tar") and has("./ce-registry.tar")
+            and has("fence/queues") and has("fence/watermark") and matches($files)) and
+        ({"ce.sql":$e.ce_to_forge.direct.source_sha256,
+          "forge.sql":$e.forge_to_ce.direct.source_sha256} | matches($sql))' "$2" >/dev/null || {
+        echo 'Checkpoint manifests differ from round A.' >&2
+        return 1
+    }
+    (cd "$dir" && sha256sum --strict --quiet -c SHA256SUMS && cd direct && sha256sum --strict --quiet -c SHA256SUMS)
+}
+
 e8_snapshot() {
     local dir=$E8_CHECKPOINT
     bash tools/e8/fence.sh --stop-synthetic "$dir/fence"

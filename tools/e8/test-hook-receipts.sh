@@ -9,7 +9,48 @@ trap 'rm -rf -- "$E7_RUN"' EXIT
 export E7_SIDE=forge E7_ROOT=$E7_RUN/forge E8_PAIRED=1 E8_REPLAY=0
 E8_CHECKPOINT=$E7_RUN/checkpoint
 mkdir -p "$E7_ROOT" "$E8_CHECKPOINT"/{ce,fence}
-touch "$E8_CHECKPOINT"/{forge.tar,ce/issues,fence/queues,fence/watermark}
+touch "$E8_CHECKPOINT"/{ce.tar,ce-registry.tar,forge.tar,ce/issues,fence/queues,fence/watermark}
+
+check_binding() (
+    cd "$E8_CHECKPOINT" || exit 1
+    mkdir direct
+    echo ce > direct/ce.sql
+    echo forge > direct/forge.sql
+    (cd direct && sha256sum ce.sql forge.sql > SHA256SUMS)
+    jq -n --rawfile hashes SHA256SUMS --arg ce "$(sha256sum <direct/ce.sql)" \
+        --arg forge "$(sha256sum <direct/forge.sql)" '
+        .exchange.checkpoint.sha256=($hashes|split("\n")|map(select(length>0)|split("  "))|
+            map({key:.[1],value:.[0]})|from_entries) |
+        .exchange.ce_to_forge.direct.source_sha256=$ce[:64] |
+        .exchange.forge_to_ce.direct.source_sha256=$forge[:64]' > A.json
+    e8_verify_checkpoint "$PWD" A.json
+    cp SHA256SUMS original
+    cp direct/SHA256SUMS direct/original
+    local file
+    shopt -s nullglob
+    for file in ./ce.tar ./forge.tar fence/queues direct/ce.sql direct/forge.sql forge-deliveries.json; do
+        [[ -f $file ]] || continue
+        mv "$file" saved
+        # A stale copy can have a self-consistent manifest but different Redis counters.
+        echo changed > "$file"
+        sha256sum ./*.tar ce/* fence/{queues,watermark} forge-*.json > SHA256SUMS
+        (cd direct && sha256sum ce.sql forge.sql > SHA256SUMS)
+        if e8_verify_checkpoint "$PWD" A.json 2>/dev/null; then
+            echo "Accepted a replacement $file with refreshed digests" >&2
+            exit 1
+        fi
+        mv saved "$file"
+        cp original SHA256SUMS
+        cp direct/original direct/SHA256SUMS
+    done
+    grep -v '  ./ce.tar$' original > SHA256SUMS
+    if e8_verify_checkpoint "$PWD" A.json >/dev/null 2>&1; then exit 1; fi
+    cat original original > SHA256SUMS
+    if e8_verify_checkpoint "$PWD" A.json >/dev/null 2>&1; then exit 1; fi
+    cp original SHA256SUMS
+    echo changed > ./ce.tar
+    if e8_verify_checkpoint "$PWD" A.json >/dev/null 2>&1; then exit 1; fi
+)
 
 receive() {
     local kind=$1 project=$2 key=$3 body=$4 digest change
@@ -60,11 +101,13 @@ e8_hash_checkpoint
     jq -e 'map([.object_kind,.object_id,.project_id,.commit_sha])==
         [["issue_hooks",7,11,null],["push_hooks",13,13,("a"*40)]]' forge-deliveries.json >/dev/null
 )
+check_binding
 E8_PAIRED=0
 E8_CHECKPOINT=$E7_RUN/unpaired
 mkdir -p "$E8_CHECKPOINT"/{ce,fence}
-touch "$E8_CHECKPOINT"/{forge.tar,ce/issues,fence/queues,fence/watermark}
+touch "$E8_CHECKPOINT"/{ce.tar,ce-registry.tar,forge.tar,ce/issues,fence/queues,fence/watermark}
 e8_hash_checkpoint
 [[ ! -e $E8_CHECKPOINT/forge-deliveries.json ]]
 (cd "$E8_CHECKPOINT" && sha256sum --quiet -c SHA256SUMS)
+check_binding
 echo 'Verified both private webhook receipts and the unpaired checkpoint format.'
