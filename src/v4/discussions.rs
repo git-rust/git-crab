@@ -1,7 +1,8 @@
 use super::{
     Page, Pagination, Project, bad_request, groups,
+    input::WriteResult,
     issues::{self, Context},
-    lifecycle, merge_request_access, notes, review_changes,
+    lifecycle, merge_request_access, notes, parameter_error, review_changes,
 };
 use crate::{
     App,
@@ -12,7 +13,8 @@ use crate::{
 };
 use axum::{
     Json, Router,
-    extract::{OriginalUri, Path, Query, State},
+    body::HttpBody,
+    extract::{FromRequest, OriginalUri, Path, Query, Request, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::get,
@@ -311,21 +313,41 @@ async fn one(
     discussion(&mut tx, review, &thread, ctx.project.api_id, iid).await
 }
 
-#[derive(Deserialize)]
+// CE validates an omitted payload as an empty parameter set. Nonempty
+// requests still use Axum's content type, size and JSON checks.
+struct DiscussionParams<T>(T);
+
+impl<S: Send + Sync, T: serde::de::DeserializeOwned + Default> FromRequest<S>
+    for DiscussionParams<T>
+{
+    type Rejection = Response;
+
+    async fn from_request(request: Request, state: &S) -> Result<Self, Self::Rejection> {
+        if request.body().is_end_stream() {
+            return Ok(Self(T::default()));
+        }
+        let Json(params) = Json::<T>::from_request(request, state)
+            .await
+            .map_err(IntoResponse::into_response)?;
+        Ok(Self(params))
+    }
+}
+
+#[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Start {
-    body: String,
+    body: Option<String>,
     position: Option<Value>,
 }
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Reply {
-    body: String,
+    body: Option<String>,
 }
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Resolution {
-    resolved: bool,
+    resolved: Option<bool>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -553,12 +575,15 @@ async fn create(
     State(app): State<App>,
     headers: HeaderMap,
     Path((id, iid)): Path<(String, i64)>,
-    Json(mut input): Json<Start>,
-) -> WebResult<Response> {
+    DiscussionParams(mut input): DiscussionParams<Start>,
+) -> WriteResult<Response> {
     let ctx = Context::load(&app, &headers, &id).await?;
+    let body = input
+        .body
+        .ok_or_else(|| parameter_error("body is missing"))?;
     let path = app.repos.join(format!("{}.git", ctx.project.id));
     let _policy = crate::discussion_policy::guard(&path, false).await?;
-    issues::validate_text(&input.body, 4096, true)?;
+    issues::validate_text(&body, 4096, true)?;
     let mut conn = app.db.acquire().await.map_err(internal)?;
     let p = parent(&mut conn, &ctx, iid).await?;
     drop(conn);
@@ -579,7 +604,7 @@ async fn create(
         p.id,
         &thread,
         &ctx.actor,
-        &input.body,
+        &body,
         input.position.as_ref(),
     )
     .await?;
@@ -672,17 +697,20 @@ async fn reply(
     State(app): State<App>,
     headers: HeaderMap,
     Path((id, iid, thread)): Path<(String, i64, String)>,
-    Json(input): Json<Reply>,
-) -> WebResult<(StatusCode, Json<Value>)> {
+    DiscussionParams(input): DiscussionParams<Reply>,
+) -> WriteResult<(StatusCode, Json<Value>)> {
     let ctx = Context::load(&app, &headers, &id).await?;
+    let body = input
+        .body
+        .ok_or_else(|| parameter_error("body is missing"))?;
     let path = app.repos.join(format!("{}.git", ctx.project.id));
     let _policy = crate::discussion_policy::guard(&path, false).await?;
-    issues::validate_text(&input.body, 4096, true)?;
+    issues::validate_text(&body, 4096, true)?;
     let mut conn = app.db.acquire().await.map_err(internal)?;
     let review = parent(&mut conn, &ctx, iid).await?.id;
     drop(conn);
     let mut tx = editor(&app, &headers, &ctx.project, &ctx.actor, review).await?;
-    let nid = publish_reply(&app, &mut tx, &ctx, review, iid, &thread, &input.body).await?;
+    let nid = publish_reply(&app, &mut tx, &ctx, review, iid, &thread, &body).await?;
     let value =
         note(&mut tx, review, &thread, nid)
             .await?
@@ -710,14 +738,17 @@ async fn resolve(
     State(app): State<App>,
     headers: HeaderMap,
     Path((id, iid, thread)): Path<(String, i64, String)>,
-    Json(input): Json<Resolution>,
-) -> WebResult<Response> {
+    DiscussionParams(input): DiscussionParams<Resolution>,
+) -> WriteResult<Response> {
     let ctx = Context::load(&app, &headers, &id).await?;
+    let resolved = input
+        .resolved
+        .ok_or_else(|| parameter_error("resolved is missing"))?;
     let path = app.repos.join(format!("{}.git", ctx.project.id));
     let _policy = crate::discussion_policy::guard(&path, false).await?;
     let mut tx = app.db.begin().await.map_err(internal)?;
     let p = parent(&mut tx, &ctx, iid).await?;
-    set_resolved(&mut tx, &ctx, &p, &thread, input.resolved).await?;
+    set_resolved(&mut tx, &ctx, &p, &thread, resolved).await?;
     let out = discussion(&mut tx, p.id, &thread, ctx.project.api_id, iid).await?;
     tx.commit().await.map_err(internal)?;
     Ok(out)
