@@ -10,6 +10,7 @@ import sys
 import tempfile
 
 import fixtures
+import fixtures_bot
 import fixtures_expiry
 import fixtures_share
 import ledger
@@ -132,7 +133,7 @@ def cycle_differences(cycle):
     return differences
 
 
-def report(graph, access, binary_sha256, cycle=None, share=None, expiry=None):
+def report(graph, access, binary_sha256, cycle=None, share=None, expiry=None, bot=None):
     differences = fixtures.access_differences(graph, access)
     record = dict(format_version=1, paired=False, behavioral_passes=0, engine="gitcrab", instances=2,
                   binary_sha256=binary_sha256, profile=graph["profile"], seed=graph["seed"], shard=graph["shard"],
@@ -148,6 +149,10 @@ def report(graph, access, binary_sha256, cycle=None, share=None, expiry=None):
         ledger.require(cycle is None and share is None, "choose one access cycle")
         differences.extend(fixtures_expiry.differences(expiry))
         record.update(format_version=4, expiry_cycle=expiry)
+    if bot is not None:
+        ledger.require(cycle is None and share is None and expiry is None, "choose one access cycle")
+        differences.extend(fixtures_bot.differences(bot))
+        record.update(format_version=5, bot_cycle=bot)
     return dict(record, differences=differences, outcome="difference" if differences else "local_match")
 
 
@@ -173,7 +178,10 @@ def verify(args):
     expiry = record["expiry_cycle"] if args.expiry_cycle else None
     if args.expiry_cycle:
         ledger.require(isinstance(expiry, dict), "missing expiry cycle")
-    expected = report(graph, record["access"], args.binary_sha256, cycle, share, expiry)
+    bot = record["bot_cycle"] if args.bot_cycle else None
+    if args.bot_cycle:
+        ledger.require(isinstance(bot, dict), "missing bot cycle")
+    expected = report(graph, record["access"], args.binary_sha256, cycle, share, expiry, bot)
     if not expected["differences"]:
         ledger.hexadecimal(record["observed_sha256"])
         ledger.hexadecimal(record["repository_sha256"])
@@ -201,15 +209,18 @@ def run(args):
     expiry = {} if args.expiry_cycle else None
     if expiry is not None:
         options["after_access"] = lambda pair: fixtures_expiry.cycle(pair, expiry)
+    bot = {} if args.bot_cycle else None
+    if bot is not None:
+        options["after_access"] = lambda pair: fixtures_bot.cycle(pair, bot)
     try:
         with installation(binary) as left, installation(binary) as right:
             result = fixtures.provision(left, right, seed=args.seed, profile=args.profile, shard=args.shard, **options)
     except fixtures.AccessMismatch as error:
-        if cycle is None and share is None and expiry is None:
+        if cycle is None and share is None and expiry is None and bot is None:
             raise
-        return report(error.graph, error.access, args.binary_sha256, cycle, share, expiry)
+        return report(error.graph, error.access, args.binary_sha256, cycle, share, expiry, bot)
     graph = result["graph"]
-    record = report(graph, result["access"], args.binary_sha256, cycle, share, expiry)
+    record = report(graph, result["access"], args.binary_sha256, cycle, share, expiry, bot)
     if not record["differences"]:
         record.update(success(graph, result))
     return record
@@ -225,6 +236,7 @@ def main():
     cycle = parser.add_mutually_exclusive_group()
     cycle.add_argument("--admin-cycle", action="store_true", help="require fresh nonmember grant and revocation probes")
     cycle.add_argument("--share-cycle", action="store_true", help="check a shared project, blocking and revocation")
+    cycle.add_argument("--bot-cycle", action="store_true", help="compare project and group bot access after rotation")
     cycle.add_argument("--expiry-cycle", action="store_true", help="expire and renew a direct project grant in UTC")
     parser.add_argument("--profile", choices=tuple(fixtures.PROFILES), default="small")
     parser.add_argument("--seed", type=int, required=True)
@@ -249,7 +261,7 @@ def main():
         return 1
     except fixtures.FixtureError as error:
         print(f"GitCrab-only fixture blocked ({error})", file=sys.stderr)
-        return 2 if args.verify or args.admin_cycle or args.share_cycle or args.expiry_cycle else 1
+        return 2 if args.verify or args.admin_cycle or args.share_cycle or args.expiry_cycle or args.bot_cycle else 1
     except (Exception, KeyboardInterrupt) as error:
         print(f"GitCrab-only lab blocked ({type(error).__name__})", file=sys.stderr)
         return 2

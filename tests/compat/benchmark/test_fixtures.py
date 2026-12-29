@@ -426,7 +426,8 @@ class TestPair(unittest.TestCase):
     def test_local_diagnostic_never_credits_a_ce_pair(self):
         binary = Path(__file__)
         args = SimpleNamespace(binary=binary, binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),
-                               profile="small", seed=35, shard=0, admin_cycle=False, share_cycle=False, expiry_cycle=False)
+                               profile="small", seed=35, shard=0, admin_cycle=False, share_cycle=False, expiry_cycle=False,
+                               bot_cycle=False)
         result = self.run_pair()
         with patch.object(fixtures_local, "installation", side_effect=[nullcontext(self.a), nullcontext(self.b)]), \
                 patch.object(fixtures, "provision", return_value=result) as provision:
