@@ -1,9 +1,11 @@
 """Read-only checks on intentionally divergent disposable schemas."""
+import json
 import os
 from pathlib import Path
 import tempfile
 import unittest
 
+from lab_driver import runtime_probe, sqlx_digest
 import schema
 from snapshot import cluster, sql
 
@@ -21,6 +23,77 @@ class PostgreSQL(unittest.TestCase):
             INSERT INTO projects DEFAULT VALUES;
             INSERT INTO issues VALUES (1,1,'one'),(2,1,'two');
         """)
+
+    def test_origin_inventory_uses_the_installed_migration_tables(self):
+        sql(self.env, """ALTER TABLE projects ALTER COLUMN id DROP IDENTITY;
+                         ALTER TABLE projects ALTER COLUMN id TYPE uuid USING lpad(id::text,32,'0')::uuid;
+                         CREATE TABLE schema_migrations(version varchar);
+                         INSERT INTO schema_migrations VALUES ('20260101000000');
+                         CREATE TABLE _sqlx_migrations(version bigint, success boolean,
+                            checksum bytea DEFAULT decode(repeat('01',48),'hex'));
+                         INSERT INTO _sqlx_migrations VALUES (1,true),(2,false);""")
+        ce = json.loads(sql(self.env, runtime_probe.CE_QUERY))
+        rust = json.loads(sql(self.env, runtime_probe.NATIVE_QUERY))
+        self.assertEqual(ce["cluster_sha256"], rust["cluster_sha256"])
+        with tempfile.TemporaryDirectory(prefix="s02-other-") as tmp, cluster(Path(tmp)) as other:
+            identity = sql(other, "SELECT " + runtime_probe.CLUSTER).decode().strip()
+            self.assertRegex(identity, r"^[0-9a-f]{64}$")
+            self.assertNotEqual(identity, ce["cluster_sha256"])
+        self.assertEqual((ce["migrations"], ce["latest"]), (1, "20260101000000"))
+        self.assertEqual((rust["migrations"], rust["latest"]), (2, "2"))
+        self.assertIn("plpgsql", rust["extensions"])
+        self.assertEqual(rust["project_id_type"], "uuid")
+        item = dict(origin="rust", postgres=rust, ssh=True, services={}, readiness={"database": True, "storage": True})
+        with self.assertRaises(ValueError):
+            runtime_probe.verify(item, "rust")
+        sql(self.env, "UPDATE _sqlx_migrations SET success=true WHERE version=2")
+        item["postgres"] = json.loads(sql(self.env, runtime_probe.NATIVE_QUERY))
+        runtime_probe.verify(item, "rust")
+
+    def test_main_extension_requirements_on_a_fresh_catalog(self):
+        sql(self.env, """CREATE TABLE schema_migrations(version varchar);
+                         INSERT INTO schema_migrations VALUES ('20260101000000');
+                         CREATE EXTENSION btree_gist;
+                         CREATE EXTENSION pg_trgm;
+                         CREATE EXTENSION amcheck;""")
+        # The disposable cluster uses another database name. Exercise the real
+        # catalog check without presenting this synthetic schema as GitLab.
+        pg = json.loads(sql(self.env, runtime_probe.CE_QUERY))
+        runtime_probe.verify_catalog(pg, "ce")
+        sql(self.env, "DROP EXTENSION btree_gist")
+        with self.assertRaises(ValueError):
+            runtime_probe.verify_catalog(json.loads(sql(self.env, runtime_probe.CE_QUERY)), "ce")
+
+    def test_projects_must_be_a_persistent_table_with_a_required_id(self):
+        sql(self.env, """CREATE TABLE schema_migrations(version varchar);
+                         INSERT INTO schema_migrations VALUES ('20260101000000');
+                         ALTER TABLE projects RENAME TO saved_projects;""")
+        for statement, kind in (("CREATE VIEW projects AS SELECT * FROM saved_projects", "VIEW"),
+                                ("CREATE UNLOGGED TABLE projects(id bigint NOT NULL)", "TABLE"),
+                                ("CREATE TABLE projects(id bigint)", "TABLE"),
+                                ("CREATE TABLE projects(name text)", "TABLE")):
+            sql(self.env, statement)
+            with self.subTest(statement=statement):
+                self.assertIs(json.loads(sql(self.env, runtime_probe.CE_QUERY))["projects"], False)
+            sql(self.env, "DROP " + kind + " projects")
+        sql(self.env, "ALTER TABLE saved_projects RENAME TO projects")
+        self.assertIs(json.loads(sql(self.env, runtime_probe.CE_QUERY))["projects"], True)
+
+    def test_origin_sqlx_digest_matches_the_checked_out_migration_blobs(self):
+        revision = schema.git(schema.ROOT, "rev-parse", "HEAD").decode().strip()
+        expected = schema.native_sources(revision)
+        values = ",".join(f"({v},true,decode('{expected[v]['sha384']}','hex'))" for v in sorted(expected, reverse=True))
+        sql(self.env, "CREATE TABLE _sqlx_migrations(version bigint PRIMARY KEY, success boolean, checksum bytea);"
+            + "INSERT INTO _sqlx_migrations VALUES " + values)
+        pin = sqlx_digest(revision)
+        pg = json.loads(sql(self.env, runtime_probe.NATIVE_QUERY))
+        self.assertEqual(pg["sqlx_sha256"], pin)
+        sql(self.env, "UPDATE _sqlx_migrations SET checksum=decode(repeat('ff',48),'hex') WHERE version=1")
+        changed = json.loads(sql(self.env, runtime_probe.NATIVE_QUERY))
+        self.assertEqual((pg["migrations"], pg["latest"]), (changed["migrations"], changed["latest"]))
+        self.assertNotEqual(changed["sqlx_sha256"], pin)
+        sql(self.env, "UPDATE _sqlx_migrations SET checksum=NULL WHERE version=1")
+        self.assertIs(json.loads(sql(self.env, runtime_probe.NATIVE_QUERY))["successful"], False)
 
     def test_sqlx_checksum_change_in_fixture(self):
         expected = {1: dict(sha384="01"*48)}

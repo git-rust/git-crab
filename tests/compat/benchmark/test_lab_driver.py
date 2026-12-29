@@ -15,13 +15,24 @@ import lab_driver as driver
 import compare
 import lab
 from test_compare import copy_witness
+from test_runtime_probe import receipt, worker_receipt
 
 
 CID = "b" * 64
 REV = "a" * 40
 
 
-class Fixture(unittest.TestCase):
+def git_tools():
+    return {"git": dict(version="2.40", sha256="1"*64),
+            "ssh": dict(version="9.2p1", sha256="2"*64),
+            "ssh-keygen": dict(version="9.2p1", sha256="3"*64)}
+
+
+def pg_tools():
+    return {tool: dict(version="17.3", sha256=str(i)*64) for i, tool in enumerate(driver.PG_TOOLS, 1)}
+
+
+class Laboratory(unittest.TestCase):
     def setUp(self):
         directory = self.enterContext(tempfile.TemporaryDirectory())
         self.root = Path(directory).resolve()
@@ -39,9 +50,14 @@ class Fixture(unittest.TestCase):
         self.args = ["--candidate", REV, "--binary", str(self.root / "binary"), "--binary-sha256",
                      CID, "--ce-source", str(self.ce)]
         self.enterContext(patch.object(driver, "check_capacity", return_value=None))
-        self.enterContext(patch.object(driver, "check_runtime", return_value=None))
+        self.pg = self.enterContext(patch.object(driver, "pg_clients", side_effect=lambda env: pg_tools()))
+        self.tools = self.enterContext(patch.object(driver, "git_clients", side_effect=lambda env: git_tools()))
+        self.enterContext(patch.object(driver, "check_runtime", side_effect=lambda env, facts: facts.update(
+            clients=dict(git="2.40", postgres="17.3", initdb="17.3", pg_dump="17.3", pg_isready="17.3", psql="17.3"))))
         self.enterContext(patch.object(driver, "check_engine", return_value=None))
-        self.sources = self.enterContext(patch.object(driver, "check_sources", return_value=None))
+        self.enterContext(patch.object(driver, "sqlx_digest", return_value="e"*64))
+        self.sources = self.enterContext(patch.object(driver, "check_sources",
+                                         side_effect=lambda args, env, facts: facts.update(sqlx_sha256="e"*64)))
 
     def engine(self, command, *args, **kwargs):
         if command == "run":
@@ -78,8 +94,10 @@ class Fixture(unittest.TestCase):
         self.assertNotIn("HTTPS_PROXY", env)
         self.assertNotIn("PGPASSWORD", env)
         self.assertEqual(env["DOCKER_HOST"], driver.LOCAL)
+        self.assertEqual(env["SWAP_SQLX_SHA256"], "e"*64)
+        self.assertEqual(env["SWAP_POSTGRES_VERSION_NUM"], "170003")
         evidence = Path(command[command.index("--out") + 1])
-        evidence.mkdir()
+        evidence.mkdir(mode=0o700)
         with patch.dict(os.environ, env, clear=True), self.lab.clean():
             cases = driver.plan(100)["cases"]
             runs = {}
@@ -89,15 +107,20 @@ class Fixture(unittest.TestCase):
                 for name in labels:
                     runs[name] = dict(started=True, phase=phase, cases=dict.fromkeys(cases[phase], response),
                                       metrics=dict(samples=100, failures=0))
+                    if phase == "seed":
+                        runs[name]["runtime"] = dict(receipt(name), workers=worker_receipt(name))
                     if phase == "replay":
                         runs[name]["witness"] = copy_witness(name)
             runs["C"]["probes"] = dict(read=["transaction completed"], write=["transaction completed"])
-            raw = dict(gitcrab=REV, binary_sha256=CID, ce=lab.PIN, image=lab.IMAGE, version="19.6.2",
+            raw = dict(gitcrab=REV, binary_sha256=self.args[self.args.index("--binary-sha256")+1],
+                       origin_label=self.lab.label, ce=lab.PIN, image=lab.IMAGE, version="19.6.2",
                        expected=cases, source_dirty=False, schemas="CE 19.6.2 + projections", runs=runs)
             driver.save(evidence / "results.json", raw)
             result = compare.report(raw, evidence)
         return int(not result["passed"]), False
 
+
+class Fixture(Laboratory):
     def test_plan_and_preflight_never_start_a_lab(self):
         with patch.object(driver.socket, "socket", side_effect=AssertionError) as create_socket:
             self.assertEqual(self.cli("plan"), self.cli("plan"))
@@ -109,6 +132,7 @@ class Fixture(unittest.TestCase):
 
     def test_preflight_blockers_are_preserved_without_raw_output(self):
         self.sources.side_effect = ValueError("private-local-config")
+        driver.check_runtime.side_effect = None
         driver.check_runtime.return_value = "missing_postgres"
         code, result = self.cli()
         self.assertEqual(code, 2)
@@ -135,6 +159,64 @@ class Fixture(unittest.TestCase):
             self.assertEqual(self.cli(out=out)[0], 2)
         self.assertFalse(list(self.out.iterdir()))
         self.sources.assert_not_called()
+
+    def test_missing_database_fingerprint_stops_before_launch(self):
+        self.pg.side_effect = OSError("private path")
+        code, status = self.cli()
+        self.assertEqual((code, status["blockers"]), (2, ["pg_clients_probe"]))
+        self.popen.assert_not_called()
+        self.docker.assert_not_called()
+        self.assertNotIn("private path", (self.out / "preflight.json").read_text())
+
+    def test_inconsistent_postgres_version_before_launch(self):
+        different = pg_tools()
+        different["pg_dump"]["version"] = "17.4"
+        self.pg.side_effect = [different]
+        code, status = self.cli()
+        self.assertEqual((code, status["blockers"]), (2, ["pg_clients_probe"]))
+        self.docker.assert_not_called()
+
+    def test_changed_database_tool_with_same_version_after_stop_blocks_success(self):
+        changed = pg_tools()
+        changed["pg_dump"]["sha256"] = "9"*64
+        self.pg.side_effect = [pg_tools(), changed]
+        with patch.object(driver, "supervise", side_effect=self.child):
+            code, status = self.cli()
+        self.assertEqual((code, status["blockers"]), (2, ["pg_clients_changed"]))
+        self.assertEqual(status["container"], "stopped")
+        self.assertEqual(set(status["legs"]), {"ce", "rust", "B", "C"})
+
+    def test_lost_database_tool_after_stop_is_inconclusive(self):
+        self.pg.side_effect = [pg_tools(), OSError("private path")]
+        with patch.object(driver, "supervise", side_effect=self.child):
+            code, status = self.cli()
+        self.assertEqual((code, status["blockers"]), (2, ["pg_clients_unverified"]))
+        self.assertNotIn("private path", (self.out/"status.json").read_text())
+
+    def test_missing_git_fingerprint_stops_before_launch(self):
+        self.tools.side_effect = ValueError("private executable")
+        code, status = self.cli()
+        self.assertEqual((code, status["blockers"]), (2, ["git_clients_probe"]))
+        self.docker.assert_not_called()
+        self.popen.assert_not_called()
+        self.assertNotIn("private executable", (self.out/"preflight.json").read_text())
+
+    def test_replaced_client_blocks_a_success_after_scoped_stop(self):
+        after = git_tools()
+        after["ssh-keygen"]["sha256"] = "9"*64
+        self.tools.side_effect = [git_tools(), after]
+        with patch.object(driver, "supervise", side_effect=self.child):
+            code, status = self.cli()
+        self.assertEqual((code, status["blockers"]), (2, ["git_clients_changed"]))
+        self.assertEqual(status["container"], "stopped")
+        self.assertEqual(set(status["legs"]), {"ce", "rust", "B", "C"})
+
+    def test_missing_client_after_launch_is_inconclusive(self):
+        self.tools.side_effect = [git_tools(), OSError("private path")]
+        with patch.object(driver, "supervise", side_effect=self.child):
+            code, status = self.cli()
+        self.assertEqual((code, status["blockers"]), (2, ["git_clients_unverified"]))
+        self.assertNotIn("private path", (self.out/"status.json").read_text())
 
     def test_two_runs_keep_distinct_identity_and_artifacts(self):
         with patch.dict(os.environ, {"HTTPS_PROXY": "private", "PGPASSWORD": "private"}), \
@@ -196,6 +278,104 @@ class Fixture(unittest.TestCase):
                 self.assertEqual(code, 2)
                 self.assertIn("incomplete_evidence", status["blockers"])
 
+    def test_ambiguous_stop_record_does_not_confirm_cleanup(self):
+        def edited(*args):
+            self.child(*args)
+            path = self.out / "journal.jsonl"
+            lines = path.read_text().splitlines()
+            lines[-1] = '{"event": "ready",' + lines[-1][1:]
+            path.write_text("\n".join(lines) + "\n")
+            return 0, False
+
+        with patch.object(driver, "supervise", side_effect=edited):
+            code, status = self.cli()
+        self.assertEqual(code, 2)
+        self.assertIn("container_unverified", status["blockers"])
+
+    def test_reject_ambiguous_or_retyped_reports(self):
+        for edit in ("verdict", "counter", "duplicate", "formatting"):
+            def edited(*args):
+                self.child(*args)
+                path = self.out / "db_swap" / "diff.json"
+                report = json.loads(path.read_bytes())
+                if edit == "verdict":
+                    report["passed"] = 1
+                if edit == "counter":
+                    report["totals"]["failed"] = False
+                text = json.dumps(report, sort_keys=True)
+                if edit == "duplicate":
+                    text = '{"passed": false,' + text[1:]
+                path.write_text(text)
+                return 0, False
+
+            with self.subTest(edit=edit), patch.object(driver, "supervise", side_effect=edited):
+                self.out = self.root / edit
+                code, status = self.cli()
+                if edit == "formatting":
+                    self.assertEqual(code, 0, status)
+                else:
+                    self.assertEqual(code, 2)
+                    self.assertIn("incomplete_evidence", status["blockers"])
+
+    def test_passing_report_requires_both_origin_probes(self):
+        for mutation in ("omit", "swap", "worker", "history", "cluster", "server", "stale", "empty"):
+            def edited(*args):
+                self.child(*args)
+                path = self.out / "db_swap" / "results.json"
+                raw = json.loads(path.read_bytes())
+                runs = raw["runs"]
+                if mutation == "omit":
+                    del runs["rust"]["runtime"]
+                elif mutation == "cluster":
+                    runs["rust"]["runtime"]["postgres"]["cluster_sha256"] = "1"*64
+                elif mutation == "server":
+                    runs["rust"]["runtime"]["postgres"]["server_version_num"] = 170004
+                elif mutation == "stale":
+                    runs["rust"]["runtime"]["workers"]["heartbeats"]["mail"] = 61
+                elif mutation == "empty":
+                    del runs["ce"]["runtime"]["workers"]
+                elif mutation == "history":
+                    runs["rust"]["runtime"]["postgres"]["sqlx_sha256"] = "1"*64
+                elif mutation == "swap":
+                    runs["rust"]["runtime"] = runs["ce"]["runtime"]
+                else:
+                    runs["ce"]["runtime"]["services"]["sidekiq"] = False
+                path.write_text(json.dumps(raw))
+                return 0, False
+
+            with self.subTest(mutation=mutation), patch.object(driver, "supervise", side_effect=edited):
+                self.out = self.root / mutation
+                code, status = self.cli()
+                self.assertEqual(code, 2)
+                self.assertIn("incomplete_evidence", status["blockers"])
+
+    def test_require_exact_sample_and_failure_counts_on_success(self):
+        for edit in ("float_samples", "boolean_failures", "missing_failures", "duplicate"):
+            def edited(*args):
+                self.child(*args)
+                out = self.out / "db_swap"
+                path = out / "results.json"
+                raw = json.loads(path.read_bytes())
+                metrics = raw["runs"]["B"]["metrics"]
+                if edit == "float_samples":
+                    metrics["samples"] = 100.0
+                elif edit == "boolean_failures":
+                    metrics["failures"] = False
+                elif edit == "missing_failures":
+                    del metrics["failures"]
+                text = json.dumps(raw)
+                if edit == "duplicate":
+                    text = text.replace('"samples": 100', '"samples": 0, "samples": 100', 1)
+                path.write_text(text)
+                compare.report(raw, out)
+                return 0, False
+
+            with self.subTest(edit=edit), patch.object(driver, "supervise", side_effect=edited):
+                self.out = self.root / edit
+                code, status = self.cli()
+                self.assertEqual(code, 2)
+                self.assertIn("incomplete_evidence", status["blockers"])
+
     def test_missing_evidence_and_forced_shutdown(self):
         with patch.object(driver, "supervise", return_value=(124, True)):
             code, status = self.cli()
@@ -220,6 +400,86 @@ class Fixture(unittest.TestCase):
         self.assertEqual(driver.journal_status(self.root), "stopped_before_ready")
         self.assertEqual([call.args[0] for call in self.docker.call_args_list],
                          ["run", "inspect", "inspect", "stop"])
+
+    def test_changed_creator_file_prevents_stop_before_any_teardown(self):
+        journal = self.root / "journal.jsonl"
+        os.environ.update(DOCKER_HOST=driver.LOCAL, SWAP_LAB_JOURNAL=str(journal))
+        with self.assertRaisesRegex(RuntimeError, "creator"), self.lab.clean():
+            (self.root / "journal.jsonl.cid").write_text("f"*64)
+        self.assertNotIn("stop", [call.args[0] for call in self.docker.call_args_list])
+        self.assertEqual(driver.journal_status(self.root), "unverified")
+
+    def test_foreign_allocation_cannot_reach_readiness_or_stop(self):
+        def changed(command, *args, **kwargs):
+            result = self.engine(command, *args, **kwargs)
+            if command == "run":
+                self.lab.label = "f"*24
+            return result
+        os.environ.update(DOCKER_HOST=driver.LOCAL, SWAP_LAB_JOURNAL=str(self.root / "journal.jsonl"))
+        self.docker.side_effect = changed
+        with self.assertRaisesRegex(RuntimeError, "allocation"), self.lab.clean():
+            self.fail("unexpected readiness")
+        lab.Lab.wait.assert_not_called()
+        self.assertNotIn("stop", [call.args[0] for call in self.docker.call_args_list])
+
+    def test_no_stop_after_failed_inspection_without_journal(self):
+        os.environ["DOCKER_HOST"] = driver.LOCAL
+        self.foreign = True
+        with self.assertRaisesRegex(RuntimeError, "foreign container"), self.lab.clean():
+            self.fail("unexpected readiness")
+        self.assertNotIn("stop", [call.args[0] for call in self.docker.call_args_list])
+
+    def test_wrong_stop_response_cannot_confirm_cleanup(self):
+        def wrong(command, *args, **kwargs):
+            result = self.engine(command, *args, **kwargs)
+            return b"f"*64 if command == "stop" else result
+        os.environ.update(DOCKER_HOST=driver.LOCAL, SWAP_LAB_JOURNAL=str(self.root / "journal.jsonl"))
+        self.docker.side_effect = wrong
+        with self.assertRaisesRegex(RuntimeError, "stop response"), self.lab.clean():
+            pass
+        self.assertEqual(driver.journal_status(self.root), "unverified")
+
+    def test_symlink_to_matching_creator_file_cannot_authorize_stop(self):
+        os.environ.update(DOCKER_HOST=driver.LOCAL, SWAP_LAB_JOURNAL=str(self.root / "journal.jsonl"))
+        with self.assertRaises(OSError), self.lab.clean():
+            original = self.root / "journal.jsonl.cid"
+            moved = original.rename(self.root / "unrelated")
+            original.symlink_to(moved)
+        self.assertNotIn("stop", [call.args[0] for call in self.docker.call_args_list])
+
+    def test_changed_label_and_matching_inspect_cannot_retarget_cleanup(self):
+        os.environ.update(DOCKER_HOST=driver.LOCAL, SWAP_LAB_JOURNAL=str(self.root / "journal.jsonl"))
+        with self.assertRaisesRegex(RuntimeError, "allocation"), self.lab.clean():
+            self.lab.label = "f"*24
+        self.assertNotIn("stop", [call.args[0] for call in self.docker.call_args_list])
+
+    def test_malformed_binding_or_ambiguous_inspect_never_confirms_ownership(self):
+        self.lab.cid = CID
+        for change in ("extra_binding", "retyped", "multiple"):
+            objects = json.loads(self.engine("inspect", CID))
+            host = objects[0]["HostConfig"]
+            if change == "extra_binding":
+                host["PortBindings"]["9000/tcp"] = host["PortBindings"]["8080/tcp"]
+            elif change == "retyped":
+                host["AutoRemove"] = 1
+            else:
+                objects *= 2
+            with self.subTest(change=change), patch.object(lab, "docker", return_value=json.dumps(objects)):
+                with self.assertRaises(RuntimeError):
+                    self.lab.verify()
+
+    def test_changed_allocation_cannot_confirm_cleanup(self):
+        os.environ.update(DOCKER_HOST=driver.LOCAL, SWAP_LAB_JOURNAL=str(self.root / "journal.jsonl"))
+        with self.lab.clean():
+            pass
+        path = self.root / "journal.jsonl"
+        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        for change in (dict(http=True), dict(ssh=0), dict(ssh=65536), dict(http=self.lab.ssh),
+                       dict(http=12345), dict(label="8"*24), dict(unexpected=True)):
+            with self.subTest(change=change):
+                edited = [dict(rows[0], **change), *rows[1:]]
+                path.write_text("".join(json.dumps(value)+"\n" for value in edited))
+                self.assertEqual(driver.journal_status(self.root), "unverified")
 
     def test_original_entry_point_without_journal(self):
         os.environ["DOCKER_HOST"] = driver.LOCAL
@@ -257,9 +517,238 @@ class Fixture(unittest.TestCase):
         proc.terminate.assert_called_once_with()
 
 
+class MemoryCapacity(unittest.TestCase):
+    def setUp(self):
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.cgroup = self.home / "sys/fs/cgroup"
+        self.cgroup.mkdir(parents=True)
+        (self.cgroup / "cgroup.controllers").write_text("memory cpu")
+        self.worker = self.cgroup / "batch/worker"
+        self.worker.mkdir(parents=True)
+        self.membership = self.home / "proc/self/cgroup"
+        self.membership.parent.mkdir(parents=True)
+        self.membership.write_text("0::/batch/worker\n")
+        (self.home / "proc/meminfo").write_text(f"MemAvailable: {16 * driver.GIB // 1024} kB\n")
+        self.enterContext(patch.object(driver, "Path", side_effect=lambda name: self.home / name.lstrip("/")))
+        self.enterContext(patch.object(driver.shutil, "disk_usage", return_value=SimpleNamespace(free=driver.MIN_DISK)))
+        self.socket = self.enterContext(patch.object(driver.socket, "socket"))
+        self.env = {"TMPDIR": str(self.home)}
+
+    def budget(self, expected):
+        facts = {}
+        result = driver.check_capacity(self.env, facts)
+        self.assertEqual(facts["available_memory"], expected)
+        self.assertEqual(facts["memory_shortfall"], max(0, driver.MIN_MEMORY - expected))
+        self.assertEqual(result, "memory" if expected < driver.MIN_MEMORY else None)
+        self.assertEqual(self.socket.call_count, 0 if result else 4)
+        self.assertNotIn("worker", str(facts))
+
+    def test_unlimited_worker_cannot_borrow_its_parents_used_memory(self):
+        (self.worker / "memory.max").write_text("max")
+        (self.worker.parent / "memory.max").write_text(str(10 * driver.GIB))
+        (self.worker.parent / "memory.current").write_text(str(4 * driver.GIB))
+        self.budget(6 * driver.GIB)
+
+    def test_worker_limit_takes_precedence_over_larger_ancestor_headroom(self):
+        for group, used in ((self.cgroup, 6), (self.worker.parent, 8), (self.worker, 12)):
+            (group / "memory.max").write_text(str(16 * driver.GIB))
+            (group / "memory.current").write_text(str(used * driver.GIB))
+        self.budget(4 * driver.GIB)
+
+    def test_namespace_root_at_minimum_with_colons_in_membership(self):
+        self.membership.write_text("0::/batch/worker:2\n")
+        (self.worker.parent / "worker:2").mkdir()
+        (self.cgroup / "memory.max").write_text(str(driver.MIN_MEMORY + 123))
+        (self.cgroup / "memory.current").write_text("123")
+        self.budget(driver.MIN_MEMORY)
+
+    def test_unlimited_namespace_retains_host_shortfall(self):
+        self.membership.write_text("0::/\n")
+        (self.home / "proc/meminfo").write_text("MemAvailable: 1 kB\n")
+        (self.cgroup / "memory.max").write_text("max")
+        self.budget(1024)
+
+    def test_move_during_capacity_probe_is_inconclusive(self):
+        original = Path.read_text
+
+        def move(path):
+            result = original(path)
+            if path == self.membership:
+                self.membership.write_text("0::/batch\n")
+            return result
+
+        with patch.object(Path, "read_text", move), self.assertRaisesRegex(ValueError, "changed"):
+            driver.check_capacity(self.env, {})
+        self.socket.assert_not_called()
+
+    def test_legacy_memory_controller_in_a_hybrid_membership(self):
+        self.membership.write_text("6:memory:/job\n0::/batch/worker\n")
+        group = self.cgroup / "memory/job"
+        group.mkdir(parents=True)
+        for directory in (group.parent, group):
+            (directory / "memory.limit_in_bytes").write_text(str(driver.MIN_MEMORY))
+            (directory / "memory.usage_in_bytes").write_text("1")
+        self.budget(driver.MIN_MEMORY - 1)
+
+    def test_missing_ambiguous_or_indirect_membership_is_inconclusive(self):
+        (self.cgroup / "other").symlink_to(self.worker)
+        for membership in ("0::/other", "0::/missing", "0::/../outside", "0::relative",
+                           "0::/\n0::/batch/worker", "invalid", "0::/batch/worker (deleted)"):
+            with self.subTest(membership=membership), self.assertRaises((ValueError, OSError)):
+                self.membership.write_text(membership)
+                driver.check_capacity(self.env, {})
+        self.socket.assert_not_called()
+
+    def test_missing_or_malformed_usage_cannot_inflate_memory(self):
+        (self.worker / "memory.max").write_text(str(driver.MIN_MEMORY))
+        for value in (None, "-1", "unknown", "1_2"):
+            with self.subTest(value=value), self.assertRaises((ValueError, OSError)):
+                if value is not None:
+                    (self.worker / "memory.current").write_text(value)
+                driver.check_capacity(self.env, {})
+        self.socket.assert_not_called()
+
+    def test_incomplete_controller_blocks_preflight_without_disclosing_paths(self):
+        (self.worker / "memory.current").write_text("123")
+        args = SimpleNamespace(candidate=REV, binary_sha256=CID, build_receipt=None)
+        env = dict(self.env, LC_ALL="C", TZ="UTC")
+        for probe in ("check_runtime", "check_pg_clients", "check_git_clients", "check_sources", "check_engine"):
+            self.enterContext(patch.object(driver, probe, return_value=None))
+        result = driver.preflight(args, env)
+        self.assertEqual(result["blockers"], ["capacity_probe"])
+        self.assertNotIn("worker", str(result))
+        self.assertNotIn("available_memory", result["facts"])
+        self.socket.assert_not_called()
+
+    def test_usage_above_current_limit_leaves_no_headroom(self):
+        (self.worker / "memory.max").write_text("100")
+        (self.worker / "memory.current").write_text("101")
+        self.budget(0)
+
+
 class Preflight(unittest.TestCase):
     def setUp(self):
         self.probe = self.enterContext(patch.object(driver, "probe"))
+
+    def test_database_launchers_come_from_the_child_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            env = dict(PATH=str(root))
+            for name in driver.PG_TOOLS:
+                path = root / name
+                path.write_bytes(name.encode())
+                path.chmod(0o700)
+            with patch.object(driver, "pg_client", return_value="17.3"):
+                baseline = driver.pg_clients(env)
+                for tool in driver.PG_TOOLS:
+                    self.assertEqual(baseline[tool], dict(version="17.3", sha256=driver.digest(root/tool)))
+                (root/"psql").write_bytes(b"changed")
+                self.assertNotEqual(driver.pg_clients(env), baseline)
+                (root/"pg_dump").chmod(0o600)
+                with self.assertRaises(ValueError):
+                    driver.pg_clients(env)
+
+    def test_database_launcher_replaced_while_reading_version(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp).resolve() / "postgres"
+            path.write_bytes(b"before")
+            path.chmod(0o700)
+
+            def replace(env, name):
+                path.write_bytes(b"after")
+                return "17.3"
+
+            with patch.object(driver, "pg_client", side_effect=replace), self.assertRaisesRegex(ValueError, "changed"):
+                driver.pg_clients(dict(PATH=str(path.parent)))
+
+    def test_transport_versions_and_binary_digests_are_independent(self):
+        tools = git_tools()
+        with patch.object(driver.transport, "installed", side_effect=tools.get):
+            self.assertEqual(driver.git_clients(os.environ), tools)
+        for tool in tools:
+            for fault in (None, dict(version=None), dict(version="2.40", sha256="x"*64),
+                          dict(tools[tool], path="private")):
+                with self.subTest(tool=tool), patch.object(driver.transport, "installed",
+                                                          side_effect=(tools | {tool: fault}).get):
+                    with self.assertRaises(ValueError):
+                        driver.git_clients(os.environ)
+
+    def test_transport_requires_the_launch_search_path(self):
+        with patch.object(driver.transport, "installed") as installed:
+            with self.assertRaises(ValueError):
+                driver.git_clients({"PATH": "/elsewhere"})
+            installed.assert_not_called()
+
+    def test_mixed_or_unparseable_client_versions(self):
+        for name, version in (("ssh-keygen", "9.2p2"), ("ssh", "9.2"), ("git", "2.40 build info"),
+                              ("git", 2.4), ("ssh-keygen", None)):
+            tools = git_tools()
+            tools[name]["version"] = version
+            with self.subTest(tool=name), self.assertRaises(ValueError):
+                driver.verify_git_clients(tools, "2.40")
+
+    def test_private_docker_root_does_not_hide_verified_image(self):
+        facts = {}
+        self.probe.side_effect = [lab.DIGEST, "/private-storage"]
+        with patch.object(Path, "is_socket", return_value=True), patch.object(
+                driver.shutil, "disk_usage", side_effect=PermissionError("private-storage")):
+            self.assertEqual(driver.check_engine({}, facts), "docker_storage_permission")
+        self.assertEqual(facts["image_id"], lab.DIGEST)
+        self.assertNotIn("free_docker", facts)
+        self.assertNotIn("private-storage", str(facts))
+
+    def test_missing_storage_and_engine_failure_never_attest_space(self):
+        with patch.object(Path, "is_socket", return_value=True):
+            self.probe.side_effect = [lab.DIGEST, "/missing"]
+            with patch.object(driver.shutil, "disk_usage", side_effect=FileNotFoundError):
+                self.assertEqual(driver.check_engine({}, {}), "docker_storage_unavailable")
+            facts = {}
+            self.probe.side_effect = subprocess.CalledProcessError(1, ["docker"])
+            self.assertEqual(driver.check_engine({}, facts), "docker_image_probe")
+            self.assertNotIn("image_id", facts)
+
+    def test_patch_versions_and_compatible_dump(self):
+        clients = dict(postgres="17.12", pg_dump="18.1", initdb="17.2", psql="16.4", pg_isready="17.9")
+        self.assertEqual(driver.postgres_version(clients), 170012)
+        self.assertEqual(driver.postgres_version(dict(clients, postgres="17.0")), 170000)
+
+    def test_incompatible_or_ambiguous_versions(self):
+        clients = dict(postgres="17.12", initdb="17.12", pg_dump="17.12", pg_isready="17.12", psql="17.12")
+        for change in (dict(pg_dump="16.12"), dict(initdb="16.12"), dict(initdb="18.0"),
+                       dict(postgres="17.12.1"), dict(postgres="17.012"), dict(pg_dump="17.12beta"),
+                       dict(psql="17."), dict(pg_isready="17")):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                driver.postgres_version(dict(clients, **change))
+
+    def test_wrong_binary_or_unreleased_build(self):
+        for changed in ("psql (PostgreSQL) 17.1", "postgres (PostgreSQL) 17.1rc1", "wrapper 1.0"):
+            self.probe.return_value = changed
+            with self.assertRaises(ValueError):
+                driver.pg_client({}, "postgres")
+        self.probe.return_value = "postgres (PostgreSQL) 17.12 (Debian 17.12-1.pgdg13+1)"
+        self.assertEqual(driver.pg_client({}, "postgres"), "17.12")
+
+    def test_gem_probe_failure_does_not_leak_client_output(self):
+        self.probe.side_effect = ["client 1.2"] * 3 + [
+            f"{tool} (PostgreSQL) 17.12" for tool in driver.PG_TOOLS] + [
+            subprocess.CalledProcessError(1, ["ruby"], stderr=b"private-client-path")]
+        facts = {}
+        with patch.object(driver.shutil, "which", return_value="/tool"), patch.object(
+                driver.platform, "machine", return_value="x86_64"), patch.object(
+                os, "geteuid", return_value=1000), patch.object(driver.sys, "platform", "linux"), patch.object(
+                driver.sys, "version_info", (3, 12)):
+            self.assertEqual(driver.check_runtime({"PATH": "/bin"}, facts), "ruby_json_schemer_probe")
+        self.assertNotIn("json_schemer", facts["clients"])
+        self.assertNotIn("private-client-path", str(facts))
+
+    def test_separate_shortfalls_are_visible_without_opening_ports(self):
+        facts = {}
+        with patch.object(driver, "memory_headroom", return_value=1024), patch.object(driver.shutil, "disk_usage",
+                return_value=SimpleNamespace(free=12)), patch.object(
+                driver.socket, "socket", side_effect=AssertionError):
+            self.assertEqual(driver.check_capacity({"TMPDIR": "/tmp"}, facts), "memory")
+        self.assertEqual(facts["memory_shortfall"], driver.MIN_MEMORY - 1024)
+        self.assertEqual(facts["scratch_shortfall"], driver.MIN_DISK - 12)
 
     def test_digest_mismatch_and_low_docker_space(self):
         with patch.object(Path, "is_socket", return_value=True):
@@ -290,7 +779,8 @@ class Preflight(unittest.TestCase):
                 file.parent.mkdir(parents=True)
                 file.touch()
             with (patch.object(driver, "ROOT", root), patch.object(os, "access", return_value=True),
-                  patch.object(driver, "digest", return_value=CID)):
+                  patch.object(driver, "digest", return_value=CID),
+                  patch.object(driver, "sqlx_digest", return_value="e"*64)):
                 sequence = [REV, "", "blob\tmigrations/example.sql", REV, lab.PIN, ""]
                 self.probe.side_effect = sequence
                 self.assertEqual(driver.check_sources(args, {}, {}), "ce_revision_or_schemas")

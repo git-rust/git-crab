@@ -1,0 +1,259 @@
+"""Reconcile a complete private HTTP shard delivery with the retained F02 ledger and public files."""
+import argparse
+from datetime import UTC, datetime
+import os
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
+
+import ingest
+import ledger
+import publication
+import retention
+import scoring
+import shards
+import shard_watch
+
+
+def standalone(incoming, expected=None):
+    """A watched spool cannot be reissued by omitting both collector pins."""
+    parent = incoming.resolve(strict=True).parent
+    ledger.require(not any(p.name == "status.json" or p.match("wave-*.json") for p in parent.iterdir()),
+                   "collector pins required")
+    if expected is not None:
+        ledger.require(incoming.is_dir() and not incoming.is_symlink()
+                       and {p.name for p in incoming.iterdir()} == expected.keys(), "changed delivery set")
+        for name, digest in expected.items():
+            ledger.require(ledger.digest(ledger.read_file(incoming, name)) == digest, "changed delivery")
+
+
+def instant(value):
+    moment = datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+    ledger.require(moment.strftime("%Y-%m-%dT%H:%M:%SZ") == value, "invalid UTC timestamp")
+    return int(moment.timestamp())
+
+
+def pinned_json(path, digest, limit):
+    ledger.require(path.stat().st_size <= limit, "oversized upload metadata")
+    raw = ledger.read_file(path.parent, path.name)
+    ledger.require(len(raw) <= limit and ledger.digest(raw) == digest, "different upload metadata")
+    return ledger.decode(raw)
+
+
+def check_upload_step(args, job):
+    receipt = pinned_json(args.upload_receipt, args.upload_receipt_sha256, 16 * 1024)
+    steps = job["steps"]
+    ledger.require(isinstance(steps, list), "missing job steps")
+    by_number = {}
+    for step in steps:
+        number = step["number"]
+        ledger.require(type(number) is int and number > 0 and number not in by_number, "ambiguous step number")
+        by_number[number] = step
+    selected = by_number[receipt["step_number"]]
+    name = selected["name"]
+    ledger.require(isinstance(name, str) and name.strip() and sum(s["name"] == name for s in steps) == 1,
+                   "ambiguous upload step")
+    expected = dict(workflow_run_id=args.workflow_run_id, run_attempt=args.run_attempt, job_id=args.job_id,
+                    step_number=selected["number"], step_name=name, index_sha256=args.index_sha256,
+                    artifact_id=str(args.artifact_id), artifact_digest=args.archive_sha256)
+    ledger.require(ledger.encode(receipt) == ledger.encode(expected), "unrelated upload outputs")
+    ledger.require(selected["status"] == "completed" and selected["conclusion"] == "success",
+                   "upload step did not succeed")
+    ledger.require(instant(job["started_at"]) <= instant(selected["started_at"]) <= args.store_issued_at
+                   <= instant(selected["completed_at"]) <= instant(job["completed_at"]),
+                   "artifact outside the upload step")
+
+
+def check_uploader(args, revision, started):
+    metadata = pinned_json(args.uploader, args.uploader_sha256, 1024 * 1024)
+    ledger.fields(metadata, ("run", "job"))
+    run, job = metadata["run"], metadata["job"]
+    for actual, expected in (
+        (run["repository"]["id"], args.repository_id), (run["head_repository"]["id"], args.repository_id),
+        (run["workflow_id"], args.workflow_id), (run["id"], args.workflow_run_id),
+        (job["id"], args.job_id), (job["run_id"], args.workflow_run_id),
+        (run["run_attempt"], args.run_attempt), (job["run_attempt"], args.run_attempt),
+    ):
+        ledger.require(type(actual) is int and actual > 0 and actual == expected, "unrelated upload attempt")
+    for item in (run, job):
+        ledger.require(item["head_sha"] == revision and item["status"] == "completed"
+                       and item["conclusion"] == "success", "unconfirmed uploader")
+    ledger.require(instant(run["run_started_at"]) <= instant(job["started_at"]) <= args.store_issued_at
+                   <= instant(job["completed_at"]) <= instant(run["updated_at"]) <= started,
+                   "artifact outside the pinned job interval")
+    if args.upload_receipt is not None:
+        check_upload_step(args, job)
+
+
+def retain(args, root, run, scope, profile, rules, batches, hashes):
+    directory, report = root / "ledger", root / "report"
+    if args.mode == "issue":
+        receipt = ledger.seal(directory, run, scope, profile, ingest.collect(run, profile, batches))
+        files = publication.rebuild(directory, receipt, args.scope, rules, args.lock)
+        report.mkdir(mode=0o700)
+        for name, content in files.items():
+            with (report / name).open("xb") as stream:
+                stream.write(content)
+        manifest_sha = None
+    else:
+        raw = ledger.read_file(root, "index.json")
+        ledger.require(ledger.digest(raw) == args.index_sha256, "unexpected index")
+        original = ledger.decode(raw)
+        receipt, manifest_sha = original["ledger_sha256"], original["manifest_sha256"]
+    result = retention.process(SimpleNamespace(
+        mode="issue" if args.mode == "issue" else "verify", report=report, ledger=directory,
+        receipt=receipt, scope=args.scope, rules=args.rules,
+        run_sha256=shards.digest(run), lock=args.lock, issued_at=args.issued_at, expires_at=args.expires_at,
+        manifest=root / "retention.json", manifest_sha256=manifest_sha,
+    ))
+    shard_watch.check_ledger(directory, run, profile, batches)
+    record = dict(version=1, schedule_sha256=args.schedule_sha256, deliveries=hashes,
+                  ledger_sha256=receipt, manifest_sha256=result["manifest_sha256"])
+    if args.collector_status_sha256 is not None:
+        ledger.require(receipt == args.collector_ledger_sha256, "retained ledger differs from the collector")
+        record.update(version=2, collector_status_sha256=args.collector_status_sha256)
+    index = ledger.encode(record)
+    if args.mode == "issue":
+        with (root / "index.json").open("xb") as stream:
+            stream.write(index)
+    else:
+        ledger.require(ledger.digest(index) == args.index_sha256, "stale retained index")
+    ledger.require(ledger.read_file(root, "index.json") == index and
+                   {p.name for p in root.iterdir()} == {"report", "ledger", "retention.json", "index.json"},
+                   "different retained publication")
+    manifest = ledger.read_file(root, "retention.json")
+    summary = ledger.read_file(report, "summary.json")
+    ledger.require(ledger.digest(manifest) == result["manifest_sha256"]
+                   and ledger.digest(summary) == ledger.decode(manifest)["members"]["summary.json"]["sha256"],
+                   "changed retained summary")
+    if args.mode == "verify-store":
+        store = SimpleNamespace(**vars(args))
+        store.ledger = directory
+        store.run_sha256 = shards.digest(run)
+        store.issued_at, store.expires_at = args.store_issued_at, args.store_expires_at
+        retention.check_store(store, ledger.decode(manifest)["members"])
+        result.update(store_issued_at=store.issued_at, store_expires_at=store.expires_at,
+                      archive_sha256=args.archive_sha256)
+    return dict(result, index_sha256=ledger.digest(index), ledger_sha256=receipt, shards=len(hashes),
+                compatible=ledger.decode(summary)["decisions"]["compatibility"], store_verified=args.mode == "verify-store")
+
+
+def check_window(args, current):
+    retention.window(args.issued_at, args.expires_at, current)
+    if args.mode == "verify-store":
+        retention.window(args.store_issued_at, args.store_expires_at, current)
+        ledger.require(args.issued_at <= args.store_issued_at and args.store_expires_at <= args.expires_at,
+                       "artifact lifetime exceeds policy")
+
+
+def process(args):
+    started = retention.now()
+    check_window(args, started)
+    out = args.out
+    ledger.require(not out.is_symlink() and not out.resolve().is_relative_to(ledger.ROOT)
+                   and not out.resolve().is_relative_to(args.incoming.resolve())
+                   and not args.incoming.resolve().is_relative_to(out.resolve()), "invalid destination")
+    run, profile, bindings, rules = map(ingest.read, (args.run, args.profile, args.bindings, args.rules))
+    scope = ledger.check_inventory(args.scope, profile)
+    plan = shards.schedule(run, scope, profile, bindings, parallel=args.parallel)
+    ledger.require(plan["full"] and shards.digest(plan) == args.schedule_sha256
+                   and scoring.digest([run, rules]) == args.lock, "changed schedule or scoring policy")
+    ledger.fields(rules, bindings)
+    for case in profile:
+        key = case["case_id"]
+        rule = rules[key]
+        ledger.require(case["driver"] == "contract" and rule["purpose"] == "behavior"
+                       and type(rule["attempts"]) is int and rule["attempts"] == bindings[key]["attempts"],
+                       "unsupported driver or attempt budget")
+    spool = args.incoming.parent
+    watched = args.collector_status_sha256 is not None
+    if watched:
+        ledger.hexadecimal(args.collector_status_sha256)
+        ledger.hexadecimal(args.collector_ledger_sha256)
+        ledger.require(args.incoming.name == "incoming" and not out.resolve().is_relative_to(spool.resolve()),
+                       "separate private collector and retention roots required")
+    else:
+        standalone(args.incoming)
+    missing, batches, hashes = shard_watch.deliveries(args.incoming, plan, args.schedule_sha256)
+    if missing:
+        return dict(current=False, release=False, store_verified=False, missing=shard_watch.diagnostics(plan, bindings, missing))
+
+    def confirm_collection():
+        status = shard_watch.verify(spool, run, scope, profile, bindings, parallel=args.parallel,
+                                    trusted=args.schedule_sha256, status_sha256=args.collector_status_sha256)
+        ledger.require(status["deliveries"] == hashes and status["receipt"] == args.collector_ledger_sha256,
+                       "unrelated collector receipt or delivery")
+
+    if watched:
+        confirm_collection()
+
+    def checked(root):
+        result = retain(args, root, run, scope, profile, rules, batches, hashes)
+        if args.uploader is not None:
+            check_uploader(args, run["gitcrab_sha"], started)
+            result.update(uploader_verified=True, uploader_sha256=args.uploader_sha256)
+            if args.upload_receipt is not None:
+                result.update(upload_step_verified=True, upload_receipt_sha256=args.upload_receipt_sha256)
+        if watched:
+            confirm_collection()
+            result.update(collector_verified=True, collector_status_sha256=args.collector_status_sha256)
+        else:
+            standalone(args.incoming, hashes)
+        completed = retention.now()
+        check_window(args, completed)
+        ledger.require(completed >= started, "clock moved backwards")
+        return result
+
+    if args.mode in ("verify", "verify-store"):
+        return checked(out)
+    ledger.require(not out.exists(), "use a fresh directory")
+    with tempfile.TemporaryDirectory(dir=out.parent) as stage:
+        root = Path(stage) / "bundle"
+        root.mkdir(mode=0o700)
+        result = checked(root)
+        ledger.require(not out.exists() and not out.is_symlink(), "destination appeared during collection")
+        root.rename(out)
+        return result
+
+
+def main(argv=None):
+    cli = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    cli.add_argument("mode", choices=("issue", "verify", "verify-store"))
+    for field in ("run", "scope", "profile", "rules", "bindings", "incoming", "out"):
+        cli.add_argument("--" + field, type=Path, required=True)
+    for field in ("parallel", "issued-at", "expires-at"):
+        cli.add_argument("--" + field, type=int, required=True)
+    cli.add_argument("--schedule-sha256", required=True)
+    cli.add_argument("--lock", required=True)
+    cli.add_argument("--index-sha256")
+    cli.add_argument("--collector-status-sha256")
+    cli.add_argument("--collector-ledger-sha256")
+    cli.add_argument("--uploader", type=Path)
+    cli.add_argument("--uploader-sha256")
+    cli.add_argument("--upload-receipt", type=Path)
+    cli.add_argument("--upload-receipt-sha256")
+    for name in ("workflow-id", "job-id", "run-attempt"):
+        cli.add_argument("--" + name, type=int)
+    args = retention.parse_store(cli, argv, sharded=True)
+    if (args.collector_status_sha256 is None) != (args.collector_ledger_sha256 is None):
+        cli.error("supply both collector pins together")
+    pins = (args.uploader, args.uploader_sha256, args.workflow_id, args.job_id, args.run_attempt)
+    if any(pin is not None for pin in pins) and (args.mode != "verify-store" or None in pins):
+        cli.error("supply all uploader pins together with verify-store")
+    if ((args.upload_receipt is None) != (args.upload_receipt_sha256 is None)
+            or (args.upload_receipt is not None and args.uploader is None)):
+        cli.error("supply both upload receipt arguments together with the uploader pins")
+    if (args.mode != "issue") != (args.index_sha256 is not None):
+        cli.error("--index-sha256 is required only for verification")
+    try:
+        result = process(args)
+    except retention.STORE_ERRORS:
+        print(ledger.encode(dict(current=False, release=False, store_verified=False)).decode().strip())
+        return 2
+    print(ledger.encode(result).decode().strip())
+    return 0 if result["current"] and result["compatible"] else 1
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    raise SystemExit(main())

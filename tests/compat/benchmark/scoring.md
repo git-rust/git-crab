@@ -4,10 +4,17 @@ Run the offline controls from the repository root.
 
 ```sh
 python3 -B scripts/compat.py run compat.benchmark.test_scoring --timeout 90
+python3 -B scripts/compat.py run compat.benchmark.test_evidence_pipeline --timeout 90
 ```
 
 The tests use synthetic observations, including a positive control for every
 decision. They make no claim about a running GitCrab or GitLab server.
+
+The [pipeline test](test_evidence_pipeline.py) freezes one synthetic contract,
+imports 36 observations across six legs, verifies the receipt and recomputes
+one outcome. It covers a changed author in B alongside a blocked read in C,
+a failed reference, an edited total and a scope with no fixture. Matching
+behavior alone cannot approve a release.
 
 ## Inputs and trust boundary
 

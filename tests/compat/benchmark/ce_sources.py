@@ -4,7 +4,7 @@ import re
 import subprocess
 from collections import Counter
 
-from owners import contract, domain
+from owners import contract, domain, source_component
 
 PIN = "1d622aeef067af01274e9569ac3760c8c15c7e1d"
 VERSION = "19.6.2"
@@ -47,10 +47,11 @@ STRUCTURES = (
 FLAGS = {"beta", "development", "experiment", "gitlab_com_derisk", "ops", "wip", "worker"}
 RUBY = {
     "method": r"def\s+([^\s(;]+)",
-    "relation": r"(?:has_many|has_one|belongs_to|has_and_belongs_to_many)\s*\(?\s*:?(\w+)",
-    "validation": r"(?:validates?\w*)\s*\(?\s*:?(\w+)",
+    "relation": r"((?:has_many|has_one|belongs_to|has_and_belongs_to_many)\w*[!?]?)",
+    "validation": r"(validate\w*[!?]?)",
     "policy_rule": r"(?:condition|rule|enable|prevent)\b(.*)",
-    "api_route": r"(?:get|put|post|patch|delete|head)\s+(['\"][^'\"]+['\"])",
+    "api_route": (r"(?:get|put|post|patch|delete|head)\s+"
+                  r"(?:['\"][^'\"]+['\"]|(?:[a-z_]+:[^#]*\s+)?do(?=\s*(?:#.*)?$))"),
 }
 LEXICAL = {k: re.compile(v) for k, v in RUBY.items()}
 SQL = re.compile(r"^CREATE (?:UNIQUE )?(TABLE|VIEW|INDEX|SEQUENCE|FUNCTION|TRIGGER|TYPE) (\S+)")
@@ -85,6 +86,31 @@ def flag(data):
     }
 
 
+def declaration_key(kind, match):
+    if kind in {"policy_rule", "api_route"}:
+        return match[0].strip()
+    if kind not in {"validation", "relation"}:
+        return match[1]
+    # Consume the full Ruby name before considering its first argument.
+    # Keyword labels and computed arguments are still unresolved lexical hints.
+    name = match[1]
+    tail = match.string[match.end():]
+    if tail.startswith(":") and not tail.startswith("::"):
+        return name + ":"
+    args = tail.lstrip().removeprefix("(").lstrip()
+    if symbol := re.match(r":([a-zA-Z_]\w*[!?]?)(?=\s|,|\)|$)", args):
+        return symbol[1]
+    if literal := re.match(r"""(['"])([a-zA-Z_]\w*[!?]?)\1(?=\s|,|\)|$)""", args):
+        return literal[2]
+    if name == "validates":
+        if option := re.match(r"([a-zA-Z_]\w*):(?=\s|$)", args):
+            return name + " " + option[1] + ":"
+    if name == "validates_with":
+        if constant := re.match(r"(?:::)?[A-Z]\w*(?:::[A-Z]\w*)*(?=\s|,|\)|$)", args):
+            return constant[0]
+    return name
+
+
 def declarations(path, data):
     if path in STRUCTURES:
         for i, line in enumerate(data.decode().splitlines(), 1):
@@ -116,11 +142,7 @@ def declarations(path, data):
             if kind == "api_route" and not path.startswith("lib/api/"):
                 continue
             if match := pattern.match(line.lstrip()):
-                yield (
-                    kind,
-                    match[0].strip() if kind in {"policy_rule", "api_route"} else match[1],
-                    i,
-                )
+                yield kind, declaration_key(kind, match), i
                 break
 
 
@@ -164,24 +186,32 @@ def blobs(repo, entries):
             raise ValueError("failed to read CE sources")
 
 
+def source_suite(kind, path):
+    # A Ruby method or validation belongs to the same driver as its enclosing file.
+    area = family(path) or kind
+    if area in ("spec", "jest", "qa_file"):
+        return "T01"
+    if (
+        area == "graphql"
+        or path in (SCHEMA, "app/controllers/graphql_controller.rb")
+        or path.startswith("lib/gitlab/graphql/")
+    ):
+        return "T03"
+    if area in ("frontend", "view"):
+        return "T04"
+    if area in ("api", "api_route", "controller", "routes", "schema"):
+        return "T02"
+    return "T05"
+
+
 def source_row(kind, key, path, line):
     if kind in ("structure", "ddl", "migration", "post_migration") or path.startswith("db/"):
         owner, hint = "D02", "database"
     else:
         owner, hint = domain("source", path.split("/")[-1] if kind == "feature" else key, {})
-    suite = (
-        "T01"
-        if kind in ("spec", "jest", "qa_file")
-        else (
-            "T03"
-            if kind == "graphql" or path == SCHEMA
-            else "T04"
-            if kind in ("frontend", "view")
-            else "T02"
-            if kind in ("api", "api_route", "controller", "routes", "schema")
-            else "T05"
-        )
-    )
+        if hint == "unclassified":
+            owner, hint = source_component(path)
+    suite = source_suite(kind, path)
     row = contract("ce_" + kind, key, f"{path}#L{line}", owner, suite, hint)
     if path.rsplit("/", 1)[-1] in (".gitkeep", ".keep", ".gitignore", ".gitattributes"):
         row.update(disposition="support", routing_hint="repository_metadata", severity="P2")

@@ -171,6 +171,25 @@ fn serves_gitlab_repository_reads_from_real_git_refs() {
         "HEAD:refs/tags/light",
     ]));
     let repo = format!("{project_path}/repository");
+    for branches in [
+        format!("{PROJECTS}/{id}/repository/branches"),
+        format!("{repo}/branches"),
+    ] {
+        let (invalid, validation) = request(&base, &format!("{branches}?per_page=a"), &reader_auth);
+        let (hidden, anonymous) = request(&base, &branches, &[]);
+        assert_eq!((invalid, hidden), (400, 404));
+        assert_eq!(
+            [
+                serde_json::from_str::<Value>(&validation).unwrap(),
+                serde_json::from_str::<Value>(&anonymous).unwrap(),
+            ],
+            [
+                json!({"error": "per_page is invalid"}),
+                json!({"message": "404 Project Not Found"}),
+            ],
+            "{branches}"
+        );
+    }
     let nested = format!("{repo}/branches/qa%2Ftopic");
     let head_options = [
         "--header",

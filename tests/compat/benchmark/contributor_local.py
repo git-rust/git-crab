@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""R00. One local GitCrab contribution. No deployment, CI runner or external endpoint."""
+"""R00. One local GitCrab contribution. No deployment, CI executor or external endpoint."""
 import argparse
 from contextlib import chdir
 import http.client
@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 import clients
 import clients_git as t05
 import contributor as c
+import contributor_ci as protocol
 import inventory
 import ledger
 import reviews
@@ -24,10 +25,10 @@ import snapshot
 git = t05.git_ops
 
 
-def no_jobs(env):
+def check_jobs(env, *, enabled=False):
     raw = snapshot.invoke(env, "psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-c",
                           "SELECT (SELECT count(*) FROM ci_pipelines), (SELECT count(*) FROM ci_jobs)")
-    c.check(raw.strip() == b"0|0", "W07", "unexpected_ci")
+    c.check(raw.strip() == (b"1|1" if enabled else b"0|0"), "W07", "unexpected_ci")
 
 
 ARTIFACT = b"R00 synthetic attachment\n"*128
@@ -127,6 +128,9 @@ def validate(root, journey, remote, invoke, step):
         invoke(c.OWNER, step+"_lfs_pull", repo, "lfs", "pull")
         c.check((repo/"guide.bin").read_bytes() == ARTIFACT, "W03", "missing_lfs_bytes")
         git._local(repo, local, "lfs", "fsck")
+    if "ci" in journey.result:
+        c.check(git._local(repo, local, "show", "HEAD:.gitlab-ci.yml") == protocol.config(journey.values["branch"]),
+                "W07", "merged_ci_config")
     journey.result["verified"].append(step)
 
 
@@ -136,6 +140,7 @@ def exercise(root, env, binary, result, *, observer=None):
     if not all(tokens.values()) or len(set(tokens.values())) != 2:
         raise RuntimeError("invalid actors")
     journey = c.Journey(result, set(inventory.catalogs({})[0]["rest"]))
+    ci = protocol.Coordinator(result["ci"]) if "ci" in result else None
     local = git._environment(root)
     previous, ports = None, (0, 0)
     repo = root/"contributor"
@@ -178,38 +183,61 @@ def exercise(root, env, binary, result, *, observer=None):
                     git._local(repo, local, "lfs", "install", "--local", "--skip-repo")
                     git._local(repo, local, "lfs", "track", "*.bin")
                     (repo/"guide.bin").write_bytes(ARTIFACT)
-                topic = git._commit(repo, author, branch, journey.content)
+                if ci:
+                    check_jobs(env)
+                    (repo/".gitlab-ci.yml").write_bytes(protocol.config(branch))
+                    (repo/git.GUIDE).write_bytes(journey.content)
+                    git._local(repo, author, "add", ".")
+                    git._local(repo, author, "commit", "-m", "Submit contribution for review")
+                    topic = git._local(repo, author, "rev-parse", "HEAD").decode("ascii").strip()
+                else:
+                    topic = git._commit(repo, author, branch, journey.content)
                 if result["with_lfs"]:
                     c.check(git._local(repo, local, "show", "HEAD:guide.bin") == pointer(), "W03", "source_pointer")
                     invoke(c.DEV, "upload", repo, "lfs", "push", "origin", "HEAD")
                     result["attachment_sha256"] = ledger.digest(ARTIFACT)
                 invoke(c.DEV, "push", repo, "push", "origin", "HEAD:refs/heads/"+branch)
                 result["commits"] = dict(base=base, topic=topic)
-                no_jobs(env)
+                if not ci:
+                    check_jobs(env)
                 journey.open(base, topic)
                 journey.discuss()
                 result["graph_sha256"] = ledger.digest(ledger.encode(dict(
                     project=journey.values["id"], target=journey.issue, decoy=journey.decoy,
                     mr=journey.mr, thread=journey.values["discussion_id"],
                     notes=[note["id"] for note in journey.notes], head=topic)))
+                if ci:
+                    artifact = (repo/"guide.bin").read_bytes() if result["with_lfs"] else (repo/git.GUIDE).read_bytes()
+                    if result["hooks"]["fault"] == "wrong-ci":
+                        artifact = git._local(repo, local, "show", base+":"+git.GUIDE)
+                    ci.submit(journey, origin, tokens, proc, artifact)
                 journey.merge()
                 result["commits"]["merged"] = journey.merged
                 validate(root, journey, remote, invoke, "merged")
+                if ci:
+                    ci.verify("merged", origin, tokens, proc)
                 if observer is not None:
                     observer("merged", journey, origin, tokens, proc, root)
             else:
                 if phase == "restart":
                     journey.private(c.DEV, remote)
                     validate(root, journey, remote, invoke, "reloaded")
+                    if ci:
+                        ci.verify("reloaded", origin, tokens, proc)
                     if observer is not None:
                         observer("reloaded", journey, origin, tokens, proc, root)
                 journey.deny(revoke=phase == "restart")
                 invoke(c.DEV, "push_after_removal", repo, "push", "origin", "HEAD:refs/heads/denied", denied=True)
                 validate(root, journey, remote, invoke, "after_"+phase)
+                if ci:
+                    ci.verify("after_"+phase, origin, tokens, proc)
                 if observer is not None:
                     observer("after_"+phase, journey, origin, tokens, proc, root)
-            no_jobs(env)
-            result["no_ci"].append(phase)
+            check_jobs(env, enabled=bool(ci))
+            if ci:
+                result["ci"]["checked"].append(phase)
+            else:
+                result["no_ci"].append(phase)
 
 
 def run(args, result, *, observer=None):

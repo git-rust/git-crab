@@ -66,7 +66,8 @@ def receipt(raw, reply):
 
 
 class Sink(TCPServer):
-    def __init__(self):
+    def __init__(self, replies=REPLIES):
+        self.replies = replies
         self.items = Queue()
         self.index = 0
         super().__init__(("127.0.0.1", 0), Handler)
@@ -102,7 +103,7 @@ class Handler(StreamRequestHandler):
             ledger.require(len(raw) <= LIMIT, "oversized mail")
         index = self.server.index
         self.server.index += 1
-        reply = REPLIES[index]
+        reply = self.server.replies[index]
         self.server.items.put(receipt(bytes(raw), reply))
         if reply is None:
             return
@@ -113,8 +114,8 @@ class Handler(StreamRequestHandler):
 
 
 @contextmanager
-def receiver(root):
-    with Sink() as server:
+def receiver(root, *, replies=REPLIES):
+    with Sink(replies) as server:
         program = install(root, server.server_address[1])
         worker = Thread(target=server.serve_forever, args=(0.05,), daemon=True)
         worker.start()

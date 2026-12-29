@@ -1,0 +1,13 @@
+{
+  "profile": "wiki-search-v1",
+  "operation": "wiki.search",
+  "role": "owner",
+  "request": "GET /api/v4/projects/{project}/search?scope=wiki_blobs&search=fOcUs",
+  "expect": "200 and ordered wiki_blobs matches with the expected paths, context and start lines",
+  "fixture": {"visibility": "public", "pages": 3, "hits": 4, "startlines": [1, 1, 15, 2]},
+  "cache": "warm services, fresh connection",
+  "clients": 1, "warmup": 8, "timed": 80,
+  "tools": ["python"],
+  "sources": ["tests/compat/wiki_search.py"],
+  "missing_adapter": "paired timed wiki search with isolated setup and read-only repetitions"
+}

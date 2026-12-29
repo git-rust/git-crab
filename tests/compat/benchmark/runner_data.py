@@ -79,19 +79,19 @@ def target(kind, *ids):
     return "/api/v4" + path
 
 
-def archive():
+def archive(payload=RECEIPT):
     buf = BytesIO()
     with ZipFile(buf, "w") as z:
-        z.writestr(ZipInfo("receipt.txt"), RECEIPT)
+        z.writestr(ZipInfo("receipt.txt"), payload)
     return buf.getvalue()
 
 
-def multipart():
+def multipart(payload=RECEIPT):
     prefix = (
         b'--bench\r\nContent-Disposition: form-data; name="file"; filename="artifacts.zip"\r\n'
         b"Content-Type: application/zip\r\n\r\n"
     )
-    return prefix + archive() + b"\r\n--bench--\r\n", "multipart/form-data; boundary=bench"
+    return prefix + archive(payload) + b"\r\n--bench--\r\n", "multipart/form-data; boundary=bench"
 
 
 def assigned(row, pid, pipeline, sha, job, name):

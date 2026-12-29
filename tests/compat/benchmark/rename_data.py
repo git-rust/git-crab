@@ -28,7 +28,12 @@ FILES = {
     ".gitlab-ci.yml": b"pending:\n  script: ':'\n",
 }
 PROJECTS = "spec/requests/api/projects_spec.rb"
+GIT_HTTP = "spec/requests/git_http_spec.rb"
 RULES = {
+    "event_sort": ("lib/api/project_events.rb", 21, "asc or desc order by created_at"),
+    "event_pages": ("lib/api/project_events.rb", 34, "use :pagination"),
+    "git_moved": (GIT_HTTP, 1227, "have_gitlab_http_status(:ok)"),
+    "git_nonmember": (GIT_HTTP, 1241, "have_gitlab_http_status(:not_found)"),
     "transfer": (PROJECTS, 7318, "PUT /projects/:id/transfer"),
     "alias": (PROJECTS, 3511, "have_gitlab_http_status(:moved_permanently)"),
     "absolute": (PROJECTS, 3514, "::Settings.gitlab.url"),

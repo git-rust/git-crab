@@ -38,6 +38,78 @@ fn fixture(check: impl FnOnce(&str, &str, &str, &NamedTempFile, &NamedTempFile))
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn creation_distinguishes_public_readers_from_hidden_projects() {
+    fixture(|base, hidden, _, owner, other| {
+        let project = api(
+            base,
+            "/api/v4/projects",
+            owner,
+            "POST",
+            Some(json!({
+                "name":"public-source", "visibility":"public", "default_branch":"main", "initialize_with_readme":true
+            })),
+            201,
+        );
+        let scope = format!("/api/v4/projects/{}/repository", project["id"]);
+        let main = format!("{scope}/branches/main");
+        let before = api(base, &main, other, "GET", None, 200);
+        let header = format!("@{}", other.path().display());
+        for (endpoint, payload) in [
+            (
+                "files/test.txt",
+                json!({"branch":"denied","start_branch":"main","commit_message":"File","content":"one"}),
+            ),
+            (
+                "commits",
+                json!({"branch":"denied","start_branch":"main","commit_message":"Batch",
+                "actions":[{"action":"create","file_path":"test.txt","content":"one"}]}),
+            ),
+        ] {
+            for path in [hidden, "/api/v4/projects/absent%2Fproject"] {
+                api(
+                    base,
+                    &format!("{path}/repository/{endpoint}"),
+                    other,
+                    "POST",
+                    Some(payload.clone()),
+                    404,
+                );
+            }
+            let (status, body) = super::request(
+                base,
+                &format!("{scope}/{endpoint}"),
+                &[
+                    "-X",
+                    "POST",
+                    "-H",
+                    &header,
+                    "-H",
+                    "Content-Type: application/json",
+                    "--data",
+                    &payload.to_string(),
+                ],
+            );
+            assert_eq!(status, 403, "{endpoint}");
+            assert_eq!(
+                serde_json::from_str::<Value>(&body).unwrap(),
+                json!({"message":"403 Forbidden - You are not allowed to push into this branch"})
+            );
+            api(
+                base,
+                &format!("{scope}/branches/denied"),
+                owner,
+                "GET",
+                None,
+                404,
+            );
+            let after = api(base, &main, owner, "GET", None, 200);
+            assert_eq!(after["commit"]["id"], before["commit"]["id"]);
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn merge_request_detail_includes_legacy_and_detailed_merge_status() {
     fixture(|base, scope, _, owner, other| {
         let post = |path: &str, data: Value| api(base, path, owner, "POST", Some(data), 201);

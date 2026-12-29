@@ -16,11 +16,18 @@ import sys
 import tempfile
 import time
 
+import clients as transport
+import lab_build
+import ledger
+import schema
+from snapshot import CheckpointError
+
 ROOT = Path(__file__).resolve().parents[3]
 SWAP = ROOT / "tests/compat/db_swap"
 sys.path.insert(0, str(SWAP))
 import compare  # noqa: E402
 import lab  # noqa: E402
+import runtime_probe  # noqa: E402
 import upstream  # noqa: E402
 
 SOCKET = Path("/var/run/docker.sock")
@@ -59,6 +66,15 @@ def probe(env, *command):
                           text=True, timeout=30, check=True).stdout.strip()
 
 
+def sqlx_digest(candidate):
+    """Bind each version to its recorded SHA-384, in numeric order without a trailing newline."""
+    try:
+        expected = schema.native_sources(candidate)
+    except CheckpointError as error:
+        raise ValueError("unavailable candidate migrations") from error
+    return ledger.digest("\n".join(f"{version}:{expected[version]['sha384']}" for version in sorted(expected)).encode())
+
+
 def check_sources(args, env, facts):
     def git(path, *command):
         return probe(env, "git", "-C", path, *command)
@@ -82,6 +98,93 @@ def check_sources(args, env, facts):
             or git(helper, "status", "--porcelain")):
         return "ce_validator_revision"
     facts["validator"] = expected
+    facts["sqlx_sha256"] = sqlx_digest(args.candidate)
+    return None
+
+
+PG_TOOLS = ("postgres", "initdb", "pg_dump", "psql", "pg_isready")
+PG_VERSION = r"[1-9][0-9]+\.(?:0|[1-9][0-9]{0,3})"
+
+
+def pg_client(env, tool):
+    line = probe(env, tool, "--version")
+    match = re.fullmatch(re.escape(tool) + r" \(PostgreSQL\) (" + PG_VERSION + r")(?: [^\n]+)?", line)
+    if not match:
+        raise ValueError("unexpected PostgreSQL tool or version")
+    return match[1]
+
+
+def postgres_version(clients):
+    for tool in PG_TOOLS:
+        ledger.require(re.fullmatch(PG_VERSION, clients[tool]), "invalid PostgreSQL version")
+    major, patch = map(int, clients["postgres"].split("."))
+    ledger.require(int(clients["initdb"].split(".")[0]) == major, "initdb and postgres majors differ")
+    ledger.require(int(clients["pg_dump"].split(".")[0]) >= major, "pg_dump older than server major")
+    return major * 10000 + patch
+
+
+def verify_pg_clients(tools, versions):
+    ledger.fields(tools, PG_TOOLS)
+    for name in PG_TOOLS:
+        item = tools[name]
+        ledger.fields(item, ("version", "sha256"))
+        ledger.hexadecimal(item["sha256"])
+        ledger.require(item["version"] == versions[name], "different PostgreSQL version")
+    postgres_version(versions)
+
+
+def pg_clients(env):
+    tools = {}
+    for name in PG_TOOLS:
+        selected = shutil.which(name, path=env["PATH"])
+        ledger.require(selected and Path(selected).is_absolute(), "missing PostgreSQL launcher")
+        path = Path(selected)
+        before = digest(path)
+        version = pg_client(env, name)
+        ledger.require(shutil.which(name, path=env["PATH"]) == selected and digest(path) == before,
+                       "PostgreSQL launcher changed during probe")
+        tools[name] = dict(version=version, sha256=before)
+    return tools
+
+
+def check_pg_clients(env, facts):
+    tools = pg_clients(env)
+    if "postgres" in facts.get("clients", {}):
+        verify_pg_clients(tools, facts["clients"])
+    facts["pg_clients"] = tools
+    return None
+
+
+GIT_TOOLS = ("git", "ssh", "ssh-keygen")
+
+
+def verify_git_clients(tools, version):
+    ledger.fields(tools, GIT_TOOLS)
+    for name in GIT_TOOLS:
+        item = tools[name]
+        ledger.fields(item, ("version", "sha256"))
+        pattern = r"[0-9]+(?:[.][0-9]+)+" if name == "git" else r"[0-9]+[.][0-9]+p[0-9]+"
+        ledger.require(isinstance(item["version"], str) and re.fullmatch(pattern, item["version"]),
+                       "invalid Git or OpenSSH version")
+        ledger.hexadecimal(item["sha256"])
+    ledger.require(tools["git"]["version"] == version and tools["ssh"]["version"] == tools["ssh-keygen"]["version"],
+                   "inconsistent transport versions")
+
+
+def git_clients(env):
+    # T05 resolves executables on the current PATH in an isolated home.
+    ledger.require(env["PATH"] == os.environ["PATH"], "changed launch PATH")
+    tools = {name: transport.installed(name) for name in GIT_TOOLS}
+    ledger.require(isinstance(tools["git"], dict), "missing Git")
+    verify_git_clients(tools, tools["git"].get("version"))
+    return tools
+
+
+def check_git_clients(env, facts):
+    tools = git_clients(env)
+    if "git" in facts.get("clients", {}):
+        verify_git_clients(tools, facts["clients"]["git"])
+    facts["git_clients"] = tools
     return None
 
 
@@ -89,31 +192,80 @@ def check_runtime(env, facts):
     if (os.geteuid() == 0 or sys.version_info < (3, 12) or sys.platform != "linux"
             or platform.machine() != "x86_64"):
         return "requires_nonroot_linux_amd64_python312"
-    tools = ("git", "ssh", "ssh-keygen", "docker", "bash", "initdb", "postgres", "pg_dump",
-             "psql", "pg_isready", "ruby", "tar", "sha256sum")
+    tools = ("git", "ssh", "ssh-keygen", "docker", "bash", *PG_TOOLS, "ruby", "tar", "sha256sum")
     missing = [tool for tool in tools if not shutil.which(tool, path=env["PATH"])]
     if missing:
         return "missing_" + "_".join(missing)
     versions = facts["clients"] = {"python": platform.python_version()}
-    for tool in ("git", "docker", "postgres", "pg_dump", "psql", "ruby"):
+    for tool in ("git", "docker", "ruby"):
         match = re.search(r"\b\d+(?:\.\d+)+", probe(env, tool, "--version"))
         if not match:
             return "version_" + tool
         versions[tool] = match[0]
-    probe(env, "ruby", "-e", "gem 'json_schemer', '= 2.4.0'; require 'json_schemer'")
+    try:
+        versions.update({tool: pg_client(env, tool) for tool in PG_TOOLS})
+        postgres_version(versions)
+    except (ValueError, OSError, subprocess.SubprocessError):
+        return "postgres_toolchain"
+    try:
+        probe(env, "ruby", "-e", "gem 'json_schemer', '= 2.4.0'; require 'json_schemer'")
+    except (OSError, subprocess.SubprocessError):
+        return "ruby_json_schemer_probe"
     versions["json_schemer"] = "2.4.0"
     return None
 
 
-def check_capacity(env, facts):
+def memory_headroom():
+    """Bound host memory by remaining capacity at every visible level of the worker's hierarchy."""
     available = int(re.search(r"MemAvailable:\s+(\d+)", Path("/proc/meminfo").read_text())[1]) * 1024
-    cgroup = Path("/sys/fs/cgroup")
-    if (cgroup / "memory.max").is_file():
-        limit = (cgroup / "memory.max").read_text().strip()
-        if limit != "max":
-            available = min(available, int(limit) - int((cgroup / "memory.current").read_text()))
+    membership = Path("/proc/self/cgroup")
+    original = membership.read_text()
+    legacy, unified = [], []
+    for line in original.splitlines():
+        hierarchy, controllers, group = line.split(":", 2)
+        if "memory" in controllers.split(","):
+            legacy.append(group)
+        elif hierarchy == "0" and not controllers:
+            unified.append(group)
+    # Hybrid systems may assign the memory controller to v1.
+    selected = legacy or unified
+    ledger.require(len(selected) == 1 and len(unified) <= 1, "ambiguous memory hierarchy")
+    root = Path("/sys/fs/cgroup")
+    if legacy:
+        root = root / "memory"
+        maximum, usage = "memory.limit_in_bytes", "memory.usage_in_bytes"
+    else:
+        ledger.require((root / "cgroup.controllers").is_file(), "missing unified mount")
+        maximum, usage = "memory.max", "memory.current"
+    name = selected[0]
+    ledger.require(name.startswith("/") and ".." not in name.split("/"), "invalid cgroup path")
+    group = root / name.lstrip("/")
+    ledger.require(group.resolve(strict=True) == group and group.is_dir(), "indirect cgroup")
+    while True:
+        try:
+            limit = (group / maximum).read_text().strip()
+        except FileNotFoundError:
+            # The v2 root and undelegated descendants may have no memory controller.
+            if legacy or not group.is_dir() or (group / usage).exists():
+                raise
+            limit = "max"
+        if legacy or limit != "max":
+            used = (group / usage).read_text().strip()
+            ledger.require(limit.isdecimal() and used.isdecimal(), "invalid memory counters")
+            available = min(available, max(0, int(limit) - int(used)))
+        if group == root:
+            break
+        group = group.parent
+    ledger.require(membership.read_text() == original, "memory hierarchy changed")
+    return available
+
+
+def check_capacity(env, facts):
+    available = memory_headroom()
     facts["available_memory"] = available
     facts["free_scratch"] = shutil.disk_usage(env["TMPDIR"]).free
+    facts["memory_shortfall"] = max(0, MIN_MEMORY - available)
+    facts["scratch_shortfall"] = max(0, MIN_DISK - facts["free_scratch"])
     if available < MIN_MEMORY:
         return "memory"
     if facts["free_scratch"] < MIN_DISK:
@@ -128,15 +280,37 @@ def check_capacity(env, facts):
 def check_engine(env, facts):
     if not SOCKET.is_socket():
         return "docker_socket"
-    image = probe(env, "docker", "image", "inspect", "--format", "{{.Id}}", lab.IMAGE)
+    try:
+        image = probe(env, "docker", "image", "inspect", "--format", "{{.Id}}", lab.IMAGE)
+    except (OSError, subprocess.SubprocessError):
+        return "docker_image_probe"
     if image != lab.DIGEST:
         return "ce_image"
-    root = probe(env, "docker", "info", "--format", "{{.DockerRootDir}}")
+    facts["image_id"] = lab.DIGEST
+    try:
+        root = probe(env, "docker", "info", "--format", "{{.DockerRootDir}}")
+    except (OSError, subprocess.SubprocessError):
+        return "docker_info_probe"
     if not Path(root).is_absolute():
         return "docker_storage"
-    facts["free_docker"] = shutil.disk_usage(root).free
+    try:
+        facts["free_docker"] = shutil.disk_usage(root).free
+    except PermissionError:
+        return "docker_storage_permission"
+    except OSError:
+        return "docker_storage_unavailable"
+    facts["docker_shortfall"] = max(0, MIN_DISK - facts["free_docker"])
     if facts["free_docker"] < MIN_DISK:
         return "docker_space"
+    return None
+
+
+def check_build(args, facts):
+    if args.build_receipt is not None:
+        if (args.binary.name != "forge-server"
+                or lab_build.verify(args.candidate, args.binary.parent, args.build_receipt) != args.binary_sha256):
+            return "candidate_build"
+        facts["build_receipt"] = args.build_receipt
     return None
 
 
@@ -145,7 +319,10 @@ def preflight(args, env):
                  locale=env["LC_ALL"], timezone=env["TZ"])
     blockers = []
     for label, check in (("runtime", lambda: check_runtime(env, facts)),
+                         ("pg_clients", lambda: check_pg_clients(env, facts)),
+                         ("git_clients", lambda: check_git_clients(env, facts)),
                          ("sources", lambda: check_sources(args, env, facts)),
+                         ("build", lambda: check_build(args, facts)),
                          ("capacity", lambda: check_capacity(env, facts)),
                          ("engine", lambda: check_engine(env, facts))):
         try:
@@ -156,20 +333,36 @@ def preflight(args, env):
     return dict(facts=facts, blockers=blockers)
 
 
+def ownership(raw, cid):
+    """Match the creator file to both independent inspections and the original allocation."""
+    rows = [ledger.decode(line) for line in raw.splitlines()]
+    ledger.require(len(rows) in (3, 4), "incomplete lifecycle")
+    allocation = rows[0]
+    ledger.fields(allocation, ("event", "label", "http", "ssh"))
+    ledger.hexadecimal(allocation["label"], 24)
+    ports = (allocation["http"], allocation["ssh"])
+    ledger.require(all(type(p) is int and 0 < p <= 65535 for p in ports) and ports[0] != ports[1],
+                   "invalid loopback ports")
+    owner = dict(cid=cid, label=allocation["label"], http=ports[0], ssh=ports[1],
+                 image=lab.DIGEST, auto_remove=True)
+    ready = len(rows) == 4
+    expected = [dict(allocation, event="allocation"), dict(owner, event="owned")]
+    if ready:
+        expected.append(dict(event="ready", cid=cid))
+    expected.append(dict(owner, event="stopped"))
+    ledger.require(ledger.encode(rows) == ledger.encode(expected), "mismatched container lifecycle")
+    return owner, "stopped" if ready else "stopped_before_ready"
+
+
+def journal(out):
+    return ownership(ledger.read_file(out, "journal.jsonl"), lab.read_cid(out / "journal.jsonl.cid"))
+
+
 def journal_status(out):
-    """Stop evidence needs the exact creator ID and the rechecked Docker identity."""
-    path = out / "journal.jsonl"
     try:
-        rows = [json.loads(line) for line in path.read_text().splitlines()]
-        cid = (out / "journal.jsonl.cid").read_text().strip()
-        events = [row["event"] for row in rows]
-        if (events in (["allocation", "owned", "ready", "stopped"], ["allocation", "owned", "stopped"])
-                and re.fullmatch("[0-9a-f]{24}", rows[0]["label"]) and re.fullmatch("[0-9a-f]{64}", cid)
-                and all(row["cid"] == cid for row in rows[1:])):
-            return "stopped" if "ready" in events else "stopped_before_ready"
+        return journal(out)[1]
     except ERRORS:
         return "unverified"
-    return "unverified"
 
 
 def supervise(command, env, timeout):
@@ -201,21 +394,47 @@ def supervise(command, env, timeout):
             return code, True
 
 
-def evidence(args, scratch):
+def evidence(args, scratch, clients):
     out = args.out / "db_swap"
-    raw = json.loads((out / "results.json").read_text())
+    raw = ledger.decode(ledger.read_file(out, "results.json"))
+    if raw["runs"]["ce"].get("started") is True and raw.get("origin_label") != journal(args.out)[0]["label"]:
+        raise ValueError("unrelated origin")
+    return review(args, scratch, raw, ledger.decode(ledger.read_file(out, "diff.json")),
+                  digest(out / "compat_report.md"), clients)
+
+
+def review(args, scratch, raw, saved, markdown_sha256, clients):
     if (raw["gitcrab"] != args.candidate or raw["binary_sha256"] != args.binary_sha256
             or raw["ce"] != lab.PIN or raw["version"] != "19.6.2" or raw["image"] != lab.IMAGE
             or raw["source_dirty"] is not False or raw["schemas"] != "CE 19.6.2 + projections"
             or raw["expected"] != plan(args.samples)["cases"]):
         raise ValueError("unmatched evidence")
     result = compare.report(raw, scratch / "recheck")
-    if (result != json.loads((out / "diff.json").read_text())
-            or digest(out / "compat_report.md") != digest(scratch / "recheck/compat_report.md")):
+    # Python equality treats True, 1 and 1.0 as interchangeable inside dictionaries.
+    if (ledger.encode(result) != ledger.encode(saved)
+            or markdown_sha256 != digest(scratch / "recheck/compat_report.md")):
         raise ValueError("report mismatch")
-    if result["passed"] and any(run["metrics"].get("samples") != args.samples
-                                or not run["upstream_checks"] for run in result["runs"].values()):
-        raise ValueError("missing samples or upstream coverage")
+    clusters = set()
+    for origin in ("rust", "ce"):
+        run = raw["runs"][origin]
+        if "runtime" in run or result["passed"]:
+            runtime_probe.verify(run["runtime"], origin)
+            runtime_probe.verify_workers(run["runtime"].get("workers"), origin)
+            cluster = run["runtime"]["postgres"]["cluster_sha256"]
+            if cluster in clusters:
+                raise ValueError("shared origin database")
+            clusters.add(cluster)
+            if origin == "rust" and run["runtime"]["postgres"]["server_version_num"] != postgres_version(clients):
+                raise ValueError("unexpected native PostgreSQL version")
+            if origin == "rust" and run["runtime"]["postgres"]["sqlx_sha256"] != sqlx_digest(args.candidate):
+                raise ValueError("unexpected SQLx history")
+    if result["passed"]:
+        for run in result["runs"].values():
+            metrics = run["metrics"]
+            if (type(metrics.get("samples")) is not int or metrics["samples"] != args.samples
+                    or type(metrics.get("failures")) is not int or metrics["failures"] != 0
+                    or not run["upstream_checks"]):
+                raise ValueError("invalid samples or missing upstream coverage")
     legs = {name: dict(startup=run["startup"], errors=len(run["errors"]), counts=run["counts"])
             for name, run in result["runs"].items()}
     return legs, result["passed"]
@@ -239,6 +458,9 @@ def execute(args, scratch):
     save(args.out / "preflight.json", checks)
     status = dict(blockers=checks["blockers"], container="not_requested", legs={}, exit=2)
     if not status["blockers"]:
+        env["SWAP_SQLX_SHA256"] = checks["facts"]["sqlx_sha256"]
+        clients = checks["facts"]["clients"]
+        env["SWAP_POSTGRES_VERSION_NUM"] = str(postgres_version(clients))
         command = [sys.executable, "-B", str(SWAP / "bench.py"), "--out", str(args.out / "db_swap"),
                    "--samples", str(args.samples)]
         try:
@@ -250,8 +472,14 @@ def execute(args, scratch):
             status["blockers"].append("child_cleanup_unverified")
         if status["container"] != "stopped":
             status["blockers"].append("container_" + status["container"])
+        for key, inspect in (("git_clients", git_clients), ("pg_clients", pg_clients)):
+            try:
+                if inspect(env) != checks["facts"][key]:
+                    status["blockers"].append(key + "_changed")
+            except ERRORS:
+                status["blockers"].append(key + "_unverified")
         try:
-            status["legs"], passed = evidence(args, scratch)
+            status["legs"], passed = evidence(args, scratch, clients)
             if code in (0, 1) and passed is not (code == 0):
                 status["blockers"].append("inconsistent_exit")
         except ERRORS:
@@ -300,6 +528,7 @@ def main(argv=None):
         parser.add_argument("--candidate", required=True)
         parser.add_argument("--binary", type=Path, required=True)
         parser.add_argument("--binary-sha256", required=True)
+        parser.add_argument("--build-receipt", help="independent digest of the private lab_build receipt")
         parser.add_argument("--timeout", type=int, default=3600)
         if mode == "run":
             parser.add_argument("--disposable", action="store_true", required=True)

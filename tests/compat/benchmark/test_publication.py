@@ -156,6 +156,35 @@ class Publication(unittest.TestCase):
         for file in self.out.iterdir():
             self.assertNotIn("canary", file.read_text())
 
+    def test_first_failure_links_to_bound_artifacts_and_excludes_payloads(self):
+        self.prepare(["match", "difference", "invalid", "blocked"])
+        self.command("write", 1)
+        rows = list(csv.DictReader((self.out / "differences.csv").read_text().splitlines()))
+        self.assertEqual([r["result"] for r in rows], ["difference", "invalid_oracle", "blocked"])
+        self.assertEqual(len({r["selector"] for r in rows}), 3)
+        events = json.loads((self.home / "ledger" / "events.json").read_text())
+        for row, name in zip(rows, ("canary-1", "canary-2", "canary-3"), strict=True):
+            self.assertEqual(row["case"], publication.alias(name))
+            for event in [e for e in events if e["case_id"] == name]:
+                self.assertEqual(row[event["side"]], "sha256-" + event["artifact_sha256"])
+        self.assertEqual((rows[0]["field"], rows[0]["diagnostic"]), ("/body/*", "value"))
+        self.assertEqual(rows[2]["side"], "candidate")
+        self.assertEqual(rows[2]["field"], "unspecified")
+        detail = (self.out / "details.html").read_text()
+        self.assertEqual(detail.count("<details>"), 3)
+        self.assertIn(rows[1]["selector"], detail)
+        self.assertNotIn("canary", detail)
+        self.assertNotIn("<script", detail)
+        self.assertNotIn("/body/ok", detail)
+        self.command("verify", 1)
+
+    def test_empty_detail_table_never_claims_release(self):
+        self.prepare(["match"])
+        self.command("write", 0)
+        self.assertEqual(len((self.out / "differences.csv").read_text().splitlines()), 1)
+        self.assertIn("Check scope", (self.out / "details.html").read_text())
+        self.assertIn("details.html", (self.out / "compat_report.md").read_text())
+
     def test_unreviewed_scope_withholds_percentages(self):
         self.prepare(["match"], sealed=False)
         self.assertEqual(self.command("write", 1)["compatibility"]["percent"], "withheld")

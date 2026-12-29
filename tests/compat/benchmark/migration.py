@@ -12,6 +12,7 @@ from urllib.parse import quote
 import uuid
 
 import ledger
+import migration_boundaries as boundaries
 import snapshot
 
 TIME = "2024-01-02T00:00:00Z"
@@ -277,7 +278,106 @@ def reconcile(env, ids):
     return refs
 
 
-def interrupt_each(env, binary, manifest):
+def import_files(manifest):
+    """Keep the original input and repository fingerprints private to the run."""
+    home = manifest.parent
+    result = {manifest.name: ledger.digest(manifest.read_bytes())}
+    for root in (home/"snapshot", home/"repos"):
+        snapshot.require(root.is_dir() and not root.is_symlink(), "invalid import files")
+        for path in root.rglob("*"):
+            snapshot.require(not path.is_symlink(), "linked import files")
+            key = path.relative_to(home).as_posix()
+            result[key] = None if path.is_dir() else ledger.digest(path.read_bytes())
+    return result
+
+
+def incomplete_report(path, digest, reason):
+    snapshot.require(path.is_file() and not path.is_symlink(), "missing refusal report")
+    value = ledger.decode(path.read_bytes())
+    snapshot.require(value["manifest_sha256"] == digest and value["status"] == "incomplete"
+                     and value["ready_for_rehearsal"] is False and value["error"] == reason,
+                     "incorrect refusal report")
+    snapshot.require(steps(value["steps"]) == STEPS
+                     and all(s["progress"] == "pending" for s in value["steps"]),
+                     "refusal advanced a step")
+    for row, (stage, source) in zip(value["steps"], STEPS, strict=True):
+        subject = {"type": "instance"}
+        if source is not None:
+            subject = dict(type="group" if stage == "groups" else "project", source_id=source)
+        snapshot.require(ledger.encode(row["subject"]) == ledger.encode(subject), "wrong refusal subject")
+    projects = value["projects"]
+    snapshot.require(len(projects) == len(PATHS) and all(p["verified"] is False for p in projects)
+                     and {p["source_project"]: p["target_path"] for p in projects} == PATHS,
+                     "unexpected project verification")
+    return dict(status=value["status"], ready_for_rehearsal=value["ready_for_rehearsal"],
+                report_sha256=ledger.digest(ledger.encode(value)))
+
+
+def altered_inputs(home, scratch):
+    for case, name, data in (
+        ("accounts", "existing-accounts.tsv", b"20\talice\n"),
+        ("labels", "projects/42/tree/labels.ndjson", None),
+        ("unlisted", "projects/42/tree/releases.ndjson", b""),
+    ):
+        copy = shutil.copytree(home/"snapshot", scratch/case)
+        path = copy/name
+        if case == "unlisted":
+            snapshot.require(not path.exists(), "unexpected source release")
+            reason = name+" is not listed in the approved manifest"
+        else:
+            original = path.read_bytes()
+            if case == "labels":
+                data = original.replace(b"bug", b"gub")
+            snapshot.require(original != data, "unchanged source control")
+            reason = name+" changed since the manifest was approved"
+        path.write_bytes(data)
+        yield case, "--snapshot", copy, reason
+    storage = scratch/"other-repos"
+    storage.mkdir()
+    yield "storage", "--repos", storage, "started with a different repository storage"
+    yield "digest", "--approved-sha256", "0"*64, "differs from the approved digest"
+
+
+def verify_interrupted(env, binary, manifest, checkpoint, index):
+    home = manifest.parent
+    before = state(env)
+    original = import_files(manifest)
+    args = command(manifest)
+    missing = f"{checkpoint[2]} {checkpoint[1]}"
+    rejections = []
+
+    def reject(case, options, verify, reason):
+        label = f"{index}-{case}-" + ("verify" if verify else "retry")
+        path = home/(label+".json")
+        try:
+            cli(env, binary, *options, "--report", path, *(["--verify-only"] if verify else []),
+                refusal=reason.encode())
+            snapshot.require(state(env) == before, "refusal changed database")
+            snapshot.require(import_files(manifest) == original, "refusal changed import files")
+            if case in ("storage", "digest"):
+                snapshot.require(not path.exists(), "unexpected preflight report")
+                if case == "storage":
+                    other = options[options.index("--repos")+1]
+                    snapshot.require(other.is_dir() and not any(other.iterdir()), "changed alternate storage")
+                return dict(status="preflight_refused")
+            return incomplete_report(path, original[manifest.name], reason)
+        except snapshot.CheckpointError as exc:
+            raise snapshot.CheckpointError(f"{label}: {exc}") from exc
+
+    evidence = reject("missing", args, True, "missing checkpoint for "+missing)
+    if index == len(STEPS)-1:
+        for verify in (True, False):
+            with tempfile.TemporaryDirectory(dir=home) as tmp:
+                for case, flag, replacement, reason in altered_inputs(home, Path(tmp)):
+                    altered = args.copy()
+                    altered[altered.index(flag)+1] = replacement
+                    result = reject(case, altered, verify, reason)
+                    rejections.append(dict(result, case=case, verify_only=verify))
+    return dict(evidence, acknowledged=index, missing=missing, rejections=rejections,
+                database_unchanged=True, files_unchanged=True)
+
+
+def interrupt_each(env, binary, manifest, audit):
     # Make the checkpoint write fail after the importer commits. Never alter
     # real receipts or completed checkpoint rows, even for a synthetic retry.
     snapshot.sql(env, """CREATE TABLE d06_boundary (stop_at int);
@@ -288,31 +388,36 @@ def interrupt_each(env, binary, manifest):
          RETURN NEW; END $$;
        CREATE TRIGGER d06_interrupt BEFORE INSERT ON migration_checkpoints
        FOR EACH ROW EXECUTE FUNCTION d06_interrupt()""")
+    refusals = []
     for index, (stage, source) in enumerate(STEPS):
         snapshot.sql(env, f"UPDATE d06_boundary SET stop_at={index}")
         expected = ["resumed"]*max(0, index-1) + ["completed"]*min(1, index) + ["pending"]*(len(STEPS)-index)
         try:
             report(env, binary, manifest, "stop-"+str(index), expected, interrupted=True)
-            saved = records(env, "SELECT object,stage FROM migration_checkpoints")
-            keys = {(r["stage"], r["object"]) for r in saved}
-            snapshot.require(len(saved) == index and keys == {
-                (s, "instance" if n is None else ("group:" if s == "groups" else "project:")+str(n))
-                for s, n in STEPS[:index]}, "unexpected checkpoint set")
-            if stage == "issues":
-                check_issues(issues(env), 1 if source == 42 else 2)
+            observed = records(env, boundaries.SQL)
+            audit.observe(index, observed)
+            # Disarm the injected fault so an unwanted checkpoint could actually commit.
+            snapshot.sql(env, "UPDATE d06_boundary SET stop_at=-1")
+            refusals.append(verify_interrupted(env, binary, manifest, audit.checkpoints[index], index))
+            snapshot.require(sorted(map(ledger.encode, records(env, boundaries.SQL)))
+                             == sorted(map(ledger.encode, observed)), "refusal changed receipts")
         except snapshot.CheckpointError as exc:
             raise snapshot.CheckpointError(f"boundary {index} {stage} {source}: {exc}") from exc
     snapshot.sql(env, """DROP TRIGGER d06_interrupt ON migration_checkpoints;
                          DROP FUNCTION d06_interrupt(); DROP TABLE d06_boundary""")
+    return refusals
 
 
-def execute(env, binary, ids, manifest):
-    cli(env, binary, "create-user", "bob")
+def execute(env, binary, ids, manifest, digest):
+    actor = cli(env, binary, "create-user", "bob").decode().strip()
     before = state(env)
     plan(env, binary, manifest)
     snapshot.require(state(env) == before and not (manifest.parent/"repos").exists(), "plan changed target")
-    interrupt_each(env, binary, manifest)
+    snapshot.require(list(boundaries.WRITES) == STEPS, "unreviewed migration stages")
+    audit = boundaries.Audit(manifest, digest, ids)
+    refusals = interrupt_each(env, binary, manifest, audit)
     report(env, binary, manifest, "resume", ["resumed"]*(len(STEPS)-1)+["completed"])
+    audit.observe(len(STEPS), records(env, boundaries.SQL))
     baseline = reconcile(env, ids)
     stable = state(env)
     changed = manifest.parent/"different.json"
@@ -323,6 +428,7 @@ def execute(env, binary, ids, manifest):
     for action in ("retry", "verify"):
         report(env, binary, manifest, action, ["resumed"]*len(STEPS), verify=action == "verify")
         snapshot.require(reconcile(env, ids) == baseline and state(env) == stable, "unstable replay")
+    return actor, dict(audit.summary(), interrupted_verification=refusals)
 
 
 def verify_binary(binary, expected):
@@ -330,7 +436,7 @@ def verify_binary(binary, expected):
         snapshot.require(hashlib.file_digest(stream, "sha256").hexdigest() == expected, "wrong executable")
 
 
-def run(binary, digest, native):
+def run(binary, digest, native, *, after_import=None):
     verify_binary(binary, digest)
     with tempfile.TemporaryDirectory(prefix="d06-") as directory:
         home = Path(directory)
@@ -347,13 +453,16 @@ def run(binary, digest, native):
                 env["DATABASE_URL"] = ("postgresql://lab_admin@localhost/postgres?host="
                                        + quote(pg["PGHOST"], safe="")+"&sslmode=disable")
                 try:
-                    execute(env, binary, ids, manifest)
+                    actor, proof = execute(env, binary, ids, manifest, digest)
                     result.update(database=snapshot.sql(env, "SHOW server_version_num").strip().decode(),
-                                  interrupted=STEPS, resumed=len(STEPS), verify_only=True, dry_run_unchanged=True,
+                                  interrupted=STEPS, boundaries=proof, resumed=len(STEPS),
+                                  verify_only=True, dry_run_unchanged=True,
                                   changed_manifest_refused=True, repeated_target_unchanged=True, paths=PATHS,
                                   issues=[dict(project=e["project"], iid=e["iid"], source=e["source"],
                                                note=e["note"], system_note="unsupported") for e in EXPECTED],
                                   git=ids, fork_mr_label_verified=True)
+                    if after_import is not None:
+                        result["allocation"] = after_import(env, binary, ids, actor)
                 finally:
                     snapshot.sql(env, "CHECKPOINT")
     verify_binary(binary, digest)

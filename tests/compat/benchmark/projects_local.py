@@ -6,6 +6,7 @@ from collections import Counter
 import hashlib
 import http.client
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -14,33 +15,48 @@ import tempfile
 import ce_sources as ce
 import ledger
 import projects as p
+import projects_access as access
+import projects_shares as share
 import rest
 import rest_client as client
 import rest_local as local
 
 
-def exchange(origin, tokens):
+def exchange(origin, tokens, *, member_id=None, requests=None, shares=None):
     def send(role, method, path, data):
         ledger.require(
             role in tokens
-            and method in ("GET", "POST", "PUT")
+            and method in ("GET", "POST", "PUT", "DELETE")
             and path.startswith("/api/v4/")
             and "#" not in path
             and ".." not in path,
             "unexpected W02 call",
         )
-        if method != "PUT":
+        if method in ("GET", "POST"):
             ledger.require((method == "GET") == (data is None), "wrong request body")
             return client.exchange(origin, tokens[role], path, data)
-        ledger.require(tokens[role] and data, "missing PUT body or actor")
+        if method == "DELETE":
+            ledger.require(
+                tokens[role] and data is None and (
+                    role == "owner" and (
+                        p.identifier(member_id)
+                        and re.fullmatch(rf"/api/v4/(groups|projects)/[1-9][0-9]*/members/{member_id}", path)
+                        or requests is not None and requests.can_decline(path)
+                    )
+                    or shares is not None and shares.allowed(role, path)
+                ),
+                "only remove the fixture membership, request or share",
+            )
+        else:
+            ledger.require(tokens[role] and data, "missing PUT body or actor")
         conn = http.client.HTTPConnection(
             "127.0.0.1", client.endpoint(origin), timeout=12
         )
         try:
             conn.request(
-                "PUT",
+                method,
                 path,
-                ledger.encode(data),
+                None if data is None else ledger.encode(data),
                 {
                     "Content-Type": "application/json",
                     "Accept": "application/json",
@@ -56,6 +72,7 @@ def exchange(origin, tokens):
                 body = None
             return dict(
                 status=response.status,
+                empty=not raw,
                 headers={"content-type": response.getheader("content-type")},
                 body=body,
                 transport=True,
@@ -66,7 +83,7 @@ def exchange(origin, tokens):
     return send
 
 
-def register(repo, directory):
+def register(repo, directory, *, membership=False, access_requests=False, shares=False):
     scope = ledger.decode(ledger.read_file(directory, "scope.lock.json"))
     ledger.require(
         scope["ce_sha"] == ce.PIN
@@ -80,7 +97,12 @@ def register(repo, directory):
     ledger.hexadecimal(scope["gitcrab_sha"], 40)
     tree = ce.tree(repo)
     rules = {}
-    for rule, (path, line, token) in p.RULES.items():
+    anchors = p.RULES | p.MEMBER_RULES if membership or access_requests or shares else p.RULES
+    if access_requests:
+        anchors = anchors | access.RULES
+    if shares:
+        anchors = anchors | share.RULES
+    for rule, (path, line, token) in anchors.items():
         raw = rest.git_blob(repo, ce.PIN, path)
         ledger.require(token in raw.decode().splitlines()[line - 1], "changed CE spec")
         rules[rule] = dict(path=path, line=line, blob=tree[path])
@@ -132,7 +154,8 @@ def binary_digest(binary):
         return hashlib.file_digest(fp, "sha256").hexdigest()
 
 
-def run(output, binary):
+def run(output, binary, *, membership=False, access_requests=False, shares=False):
+    membership = membership or access_requests or shares
     env = {
         k: os.environ[k]
         for k in ("PATH", "PGSHAREDIR", "LD_LIBRARY_PATH")
@@ -183,6 +206,18 @@ def run(output, binary):
                         journey = p.Journey(exchange(origin, tokens), ids)
                         output["steps"] = journey.rows
                         journey.seed()
+                        if membership:
+                            lifecycle = p.Membership(journey, local.NAMES["maintainer"])
+                            journey.http = exchange(origin, tokens, member_id=lifecycle.uid)
+                            lifecycle.seed()
+                        if access_requests:
+                            queues = access.Requests(journey, local.NAMES)
+                            journey.http = exchange(origin, tokens, requests=queues)
+                            queues.seed()
+                        if shares:
+                            links = share.Shares(journey, local.NAMES["maintainer"])
+                            journey.http = exchange(origin, tokens, shares=links)
+                            links.seed()
                     else:
                         ledger.require(
                             port == client.endpoint(origin)
@@ -192,7 +227,22 @@ def run(output, binary):
                         )
                         journey.http = exchange(origin, tokens)
                     journey.verify(stage + ".verify")
+                    if membership:
+                        lifecycle.verify(stage + ".verify")
+                    if access_requests:
+                        queues.verify(stage + ".verify")
+                    if shares:
+                        links.verify(stage + ".verify")
                 ledger.require(child.poll() is not None, "child alive")
+    if membership:
+        rows = [r for r in output["steps"] if "membership" in r["selector"].split(".")]
+        output["membership"] = summarize(rows)
+    if access_requests:
+        rows = [r for r in output["steps"] if "requests" in r["selector"].split(".")]
+        output["access_requests"] = summarize(rows)
+    if shares:
+        rows = [r for r in output["steps"] if "shares" in r["selector"].split(".")]
+        output["shares"] = summarize(rows)
     output.update(
         stage="finished",
         summary=summarize(output["steps"]),
@@ -241,6 +291,9 @@ def main():
         parser.add_argument("--" + name, type=Path, required=True)
     for name in ("source-sha", "binary-sha256"):
         parser.add_argument("--" + name, required=True)
+    parser.add_argument("--membership", action="store_true", help="extend W02 with direct and inherited role changes")
+    parser.add_argument("--access-requests", action="store_true", help="include --membership and access-request decisions")
+    parser.add_argument("--shares", action="store_true", help="include --membership and shared group and project access")
     args = parser.parse_args()
     if (
         args.out.exists()
@@ -278,8 +331,9 @@ def main():
             driver_sha=driver,
             driver_dirty=bool(dirty),
         )
-        output.update(register(args.ce_source, args.scope))
-        run(output, binary)
+        options = dict(membership=args.membership, access_requests=args.access_requests, shares=args.shares)
+        output.update(register(args.ce_source, args.scope, **options))
+        run(output, binary, **options)
     except Exception as exc:
         output["fault"] = type(exc).__name__
     with args.out.open("xb") as file:

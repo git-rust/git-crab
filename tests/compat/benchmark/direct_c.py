@@ -39,12 +39,19 @@ LISTS = {"groups.members", "projects.members", "users.owner", "users.reader", "u
 CATEGORIES = {
     "PG::UndefinedColumn", "PG::UndefinedTable", "PG::UndefinedFunction", "PG::NotNullViolation",
     "PG::UniqueViolation", "PG::ForeignKeyViolation", "PG::InvalidTextRepresentation",
-    "PG::DatatypeMismatch", "PG::InFailedSqlTransaction", "ActiveRecord::StatementInvalid",
+    "PG::DatatypeMismatch", "PG::IndeterminateDatatype", "PG::CannotCoerce", "PG::UndefinedObject",
+    "PG::InFailedSqlTransaction", "PG::SerializationFailure", "ActiveRecord::StatementInvalid",
     "ActiveRecord::RecordNotFound", "ActiveRecord::RecordInvalid", "ActiveRecord::SerializationFailure",
     "ActiveRecord::RecordNotUnique", "ActiveRecord::ConnectionNotEstablished",
     "ActiveRecord::InvalidForeignKey", "ActiveRecord::SubclassNotFound", "ActiveRecord::SchemaCache",
     "ActiveRecord::SerializationTypeMismatch", "ActiveRecord::ConnectionTimeoutError",
+    "ActiveRecord::PreparedStatementCacheExpired", "ActiveRecord::UnknownAttributeError",
     "ActiveModel::UnknownAttributeError", "JSON::ParserError", "SerializationError", "DecodeError",
+}
+SIGNALS = {
+    "deserialization": {"deserialization error", "ColumnDecode", "error decoding column", "serde_json"},
+    "invalid_type_input": {f"invalid input syntax for type {name}"
+                           for name in ("uuid", "integer", "bigint", "json", "jsonb", "timestamp", "boolean")},
 }
 OBJECTS = {
     'relation "application_settings" does not exist': "application_settings",
@@ -62,10 +69,14 @@ UNPROVEN = ["independent_receiver_identity", "matching_object_storage", "prior_d
 def diagnostics(lines):
     if not isinstance(lines, list) or not all(isinstance(item, str) for item in lines):
         return {"malformed": True}
-    return dict(classes=sorted(CATEGORIES.intersection(lines)),
-                objects=sorted({OBJECTS[line] for line in lines if line in OBJECTS}),
-                sqlstates=sorted({match[1] for line in lines
-                                  if (match := re.fullmatch(r"SQLSTATE[ :=]+([A-Z0-9]{5})", line))}))
+    signals = sorted(name for name, markers in SIGNALS.items() if markers.intersection(lines))
+    result = dict(classes=sorted(CATEGORIES.intersection(lines)),
+                  objects=sorted({OBJECTS[line] for line in lines if line in OBJECTS}),
+                  sqlstates=sorted({match[1] for line in lines
+                                    if (match := re.fullmatch(r"SQLSTATE[ :=]+([A-Z0-9]{5})", line))}))
+    if signals:
+        result["signals"] = signals
+    return result
 
 
 def probe(value, name):
@@ -119,6 +130,14 @@ def sampled(run):
             and all(valid_ms(value) for value in raw))
 
 
+def trace(run, phase):
+    cases = run.get("cases", {})
+    states = {name: selector(name, cases.get(name)) for name in EXPECTED[phase]}
+    if states["perf.success"] == "observed" and not sampled(run):
+        states["perf.success"] = "invalid"
+    return states
+
+
 def readback(cases, statuses):
     """Check stable fields after mutations. IDs in the source artifact have already been masked."""
     outcomes = {}
@@ -162,11 +181,16 @@ def extract(raw, receipt, candidate):
     ledger.require(isinstance(seed, dict) and isinstance(receiver, dict), "invalid run")
     seed_cases, cases = seed.get("cases", {}), receiver.get("cases", {})
     ledger.require(isinstance(seed_cases, dict) and isinstance(cases, dict), "invalid cases")
-    seed_ok = (seed.get("phase") == "seed" and seed.get("started") is True
-               and all(selector(name, seed_cases.get(name)) == "observed"
-                       for name in EXPECTED["seed"] if name != "perf.success"))
-    seed_complete = (seed_ok and seed.get("errors") == [] and set(seed_cases) == set(EXPECTED["seed"])
-                     and selector("perf.success", seed_cases.get("perf.success")) == "observed" and sampled(seed))
+    # Older captures omitted both target names. bench.evidence now emits a
+    # pair, so an explicit mismatch or a half-labelled transfer is ambiguous.
+    legacy = "target" not in seed and "target" not in receiver
+    seed_identity = seed.get("phase") == "seed" and (legacy or seed.get("target") == "rust")
+    receiver_identity = receiver.get("phase") == "replay" and (legacy or receiver.get("target") == "C")
+    seed_status = (trace(seed, "seed") if seed_identity and seed.get("started") is True
+                   else dict.fromkeys(EXPECTED["seed"], "blocked"))
+    seed_ok = all(state == "observed" for name, state in seed_status.items() if name != "perf.success")
+    seed_complete = (seed_ok and seed.get("errors") == [] and set(seed_cases) == set(seed_status)
+                     and seed_status["perf.success"] == "observed")
     copy_ok = compare.copy_error("C", receiver.get("witness")) is None
     probes = receiver.get("probes", {})
     if not isinstance(probes, dict):
@@ -176,33 +200,36 @@ def extract(raw, receipt, candidate):
     if type(code) is not int or (code != 0 and not 100 <= code <= 599):
         code = None
     ready = receiver.get("started") is True and code == 200 and receiver.get("phase") == "replay"
-    statuses = {name: selector(name, cases.get(name)) for name in EXPECTED["replay"]}
-    if statuses["perf.success"] == "observed" and not sampled(receiver):
-        statuses["perf.success"] = "invalid"
-    if not ready or not copy_ok:
-        statuses = {name: "blocked" for name in statuses}
-    fields = readback(cases, statuses)
     errors = receiver.get("errors")
     # bench.run_c performs both rollback probes before restart_ce. The producer's
     # deduplicated Rails signatures have no reliable ordering within a stage.
     stages = {
-        "rust_seed_workload": seed_ok, "copy": copy_ok,
+        "seed_identity": seed_identity, "rust_seed_workload": seed_ok, "copy": copy_ok,
+        "receiver_identity": receiver_identity,
         "read_probe": read["state"] == "read_completed",
         "write_probe": write["state"] == "update_rolled_back",
         "probe_pair": compare.active_record_confirmed(receiver),
-        "rails_ready": ready, "receiver_errors_clear": errors == [],
-        "replay": set(cases) == set(statuses) and all(v == "observed" for v in statuses.values()),
-        "application_readback": all(fields.values()), "complete_seed": seed_complete,
-        "pinned_image": data.get("image") == lab.IMAGE,
+        "rails_ready": ready,
     }
+    # The producer may still attempt every client request after probe failure.
+    # Preserve the records separately from the selectors eligible for readback.
+    recorded = trace(receiver, "replay")
+    statuses = recorded.copy() if all(stages.values()) else dict.fromkeys(EXPECTED["replay"], "blocked")
+    fields = readback(cases, statuses)
+    stages.update(receiver_errors_clear=errors == [],
+                  replay=set(cases) == set(statuses) and all(v == "observed" for v in statuses.values()),
+                  application_readback=all(fields.values()), complete_seed=seed_complete,
+                  pinned_image=data.get("image") == lab.IMAGE)
     first = next((name for name, ok in stages.items() if not ok), None)
     complete = first is None
     return dict(version=1, input_sha256=receipt, ce=lab.PIN, gitcrab=candidate, binary_sha256=data["binary_sha256"],
+                explicit_targets="target" in seed and "target" in receiver,
                 pinned_image=stages["pinned_image"], stages=stages, first_failed_requirement=first,
                 read_probe=read, write_probe=write, diagnostics=diagnostics(errors),
-                http=code, selectors=statuses, counts=dict(Counter(statuses.values())),
+                seed_selectors=seed_status, seed_counts=dict(Counter(seed_status.values())),
+                http=code, recorded_selectors=recorded, selectors=statuses, counts=dict(Counter(statuses.values())),
                 application_readback=fields, supported_evidence_complete=complete,
-                phase_c_verified=False, unproven=UNPROVEN)
+                phase_c_verified=False, behavioral_passes=0, component_votes=0, unproven=UNPROVEN)
 
 
 if __name__ == "__main__":
