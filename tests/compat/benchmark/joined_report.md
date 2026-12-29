@@ -222,3 +222,55 @@ timings remains unverified. A mismatched receipt, substituted source,
 contradictory time or edited table returns 2. Conversion adds no HTTP votes.
 Independent object reconciliation, paired compatibility and release review
 remain outstanding even if the supplied records agree.
+
+## Inspect rollback trials for that converted exchange
+
+The E8 evaluator emits a budget for each round. The reader now checks both
+budgets even without a lab receipt. A skipped round must have no measurements
+in the evaluator output. A failed budget cannot support a passing evaluator
+verdict. The reader rejects missing or contradictory budget records.
+
+For a continuous two-way conversion, supply the operator's private
+[E8 lab record](../../../tools/e8/exchange.md#check-a-candidate-against-the-pinned-inventory)
+and a SHA-256 of that file retained separately. Keep the three conversion
+files and their receipts from the previous section. Use both commands within
+the approved time window.
+
+```bash
+rollback=(--conversion-lab "$LAB_RECORD" --conversion-lab-receipt "$LAB_SHA256")
+check_transfer_evidence write "${conversion[@]}" "${rollback[@]}"
+check_transfer_evidence verify "${conversion[@]}" "${rollback[@]}"
+python3 -B scripts/compat.py run compat.benchmark.test_joined_rollback --timeout 120
+```
+
+The operator's `input_sha256` binds the canonical JSON of `final.json` using
+`tools/e8/candidate.py`. The conversion receipt and optional capacity observer
+hash the original bytes. Retain both digests. The reader checks the candidate,
+client versions, initial fixture identity, exchanged origins, both SQL
+manifests and verified read and write clocks. If the operator includes a
+`capacity` record, its build, file digest, timing, objective and three sets
+of post-write observations per direction must agree with the rollback trial.
+This comparison does not assess the resource windows. Use the independent
+[repeated series](#reconcile-a-repeated-e8-capacity-series) for resource deltas.
+
+With the operator record the joined summary uses version 5. Inspect
+`conversion.rollback` for the downtime objective, remaining margin in
+milliseconds, both evaluator budget statuses and the rollback counts.
+`conversion/rollback.csv` has four rows, one per trial and direction.
+Both directions share a trial duration. Do not sum those two cells.
+The post-write population includes the earlier accepted writes. Count
+each trial separately, even if both clients generated identical digests.
+A write counts as verified when the accepted digest occurs in the restored
+and the rolled-back stores. A missing write counts once even if both copies
+lost it. Unexpected writes are the union of both readbacks minus accepted
+writes. The later trial must retain every accepted write and add at least
+one per direction. The public bundle omits operation IDs and private labels.
+
+An open or missed downtime objective, a lost or unexpected write, or a
+measured budget failure prevents exit 0. A missing trial, duplicate digest,
+changed identity or expired lab record returns 2, including on verification.
+Keep expired captures for historical review. The operator supplies the
+trusted record and must retain the original client logs. The join cannot
+detect an operation omitted from every log or prove independent collection.
+It does not evaluate access grants, certify full rollback or authorize release.
+The D07 control, direct transfer cells and HTTP scores stay separate.

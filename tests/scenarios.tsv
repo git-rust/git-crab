@@ -434,7 +434,8 @@ compat.benchmark.test_swap_report	tests/compat/benchmark/test_swap_report.py	pr	
 compat.benchmark.joined_report	tests/compat/benchmark/joined_report.py	manual	1	benchmark-publication	files	python	-	--help
 compat.benchmark.test_joined_report	tests/compat/benchmark/test_joined_report.py	pr	22	benchmark-publication	fixture	python	-	-
 compat.benchmark.conversion_export	tests/compat/benchmark/conversion_export.py	helper	0	benchmark-publication	caller	python	-	-
-compat.benchmark.test_joined_conversion	tests/compat/benchmark/test_joined_conversion.py	pr	15	benchmark-publication	fixture	python	-	-
+compat.benchmark.test_joined_rollback	tests/compat/benchmark/test_joined_rollback.py	pr	15	benchmark-publication	fixture	python	-	-
+compat.benchmark.test_joined_conversion	tests/compat/benchmark/test_joined_conversion.py	pr	16	benchmark-publication	fixture	python	-	-
 compat.benchmark.capacity_export	tests/compat/benchmark/capacity_export.py	helper	0	benchmark-publication	caller	python	-	-
 compat.benchmark.test_joined_capacity	tests/compat/benchmark/test_joined_capacity.py	pr	12	benchmark-publication	fixture	python	-	-
 compat.benchmark.inventory_evidence	tests/compat/benchmark/inventory_evidence.py	helper	0	benchmark-publication	caller	python	-	-

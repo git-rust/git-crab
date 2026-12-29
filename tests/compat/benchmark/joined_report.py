@@ -135,6 +135,8 @@ def rebuild(args):
     if conversion is not None:
         diagnostics, groups["conversion"] = conversion
         complete = complete and diagnostics["complete"]
+        if "rollback" in diagnostics:
+            complete = complete and diagnostics["rollback"]["checks_met"]
     artifacts = {folder + "/" + name: ledger.digest(body)
                  for folder, files in groups.items() for name, body in files.items()}
     table = transfers(swap)
@@ -155,7 +157,7 @@ def rebuild(args):
     if capacity is not None:
         summary.update(version=3, capacity=workload)
     if conversion is not None:
-        summary.update(version=4, conversion=diagnostics)
+        summary.update(version=5 if "rollback" in diagnostics else 4, conversion=diagnostics)
     root.update({"compat_report.md": markdown(summary), "summary.json": ledger.encode(summary)})
     return root, groups, complete
 
@@ -189,7 +191,7 @@ def main(argv=None):
     cli.add_argument("--capacity-lock")
     cli.add_argument("--capacity-series", type=Path, help="private raw E8 trial directory")
     cli.add_argument("--capacity-receipt", help="independently retained SHA-256 of the E8 trial index")
-    for key in ("a", "final", "report"):
+    for key in ("a", "final", "report", "lab"):
         cli.add_argument("--conversion-" + key, type=Path, help="private D05 E8 " + key + " record")
         cli.add_argument("--conversion-" + key + "-receipt", help="independently retained SHA-256")
     for key in rollback_budgets.LIMITS:

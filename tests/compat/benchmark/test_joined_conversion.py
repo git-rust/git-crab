@@ -44,6 +44,7 @@ def inputs():
         hashes[direction] = original["direct"]["source_sha256"]
     report = deepcopy(final)
     report.update(transfer_modes=dict.fromkeys(stages.E8.DIRECTIONS, "converted"), direct_passed=False,
+                  budgets={label: dict(passed=True, misses=[]) for label in "AB"},
                   recovery=dict(interval=dict(fence_to_reads_ms=1000, fence_to_writes_ms=1200),
                                 verified_manifest_sql_sha256=hashes), passed=True, failures=[])
     return first, final, report
@@ -117,12 +118,24 @@ class Conversion(unittest.TestCase):
         self.assertIsNone(data["conversion"]["intervals_ms"])
         self.assertEqual({r["ms"] for r in self.rows("intervals.csv")}, {"unverified"})
 
+    def test_missing_skipped_or_failed_budget_cannot_back_a_rehashed_success(self):
+        self.bundle.prepare(serial=False)
+        for value in (dict(passed=False, skipped=True), dict(passed=False, misses=["private"]),
+                      dict(passed=True, misses=["private"]), dict(passed=True, misses=[], skipped=1)):
+            self.report["budgets"]["B"] = value
+            self.pin()
+            self.bundle.command(expected=2)
+        del self.report["budgets"]["B"]
+        self.pin()
+        self.bundle.command(expected=2)
+
     def test_one_missing_store_blocks_both_timing_claims(self):
         self.bundle.prepare()
         self.final["exchange"]["forge_to_ce"]["converted"]["checks"]["queues"] = False
         self.report["exchange"] = self.final["exchange"]
         self.report["transfer_modes"]["forge_to_ce"] = "blocked"
         self.report["rounds"]["B"] = None
+        self.report["budgets"]["B"] = dict(passed=False, skipped=True)
         self.report.update(passed=False, failures=["private.example.invalid"],
                            recovery=dict(interval=None, verified_manifest_sql_sha256=None))
         self.pin()
