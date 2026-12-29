@@ -73,22 +73,30 @@ def observer(queries, report):
     return observe
 
 
-def finish(result):
-    report = result["graphql"]
+def summarize(report):
     rows = report["steps"]
     q.complete([row["selector"] for row in rows])
+    report["different"] = [row["selector"] for row in rows if row["differences"]]
+    report["observed"] = len(rows) - len(report["different"])
+
+
+def apply_outcome(result):
+    report = result["graphql"]
     ledger.require(
         result["outcome"] == "local_match" and result["stage"] == "finished",
         "incomplete contributor",
     )
     result["remaining"].remove("GraphQL")
     result["remaining"].append("GraphQL_other_documents_and_roles")
-    report["different"] = [row["selector"] for row in rows if row["differences"]]
-    report["observed"] = len(rows) - len(report["different"])
     if report["different"]:
-        first = next(row for row in rows if row["differences"])
+        first = next(row for row in report["steps"] if row["differences"])
         owner = first["differences"][0].split(".", 1)[0]
         result.update(outcome="difference", failure=dict(owner=owner, step=first["selector"]))
+
+
+def finish(result):
+    summarize(result["graphql"])
+    apply_outcome(result)
 
 
 def run(args, result):
