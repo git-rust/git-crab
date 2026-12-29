@@ -61,9 +61,19 @@ Repeated mounts of the same class in the unprefixed v4 namespace
 are recorded together. A declaration must resolve to a unique verb and
 literal path through supported resource or namespace blocks. Keep
 parameter names and require the same domain and a required target with
-all six legs. Dynamic, ambiguous and previously reviewed declarations
-stay unchanged. These links establish source provenance only. The tool
+all six legs. Unclassified owners, dynamic or ambiguous declarations
+and previously reviewed sources stay unchanged. These links establish source provenance only. The tool
 executes no requests and awards no compatibility credit.
+
+F01 also records a verb that inherits its entire path from the surrounding
+resource, such as `get do` inside `resource :projects`. The file, declaration
+and occurrence distinguish repeated verbs. A single-line keyword form is
+a discovery hint. Only literal symbols for `urgency` and `feature_category`
+can qualify for an inherited path link. A computed value, format option,
+duplicate keyword or second declaration of the same endpoint needs review.
+Rebuild the input scope first when upgrading an inventory that lacks these
+declarations. Inspect the additions against the previous scope separately
+from the proposed links.
 
 After review, recompile with the proposed `reviews.jsonl` and the
 original scope as `--previous`. Check that the remapped set equals the

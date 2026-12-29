@@ -18,6 +18,17 @@ def block(name, path, *body):
     return ["method_add_block", call, ["do_block", None, ["bodystmt", list(body), None, None, None]]]
 
 
+def pathless(name, *options):
+    item = block(name, "/")
+    if options:
+        pairs = [["assoc_new", ["@label", key + ":", [7, 10]],
+                  ["symbol_literal", ["symbol", ["@ident", value, [7, 30]]]]] for key, value in options]
+        item[1][2][1] = [["bare_assoc_hash", pairs]]
+    else:
+        item[1] = ["method_add_arg", ["fcall", item[1][1]], []]
+    return item
+
+
 def controls():
     row = dict(kind="ce_api_route", id=NAME, suite="T02", routing_hint="projects", disposition="needs_review", domain="W03",
                ce_source=PATH + "#L7", scenario_ids=[], exclusion=None, required_legs=[])
@@ -58,6 +69,37 @@ class StaticRoutes(unittest.TestCase):
         get = block("get", "/")
         items = [block("resource", "projects", block("resource", ":id/repository/branches", get))]
         self.assertEqual(list(routes.methods(items)), [(7, ROUTE)])
+
+    def test_bare_verbs_require_an_explicit_resource_path(self):
+        for verb in sorted(routes.VERBS):
+            item = pathless(verb)
+            with self.subTest(verb=verb):
+                self.assertFalse(list(routes.methods([item])))
+                wrapped = block("resources", "projects", block("namespace", ":id/repository/branches", item))
+                self.assertEqual(list(routes.methods([wrapped])), [(7, verb.upper() + " " + ROUTE.split(" ")[1])])
+
+    def test_symbol_metadata_does_not_change_the_path(self):
+        item = pathless("get", ("feature_category", "source_code_management"), ("urgency", "low"))
+        self.assertEqual(list(routes.methods([block("resource", "projects/:id/repository/branches", item)])),
+                         [(7, ROUTE)])
+
+    def test_unknown_keywords_computed_values_and_optional_arguments_stay_unresolved(self):
+        computed = pathless("get", ("urgency", "low"))
+        computed[1][2][1][0][1][0][2] = ["vcall", ["@ident", "rate", [7, 30]]]
+        indirect = pathless("get")
+        indirect[1][1][0] = "call"
+        args = pathless("get")
+        args[1][2] = ["arg_paren", None]
+        items = [computed, indirect, args, pathless("get", ("format", "xml")), pathless("other"),
+                 pathless("get", ("urgency", "low"), ("urgency", "high"))]
+        self.assertFalse(list(routes.methods([block("resource", "projects", *items)])))
+
+    def test_bare_and_slash_duplicates_prevent_linking(self):
+        nodes = [block("resource", "projects/:id/repository/branches", pathless("get"), block("get", "/"))]
+        self.assertEqual(list(routes.methods(nodes)), [(7, ROUTE), (7, ROUTE)])
+        sources, targets, links, prior = controls()
+        links.append(dict(links[0], line=8))
+        self.assertFalse(routes.propose(sources, targets, links, prior)[0])
 
     def test_reject_dynamic_or_indirect_dispatch(self):
         item = block("get", ":id/repository/branches")
@@ -101,6 +143,13 @@ class StaticRoutes(unittest.TestCase):
                       dict(disposition="excluded"), dict(route_catalog="other")):
             args = controls()
             args[1][ROUTE].update(edits)
+            self.assertFalse(routes.propose(*args)[0])
+
+    def test_shared_fallback_domain_is_not_ownership_evidence(self):
+        for side, key in ((0, NAME), (1, ROUTE)):
+            args = controls()
+            args[0][NAME]["domain"] = args[1][ROUTE]["domain"] = "W11"
+            args[side][key]["routing_hint"] = "unclassified"
             self.assertFalse(routes.propose(*args)[0])
 
     def test_declared_source_bindings_are_not_overwritten(self):

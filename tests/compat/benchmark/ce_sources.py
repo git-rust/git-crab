@@ -50,7 +50,8 @@ RUBY = {
     "relation": r"((?:has_many|has_one|belongs_to|has_and_belongs_to_many)\w*[!?]?)",
     "validation": r"(validate\w*[!?]?)",
     "policy_rule": r"(?:condition|rule|enable|prevent)\b(.*)",
-    "api_route": r"(?:get|put|post|patch|delete|head)\s+(['\"][^'\"]+['\"])",
+    "api_route": (r"(?:get|put|post|patch|delete|head)\s+"
+                  r"(?:['\"][^'\"]+['\"]|(?:[a-z_]+:[^#]*\s+)?do(?=\s*(?:#.*)?$))"),
 }
 LEXICAL = {k: re.compile(v) for k, v in RUBY.items()}
 SQL = re.compile(r"^CREATE (?:UNIQUE )?(TABLE|VIEW|INDEX|SEQUENCE|FUNCTION|TRIGGER|TYPE) (\S+)")
