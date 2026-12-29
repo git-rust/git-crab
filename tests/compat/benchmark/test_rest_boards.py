@@ -163,3 +163,30 @@ class Board(unittest.TestCase):
         self.assertEqual(self.check(req, row), (False, True))
         del project["forks_count"]
         self.assertEqual(self.check(req, row), (False, False))
+
+    def test_previous_w04_routes_keep_their_own_fixture(self):
+        route = boards.route("project", "show")
+        row = dict(kind="rest", id=route, domain="W04", suite="T02", route_catalog=boards.rest.CAPTURE,
+                   disposition="required", exclusion=None, required_legs=list(ledger.LEGS), clients=["rest-v4"],
+                   fixture="two-projects", data_states=["private-planning"], roles=["outsider"],
+                   scenario_ids=["w04.board.denied"])
+        self.assertTrue(boards.existing(row))
+        for change in (dict(scenario_ids=["w04.board.create"]), dict(domain="W11"), dict(roles=["owner"]),
+                       dict(required_legs=["A"]), dict(fixture="alt"), dict(id=boards.route("group", "show"))):
+            with self.assertRaises(ValueError):
+                boards.existing(row | change)
+        self.assertFalse(boards.existing(dict(fixture=None)))
+
+    def test_supplementary_role_gap_survives_without_a_second_case_binding(self):
+        cases, links = replay(capture())
+        route = boards.route("project", "column")
+        preserved = {route: ["existing"]}
+        row = next(r for r in links if r["route"] == route and r["case_id"].endswith(".guest"))
+        row["differences"] = ["body"]
+        active, mapped, extra = boards.partition(cases, links, preserved)
+        self.assertEqual(len(cases), len(active) + len(extra["cases"]))
+        self.assertEqual(len(links), len(mapped) + len(extra["selectors"]))
+        self.assertNotIn(route, {r["route"] for r in mapped})
+        self.assertFalse({r["case_id"] for r in active} & {r["case_id"] for r in extra["cases"]})
+        self.assertIn(route, boards.route_gaps(links))
+        self.assertIn(row, extra["selectors"])

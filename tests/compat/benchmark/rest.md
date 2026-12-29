@@ -526,3 +526,10 @@ in `route_gaps`. A role-specific failure survives successful reads by
 other users. Check `unchanged` separately for byte-level restart drift.
 Local matches confer no paired credit. Run the offline controls with
 `python3 -B scripts/compat.py run compat.benchmark.test_rest_boards --timeout 90`.
+
+Five project routes already have reviewed W04 cases using the
+`two-projects` fixture. Preserve those exact case IDs and assignments.
+The board review puts observations for those routes in `additional.json`
+and keeps their failures in the overall verdict and route gaps. Only
+previously unbound routes extend the F01 profile and selectors. Other
+existing assignments block the draft for review.

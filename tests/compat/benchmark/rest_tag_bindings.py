@@ -288,7 +288,11 @@ def run(args):
     ui_bindings.previous(records(), prior)
     ledger.require(matches.keys() == set(routes), "missing T02 route")
     patches = []
+    preserved = {}
     for route in routes:
+        if args.boards and boards.existing(matches[route]):
+            preserved[route] = matches[route]["scenario_ids"]
+            continue
         if route in milestones.ROUTES:
             prefix = milestones.ROUTES[route]
         elif route in boards.ROUTES:
@@ -301,15 +305,21 @@ def run(args):
             prefix = "markdown."+uploads.ALIASES[route] if route in uploads.ALIASES else SLUGS[route]
         group = [case for case in cases if case["case_id"].startswith(f"t02.{prefix}.")]
         patches.append(bind(matches[route], group, route))
+    observed = links
+    if preserved:
+        list(ledger.plan_steps(prior + cases))
+        cases, links, extra = boards.partition(cases, links, preserved)
     profile = prior + cases
     list(ledger.plan_steps(profile))
     files = {"profile.json": ledger.encode(profile), "reviews.jsonl": ui_bindings.append(reviews, patches),
              "selectors.jsonl": b"".join(map(ledger.encode, links))}
+    if preserved:
+        files["additional.json"] = ledger.encode(extra)
     summary = dict(source_sha=args.source_sha, driver_sha=args.driver_sha, binary_sha256=args.binary_sha256,
                    scope_receipt=args.scope_receipt, profile_receipt=args.profile_receipt, capture=args.receipt,
                    ce_sha=ledger.CE, request_plan_sha256=data["request_plan_sha256"], cases=len(profile),
-                   new_cases=len(cases), linked_steps=len(links), differing_steps=sum(bool(r["differences"]) for r in links),
-                   differences=Counter(key for row in links for key in row["differences"]),
+                   new_cases=len(cases), linked_steps=len(links), differing_steps=sum(bool(r["differences"]) for r in observed),
+                   differences=Counter(key for row in observed for key in row["differences"]),
                    unchanged=data["unchanged"], outcome=data["outcome"], paired=False, approved=False,
                    behavioral_passes=0, blocked_legs=list(ledger.LEGS),
                    files={name: ledger.digest(raw) for name, raw in files.items()})
@@ -319,7 +329,8 @@ def run(args):
     else:
         summary["route"] = rest_tags.ROUTE
     if args.boards:
-        summary["route_gaps"] = boards.route_gaps(links)
+        summary.update(route_gaps=boards.route_gaps(observed), observed_steps=len(observed),
+                       additional_steps=len(observed) - len(links), preserved_routes=sorted(preserved))
     files["summary.json"] = ledger.encode(summary)
     ui_bindings.publish(args.out, files, args.mode)
     return summary

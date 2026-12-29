@@ -307,3 +307,36 @@ def read(origin, credentials, _commit, _pid, *, ids, handles):
         rows.append(project(req, status, media == mime, fields, body, checked if status == req["expected"] else None))
         snapshots.append([status, headers, ledger.digest(raw)])
     return rows, snapshots[-len(list(requests(True))):]
+
+
+def existing(row):
+    """Recognize only the reviewed W04 private planning bindings, never replace them."""
+    if row["fixture"] is None:
+        return False
+    reviewed = {
+        "show": ["w04.board.denied"],
+        "columns": ["w04.board.after", "w04.board.before", "w04.initial.verify.columns", "w04.restart.verify.columns"],
+        "create": ["w04.board.create"],
+        "add": ["w04.column.Blue", "w04.column.Red", "w04.column.invalid"],
+        "move": ["w04.board.move"],
+    }
+    routes = {route("project", key): names for key, names in reviewed.items()}
+    role = "outsider" if row["id"] == route("project", "show") else "owner"
+    ledger.require(row["id"] in routes and matches(row, dict(
+        kind="rest", domain="W04", suite="T02", route_catalog=rest.CAPTURE, disposition="required",
+        exclusion=None, required_legs=list(ledger.LEGS), clients=["rest-v4"], fixture="two-projects",
+        data_states=["private-planning"], roles=[role], scenario_ids=routes[row["id"]])), "changed W04 binding")
+    return True
+
+
+def partition(cases, links, preserved):
+    """Additional fixture observations stay outside the one-fixture-per-key profile."""
+    extra = [row for row in links if row["route"] in preserved]
+    mapped = [row for row in links if row["route"] not in preserved]
+    names = {row["case_id"] for row in extra}
+    active = [case for case in cases if case["case_id"] not in names]
+    other = [case for case in cases if case["case_id"] in names]
+    ledger.require({row["route"] for row in extra} == preserved.keys()
+                   and {row["case_id"] for row in mapped} == {case["case_id"] for case in active}
+                   and len(other) == len(names), "ambiguous additional board case")
+    return active, mapped, dict(previous=preserved, cases=other, selectors=extra)
