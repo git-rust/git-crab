@@ -4,6 +4,8 @@ import os
 from pathlib import Path
 import sys
 
+from lab import PLAN, REGION
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "e8"))
 import capacity
 
@@ -160,7 +162,7 @@ def summarize(mode, stages, failed, raw, *, build=None, windows=None):
 
 def main():
     directory = Path(os.environ["RUNNER_TEMP"])
-    base = directory / "gc-hcloud"
+    base = directory / "vultr"
     stages = (base / "stages").read_text().splitlines()
     raw = base / "results"
     windows = base / "windows"
@@ -171,15 +173,16 @@ def main():
     report = summarize(os.environ["MODE"], stages, int(sys.argv[1]) != 0,
                        raw.read_bytes() if raw.exists() else None, build=build,
                        windows=windows.read_bytes() if windows.exists() else None)
-    report.update(build)
+    report.update(build, provider="vultr", plan=PLAN, region=REGION)
     (directory / "benchmark.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
     summary = f"Workload passed = {report['workload_passed']}. Last stage = {report['last_stage']}."
     print(summary)
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
-        print(f"### {report['mode']} with driver {report['revision']}\n\n{summary}", file=out)
+        print(f"### Vultr {report['mode']} on `{PLAN}` in `{REGION}`\n\n{summary}", file=out)
+        print(f"\nDriver revision `{report['revision']}`", file=out)
         if "server_revision" in report:
             print(f"\nServer revision `{report['server_revision']}`", file=out)
-        print("\nCheck the separate removal step before leaving the project unattended.", file=out)
+        print("\nCheck the cleanup step to confirm the Vultr instance was removed.", file=out)
 
 
 if __name__ == "__main__":

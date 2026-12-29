@@ -15,7 +15,7 @@ python3 -B tools/e8/capacity_sample.py --check-host
 limits=(/sys/fs/cgroup/{cpu.max,memory.max,cpuset.cpus.effective})
 docker run --rm --network none alpine:3.22 cat "${limits[@]}" | cmp - <(cat "${limits[@]}")
 stage clients
-source tools/hetzner/clients.sh
+source tools/vultr/clients.sh
 stage smoke
 python3 -B deploy/test-ce-import.py
 python3 -B deploy/test-ce-ci-history.py
@@ -40,6 +40,6 @@ if [[ $MODE == performance || $MODE == full ]]; then
     export E8_CAPACITY=1 E8_LAB="$LAB/paired" E8_FORGE_SHA="$CANDIDATE_SHA"
     export APPROVED_REVISION="$CANDIDATE_SHA" FORGE_BIN="$LAB/forge-server"
     export E7_EXE="$LAB/examples/e7" E8_EXE="$LAB/examples/e8" E8_CI_EXE="$LAB/examples/e8_ci"
-    bash tools/hetzner/paired.sh
+    bash tools/vultr/paired.sh
 fi
 stage completed

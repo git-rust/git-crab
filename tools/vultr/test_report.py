@@ -97,7 +97,7 @@ class Report(unittest.TestCase):
     def test_driver_and_server_are_separately_bound(self):
         source = paired()
         with tempfile.TemporaryDirectory() as work:
-            base = Path(work) / "gc-hcloud"
+            base = Path(work) / "vultr"
             base.mkdir()
             (base / "stages").write_text("\n".join(PAIRED))
             (base / "results").write_text(json.dumps(source))
@@ -114,13 +114,17 @@ class Report(unittest.TestCase):
                     patch("sys.argv", ["report.py", "0", "c" * 64]), patch("sys.stdout"):
                 report.main()
                 result = json.loads((Path(work) / "benchmark.json").read_text())
+                self.assertEqual(result["provider"], "vultr")
+                self.assertEqual(result["plan"], report.PLAN)
+                self.assertEqual(result["region"], report.REGION)
                 self.assertEqual(len(result["observer"]["windows"]), 4)
                 self.assertEqual(result["observer"]["windows"][0]["database"]["ce"]["peak_active"], 3)
                 self.assertNotIn("host", result["observer"])
                 self.assertEqual(result["revision"], "a" * 40)
                 self.assertEqual(result["server_revision"], "b" * 40)
                 self.assertEqual(result["server_sha256"], "c" * 64)
-                self.assertIn("b" * 40, summary.read_text())
+                for item in ("Vultr", report.PLAN, report.REGION, "b" * 40):
+                    self.assertIn(item, summary.read_text())
                 for key in ("GITHUB_SHA", "CANDIDATE_SHA"):
                     with patch.dict(os.environ, {key: "d" * 40}), self.assertRaises(ValueError):
                         report.main()

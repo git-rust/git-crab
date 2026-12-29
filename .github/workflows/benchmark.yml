@@ -1,14 +1,14 @@
-name: Hetzner CE benchmark
+name: Vultr CE benchmark
 
 on:
   pull_request:
     paths:
       - .github/workflows/benchmark*.yml
-      - tools/hetzner/**
+      - tools/vultr/**
   workflow_dispatch:
     inputs:
       mode:
-        description: Workload on one temporary CCX33
+        description: Workload on one Vultr VM in Frankfurt (8 vCPUs, 32 GB)
         type: choice
         required: true
         default: smoke
@@ -18,7 +18,7 @@ on:
         type: boolean
         default: false
       confirm_cost:
-        description: Authorize a paid Hetzner server for this run
+        description: Authorize one Vultr VM at up to $0.33/hour before tax until destroyed
         type: boolean
         default: false
         required: true
@@ -36,9 +36,8 @@ jobs:
           persist-credentials: false
       - name: Test without cloud credentials
         run: |
-          python3 -B -m unittest discover -s tools/hetzner
-          shellcheck -S warning -x -P . tools/hetzner/*.sh
-          bash tools/hetzner/terraform.sh init
+          python3 -B -m unittest discover -s tools/vultr
+          shellcheck -S warning -x -P . tools/vultr/*.sh
       - name: Check the requested workload and billing consent
         if: github.event_name == 'workflow_dispatch'
         env:
@@ -56,9 +55,9 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' && inputs.confirm_cost &&
       github.repository == 'git-rust/git-crab' && github.ref == 'refs/heads/main' && github.ref_protected
-    environment: hetzner-benchmark
+    environment: benchmark
     concurrency:
-      group: hetzner-benchmark
+      group: benchmark
       cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 350
@@ -73,8 +72,8 @@ jobs:
           persist-credentials: false
       - name: Verify access is configured
         env:
-          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN }}
-        run: test -n "$HCLOUD_TOKEN" || { echo "Missing hetzner-benchmark HCLOUD_TOKEN"; exit 1; }
+          VULTR_API_KEY: ${{ secrets.VULTR_API_KEY }}
+        run: test -n "$VULTR_API_KEY" || { echo "Missing benchmark VULTR_API_KEY"; exit 1; }
       - name: Build and verify the E8 candidate before starting the billing clock
         if: inputs.mode == 'performance' || inputs.mode == 'full'
         timeout-minutes: 75
@@ -94,29 +93,28 @@ jobs:
           sha256sum target/release/forge-server | tee "$RUNNER_TEMP/candidate.sha256"
       - name: Prepare local state and one-use SSH keys
         run: |
-          bash tools/hetzner/terraform.sh init
-          bash tools/hetzner/terraform.sh prepare
+          umask 077
+          mkdir -m 700 "$RUNNER_TEMP/vultr"
+          cd "$RUNNER_TEMP/vultr"
+          ssh-keygen -q -t ed25519 -N '' -C gc-client -f client
+          ssh-keygen -q -t ed25519 -N '' -C gc-host -f host
+          curl -q -4fsS --max-time 15 --retry 2 https://checkip.amazonaws.com/ > runner-ip
       - name: Create the disposable lab
         id: provision
         timeout-minutes: 10
         env:
-          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN }}
-        run: bash tools/hetzner/terraform.sh apply
+          VULTR_API_KEY: ${{ secrets.VULTR_API_KEY }}
+          CONFIRMED: ${{ inputs.confirm_cost }}
+        run: python3 -B tools/vultr/lab.py
       - name: Run isolated checks and collect numeric results
         timeout-minutes: 235
-        run: bash tools/hetzner/remote.sh
-      - name: Destroy the lab from local state
+        run: bash tools/vultr/remote.sh
+      - name: Destroy the VM and firewall and verify deletion by run and attempt
         if: always() && steps.provision.outcome != 'skipped'
         timeout-minutes: 8
         env:
-          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN }}
-        run: bash tools/hetzner/terraform.sh destroy
-      - name: Remove leftovers and verify deletion by run and attempt
-        if: always() && steps.provision.outcome != 'skipped'
-        timeout-minutes: 8
-        env:
-          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN }}
-        run: python3 -B tools/hetzner/cleanup.py --run "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT"
+          VULTR_API_KEY: ${{ secrets.VULTR_API_KEY }}
+        run: python3 -B tools/vultr/cleanup.py --run "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT"
       - name: Upload the filtered report
         if: always() && !cancelled() && steps.provision.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
