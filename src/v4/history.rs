@@ -8,7 +8,7 @@ use axum::{
     Json,
     extract::{OriginalUri, Path, Query, State},
     http::{HeaderMap, StatusCode},
-    response::Response,
+    response::{IntoResponse, Response},
 };
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
@@ -374,26 +374,47 @@ pub(super) async fn list(
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
     Path(id): Path<String>,
-    Query(mut q): Query<HistoryQuery>,
+    query: Result<Query<HistoryQuery>, axum::extract::rejection::QueryRejection>,
 ) -> WebResult<Response> {
     let (_, repo) = readable_repository(&app, &headers, &id).await?;
+    let mut q = match query {
+        Ok(Query(q)) => q,
+        Err(rejection) => {
+            for (field, value) in
+                url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
+            {
+                let error = match field.as_ref() {
+                    "since" if value.parse::<DateTime<Utc>>().is_err() => "since is invalid",
+                    "until" if value.parse::<DateTime<Utc>>().is_err() => "until is invalid",
+                    "order" if !matches!(value.as_ref(), "default" | "topo") => {
+                        "order does not have a valid value"
+                    }
+                    _ => continue,
+                };
+                return Ok(super::parameter_error(error).into_response());
+            }
+            return Ok(rejection.into_response());
+        }
+    };
     let page = q.pagination.validate()?;
     q.path = q.path.trim_start_matches('/').to_owned();
     clean_path(&q.path)?;
     if q.author.as_ref().is_some_and(|name| name.contains('\0')) {
         return Err(bad_request("Invalid Git author pattern"));
     }
-    let (items, total) = match resolve_revisions(&repo, &q).await? {
-        Some(revisions) => page_for(&repo, &revisions, &q, &page).await?,
-        None => (Vec::new(), 0),
+    let items = match resolve_revisions(&repo, &q).await? {
+        Some(revisions) => page_for(&repo, &revisions, &q, &page).await?.0,
+        None => Vec::new(),
     };
-    // CE omits totals and the last-page link from the commits collection.
+    // CE estimates one more commit past the page without exposing totals.
+    // A full final page links to an empty page that can still navigate back.
+    let estimate = page.offset() + items.len() as u64 + 1;
     page.add_navigation(
         &app.origin,
         &uri,
         super::json::response(&items)?,
         None,
-        total.div_ceil(u64::from(page.size)),
+        estimate.div_ceil(u64::from(page.size)),
         (page.number > 1).then(|| u64::from(page.number - 1)),
     )
 }

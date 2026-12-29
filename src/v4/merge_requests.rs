@@ -79,6 +79,16 @@ const COLUMNS: &str = "EXISTS(SELECT FROM review_activity a WHERE a.review_id=r.
     (SELECT count(*) FROM review_awards WHERE review_id=r.api_id AND name='thumbsdown') AS downvotes,
     reviewer_user.username AS reviewer_name,reviewer_user.api_id AS reviewer_id,r.project_id";
 impl Row {
+    // A source record denotes a fork even after detachment. Its branch is
+    // outside the target project's merge transaction, so no choice is recorded.
+    fn native_source_removal(&self, merged: bool, requested: bool) -> Value {
+        if merged && self.source_api_id.is_none() {
+            Value::Bool(requested)
+        } else {
+            Value::Null
+        }
+    }
+
     pub(super) fn default_merge_commit_message(
         &self,
         path: &str,
@@ -401,11 +411,9 @@ impl Row {
         // Before a native merge there is no removal receipt to report.
         body["should_remove_source_branch"] = if self.native_opened
             && status.archive.is_none()
-            && self.source_api_id.is_none_or(|id| id == project.api_id)
             && !self.auto_merge_enabled()
-            && matches!(status.state, "open" | "closed")
         {
-            json!(status.source_removed)
+            self.native_source_removal(status.state == "merged", status.source_removed.is_some())
         } else {
             json!(status.source_removed.is_some())
         };
@@ -1344,7 +1352,7 @@ async fn list_items(
         }
         let state = states.get(&row.id).copied().unwrap_or("opened");
         if state == "merged" {
-            for kind in ["head", "squash", "commit"] {
+            for kind in ["head", "squash", "commit", "source-removed", "source-kept"] {
                 names.insert(format!("refs/forge/merged/{}/{kind}", row.id));
             }
         } else {
@@ -1379,15 +1387,6 @@ async fn list_items(
             let state = states.get(&row.id).copied().unwrap_or("opened");
             let mut body = row.json(app, project, state);
             row.add_references(&mut body, project, group);
-            // Detached forks can retain a source record pointing to the target project.
-            if row.native_opened
-                && !row.historical
-                && row.source_api_id.is_none()
-                && !row.auto_merge_enabled()
-                && matches!(state, "opened" | "closed")
-            {
-                body["should_remove_source_branch"] = Value::Null;
-            }
             let prefix = format!("refs/forge/merged/{}/", row.id);
             let receipt = |kind: &str| refs.get(&format!("{prefix}{kind}"));
             let head = if state == "merged" {
@@ -1413,13 +1412,15 @@ async fn list_items(
                 body["squash"] = json!(squashed);
                 body["squash_on_merge"] = json!(squashed);
             }
-            if row.native_opened
-                && !row.historical
-                && !row.auto_merge_enabled()
-                && matches!(state, "opened" | "closed")
-            {
-                body["merge_user"] = Value::Null;
-                body["merged_by"] = Value::Null;
+            if row.native_opened && !row.historical && !row.auto_merge_enabled() {
+                if matches!(state, "opened" | "closed") {
+                    body["merge_user"] = Value::Null;
+                    body["merged_by"] = Value::Null;
+                }
+                body["should_remove_source_branch"] = row.native_source_removal(
+                    state == "merged",
+                    receipt("source-removed").is_some() || receipt("source-kept").is_some(),
+                );
             }
             body
         })

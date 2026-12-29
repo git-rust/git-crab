@@ -700,3 +700,337 @@ fn projects_sort_is_private_to_the_user_and_distinguishes_omission_from_null() {
     );
     assert_eq!(read(&reader), initial);
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn direct_project_members_can_read_group_paths_without_admin_rights() {
+    use super::deploy_keys::{api, auth_for};
+    let root = tempfile::tempdir().expect("temporary server directory");
+    let db = Postgres::start(root.path());
+    let owner = auth_for(&db, "groupowner");
+    let reporter = auth_for(&db, "directreporter");
+    let (_app, base) = serve(db.forge(), root.path());
+    let group = api(
+        &base,
+        "/api/v4/groups",
+        &owner,
+        "POST",
+        Some(json!({
+            "name":"Root Team", "path":"root-team","visibility":"private"
+        })),
+        201,
+    );
+    let project = api(
+        &base,
+        "/api/v4/projects",
+        &owner,
+        "POST",
+        Some(json!({
+            "name":"sample","namespace_id":group["id"], "visibility":"private"
+        })),
+        201,
+    );
+    let lookup = |actor| {
+        let reply = api(
+            &base,
+            "/api/graphql",
+            actor,
+            "POST",
+            Some(json!({"query":r#"{
+            project(fullPath:"root-team/sample") { userPermissions { readProject adminProject } }
+            namespace(fullPath:"root-team") { name path fullPath }
+            group(fullPath:"root-team") { name path fullPath }
+        }"#})),
+            200,
+        );
+        assert!(reply.get("errors").is_none(), "{reply}");
+        reply["data"].clone()
+    };
+    let hidden = json!({"project":null,"namespace":null,"group":null});
+    assert_eq!(lookup(&reporter), hidden);
+    let user = api(&base, "/api/v4/user", &reporter, "GET", None, 200);
+    let members = format!("/api/v4/projects/{}/members", project["id"]);
+    api(
+        &base,
+        &members,
+        &owner,
+        "POST",
+        Some(json!({"user_id":user["id"],"access_level":20})),
+        201,
+    );
+    let restricted = api(
+        &base,
+        "/api/graphql",
+        &reporter,
+        "POST",
+        Some(
+            json!({"query":r#"{ group(fullPath:"root-team"){...Counts} } fragment Counts on Group { total:groupMembersCount }"#}),
+        ),
+        200,
+    );
+    assert_eq!(restricted["data"], json!({"group":null}), "{restricted}");
+    for (actor, admin) in [(&owner, true), (&reporter, false)] {
+        let data = lookup(actor);
+        assert_eq!(
+            data["project"]["userPermissions"],
+            json!({"readProject":true,"adminProject":admin})
+        );
+        for field in ["namespace", "group"] {
+            assert_eq!(
+                data[field],
+                json!({"name":"Root Team","path":"root-team","fullPath":"root-team"})
+            );
+        }
+    }
+    api(
+        &base,
+        &format!("{members}/{}", user["id"]),
+        &owner,
+        "DELETE",
+        None,
+        204,
+    );
+    assert_eq!(lookup(&reporter), hidden);
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn root_issue_matches_project_lookup_before_and_after_a_note() {
+    use super::deploy_keys::{api, auth_for};
+    let root = tempfile::tempdir().expect("tempdir");
+    let db = Postgres::start(root.path());
+    let owner = auth_for(&db, "issueowner");
+    let peer = auth_for(&db, "issuepeer");
+    let (_app, base) = serve(db.forge(), root.path());
+    let project = api(
+        &base,
+        "/api/v4/projects",
+        &owner,
+        "POST",
+        Some(json!({"name":"sample","path":"sample","visibility":"private"})),
+        201,
+    );
+    let route = format!("/api/v4/projects/{}/issues", project["id"]);
+    let issue = api(
+        &base,
+        &route,
+        &owner,
+        "POST",
+        Some(json!({"title":"Verify participants"})),
+        201,
+    );
+    let scoped = api(
+        &base,
+        "/api/graphql",
+        &owner,
+        "POST",
+        Some(
+            json!({"query":r#"{project(fullPath:"issueowner/sample"){issue(iid:"1"){id iid title}}}"#}),
+        ),
+        200,
+    );
+    let expected = &scoped["data"]["project"]["issue"];
+    assert_eq!(expected["title"], issue["title"], "{scoped}");
+    let query = json!({"query":format!("query($id:IssueID!){{ issue(id:$id){{id iid title}} literal:issue(id:{}){{id iid title}} }}",expected["id"]),"variables":{"id":expected["id"]}});
+    for after_note in [false, true] {
+        if after_note {
+            api(
+                &base,
+                &format!("{route}/1/notes"),
+                &owner,
+                "POST",
+                Some(json!({"body":"A note"})),
+                201,
+            );
+        }
+        let response = api(
+            &base,
+            "/api/graphql",
+            &owner,
+            "POST",
+            Some(query.clone()),
+            200,
+        );
+        assert!(response.get("errors").is_none(), "{response}");
+        assert_eq!(
+            response["data"],
+            json!({"issue":expected,"literal":expected})
+        );
+    }
+    let hidden = api(&base, "/api/graphql", &peer, "POST", Some(query), 200);
+    assert_eq!(
+        hidden["data"],
+        json!({"issue":null,"literal":null}),
+        "{hidden}"
+    );
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn root_connections_accept_ce_filters_and_limit_user_and_topic_results() {
+    use super::deploy_keys::{api, auth_for};
+    let root = tempfile::tempdir().expect("tempdir");
+    let db = Postgres::start(root.path());
+    let owner = auth_for(&db, "listowner");
+    let _peer = auth_for(&db, "listpeer");
+    let (_app, base) = serve(db.forge(), root.path());
+    let gql = |query: &str| {
+        api(
+            &base,
+            "/api/graphql",
+            &owner,
+            "POST",
+            Some(json!({"query":query})),
+            200,
+        )
+    };
+    let response = gql(r#"{currentUser{id}
+        groups(search:"team",allAvailable:true,sort:"similarity"){count}
+        users(usernames:["listowner","listpeer"],first:1){__typename nodes{id}}
+        zero:users(usernames:["listowner"],first:0){nodes{id}}
+        topics(search:"missing",first:1){__typename nodes{id}}
+    }"#);
+    assert!(response.get("errors").is_none(), "{response}");
+    let data = &response["data"];
+    assert_eq!(
+        data["users"],
+        json!({"__typename":"UserCoreConnection","nodes":[data["currentUser"]]})
+    );
+    assert_eq!(data["zero"]["nodes"], json!([]));
+    assert_eq!(
+        data["topics"],
+        json!({"__typename":"TopicConnection","nodes":[]})
+    );
+    let counts = gql(r#"{users(usernames:["listowner"]){nodes{n:groupCount projectCount}}}"#);
+    assert!(counts.get("errors").is_some(), "{counts}");
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn tag_mutations_validate_skip_and_use_the_repository_write_policy() {
+    use super::deploy_keys::{api, auth_for};
+    let root = tempfile::tempdir().expect("tempdir");
+    let db = Postgres::start(root.path());
+    let owner = auth_for(&db, "tagowner");
+    let peer = auth_for(&db, "tagpeer");
+    let (_app, base) = serve(db.forge(), root.path());
+    let project = api(
+        &base,
+        "/api/v4/projects",
+        &owner,
+        "POST",
+        Some(json!({"name":"tags","visibility":"private","initialize_with_readme":true})),
+        201,
+    );
+    let route = format!("/api/v4/projects/{}/repository/tags/release", project["id"]);
+    let run = |actor, op: &str, skip: bool| {
+        let mut input = json!({"name":"release","projectPath":"tagowner/tags"});
+        if op == "Create" {
+            input["ref"] = json!("main");
+        }
+        let query = format!(
+            "mutation($i:Tag{op}Input!){{__typename tag{op}(input:$i) @skip(if:{skip}){{errors}}}}"
+        );
+        let response = api(
+            &base,
+            "/api/graphql",
+            actor,
+            "POST",
+            Some(json!({"query":query,"variables":{"i":input}})),
+            200,
+        );
+        assert!(response.get("errors").is_none(), "{response}");
+        assert_eq!(response["data"]["__typename"], "Mutation");
+        response["data"][format!("tag{op}")]["errors"].clone()
+    };
+    for op in ["Create", "Delete"] {
+        assert!(run(&owner, op, true).is_null());
+    }
+    assert_eq!(run(&owner, "Create", false), json!([]));
+    assert_ne!(run(&peer, "Delete", false), json!([]));
+    api(&base, &route, &owner, "GET", None, 200);
+    assert_eq!(run(&owner, "Delete", false), json!([]));
+    api(&base, &route, &owner, "GET", None, 404);
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn project_ci_switches_persist_independently_of_shared_runners() {
+    use super::deploy_keys::{api, auth_for};
+    let root = tempfile::tempdir().expect("tempdir");
+    let db = Postgres::start(root.path());
+    let owner = auth_for(&db, "switchowner");
+    let peer = auth_for(&db, "switchpeer");
+    let (app, base) = serve(db.forge(), root.path());
+    let group = api(
+        &base,
+        "/api/v4/groups",
+        &owner,
+        "POST",
+        Some(json!({"name":"switches","path":"switches","visibility":"private"})),
+        201,
+    );
+    let project = api(
+        &base,
+        "/api/v4/projects",
+        &owner,
+        "POST",
+        Some(json!({"name":"empty","namespace_id":group["id"],"visibility":"private"})),
+        201,
+    );
+    let route = format!("/api/v4/projects/{}", project["id"]);
+    let query = r#"{project(fullPath:"switches/empty"){ciCdSettings{skipBranchPipelinesForMrs groupRunnersEnabled}}}"#;
+    let read = |base: &str, skip: bool, group: bool| {
+        let response = api(
+            base,
+            "/api/graphql",
+            &owner,
+            "POST",
+            Some(json!({"query":query})),
+            200,
+        );
+        assert!(response.get("errors").is_none(), "{response}");
+        assert_eq!(
+            response["data"]["project"]["ciCdSettings"],
+            json!({"skipBranchPipelinesForMrs":skip,"groupRunnersEnabled":group})
+        );
+        assert_eq!(
+            api(base, &route, &owner, "GET", None, 200)["shared_runners_enabled"],
+            project["shared_runners_enabled"]
+        );
+    };
+    let update = |base: &str, actor: &tempfile::NamedTempFile, field: &str, value: bool| {
+        let data = api(
+            base,
+            "/api/graphql",
+            actor,
+            "POST",
+            Some(json!({
+                "query":"mutation($input:ProjectCiCdSettingsUpdateInput!){projectCiCdSettingsUpdate(input:$input){errors ciCdSettings{skipBranchPipelinesForMrs groupRunnersEnabled}}}",
+                "variables":{"input":{"fullPath":"switches/empty",(field):value}}
+            })),
+            200,
+        );
+        if actor.path() == peer.path() {
+            assert!(data.get("errors").is_some(), "{data}");
+            return;
+        }
+        assert!(data.get("errors").is_none(), "{data}");
+        let payload = &data["data"]["projectCiCdSettingsUpdate"];
+        assert_eq!(payload["errors"], json!([]), "{data}");
+        assert_eq!(payload["ciCdSettings"][field], value);
+    };
+    read(&base, false, true);
+    update(&base, &peer, "groupRunnersEnabled", false);
+    read(&base, false, true);
+    update(&base, &owner, "skipBranchPipelinesForMrs", true);
+    read(&base, true, true);
+    update(&base, &owner, "groupRunnersEnabled", false);
+    read(&base, true, false);
+    drop(app);
+    let (_app, base) = serve(db.forge(), root.path());
+    read(&base, true, false);
+    update(&base, &owner, "skipBranchPipelinesForMrs", false);
+    update(&base, &owner, "groupRunnersEnabled", true);
+    read(&base, false, true);
+}

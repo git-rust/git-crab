@@ -105,13 +105,20 @@ async fn actor(
     ))
 }
 
+pub(super) async fn admin_actor(
+    app: &App,
+    headers: &HeaderMap,
+) -> WebResult<(String, Transaction<'static, Postgres>)> {
+    actor(app, headers, Operation::Administer)
+        .await
+        .map(|(actor, tx)| (actor.name, tx))
+}
+
 pub(crate) async fn admin_transaction(
     app: &App,
     headers: &HeaderMap,
 ) -> WebResult<Transaction<'static, Postgres>> {
-    actor(app, headers, Operation::Administer)
-        .await
-        .map(|(_, tx)| tx)
+    admin_actor(app, headers).await.map(|(_, tx)| tx)
 }
 
 pub(super) async fn issue_user_agent_detail(
@@ -119,13 +126,13 @@ pub(super) async fn issue_user_agent_detail(
     headers: HeaderMap,
     Path((id, iid)): Path<(String, i64)>,
 ) -> WebResult<StatusCode> {
-    let (admin, mut tx) = actor(&app, &headers, Operation::Administer)
+    let (admin, mut tx) = admin_actor(&app, &headers)
         .await
         .map_err(super::project_error)?;
-    let project = super::find_from_connection(&mut *tx, &admin.name, &id, super::VISIBLE_PROJECTS)
+    let project = super::find_from_connection(&mut *tx, &admin, &id, super::VISIBLE_PROJECTS)
         .await
         .map_err(super::project_error)?;
-    let ctx = super::issues::Context::with_project(admin.name, project)?;
+    let ctx = super::issues::Context::with_project(admin, project)?;
     ctx.readable_issue_id(&mut tx, iid).await?;
 
     // GitCrab stores no issue user agent details. CE distinguishes a missing
@@ -1093,16 +1100,37 @@ pub(super) async fn token(
     State(app): State<App>,
     headers: HeaderMap,
     Path(key): Path<String>,
-) -> WebResult<Json<Value>> {
+) -> WebResult<Response> {
+    use sha2::{Digest, Sha256};
+
     let operation = if key == "self" {
         Operation::InspectSelf
     } else {
         Operation::Inspect
     };
-    let (me, mut tx) = actor(&app, &headers, operation).await?;
+    let (me, mut tx) = match actor(&app, &headers, operation).await {
+        Err(err) if operation == Operation::InspectSelf && err.0 == StatusCode::UNAUTHORIZED => {
+            if let Some(secret) = crate::access::v4_header_token(&headers)?
+                && sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS(SELECT FROM personal_access_tokens WHERE digest=$1 AND revoked_at IS NOT NULL)",
+                )
+                .bind(Sha256::digest(secret.as_bytes()).as_slice())
+                .fetch_one(&app.db)
+                .await
+                .map_err(internal)?
+            {
+                return Ok((err.0, Json(json!({
+                    "error":"invalid_token",
+                    "error_description":"Token was revoked. You have to re-authorize from the user."
+                }))).into_response());
+            }
+            return Err(err);
+        }
+        result => result?,
+    };
     let item = find_token(&mut tx, &me, &key, operation).await?;
     tx.commit().await.map_err(internal)?;
-    Ok(Json(item.json()))
+    Ok(Json(item.json()).into_response())
 }
 pub(super) async fn revoke_token(
     State(app): State<App>,

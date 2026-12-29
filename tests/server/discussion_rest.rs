@@ -920,6 +920,116 @@ fn project_merge_request_simple_view_has_only_the_ce_fields() {
     });
 }
 
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn fork_merge_requests_snapshot_the_source_preference_without_deletion_rights() {
+    with_project(|owner, author, target| {
+        owner.post(
+            &format!("{target}/members"),
+            json!({"user_id":author.get("/api/v4/user")["id"],"access_level":20}),
+        );
+        let target_id = owner.get(target)["id"].clone();
+        let fork = author.post(&format!("{target}/fork"), json!({}));
+        let source = format!("/api/v4/projects/{}", fork["id"]);
+        owner.post(
+            &format!("{target}/repository/branches"),
+            json!({"branch":"release","ref":"main"}),
+        );
+        let create = |branch: &str, destination: &str, choice: Option<bool>| {
+            author.post(
+                &format!("{source}/repository/commits"),
+                json!({
+                    "branch":branch,"start_branch":"main","commit_message":"Add work",
+                    "actions":[{"action":"create","file_path":"work","content":branch}]
+                }),
+            );
+            let mut input = json!({
+                "title":branch,"source_branch":branch,"target_branch":destination,
+                "target_project_id":target_id
+            });
+            if let Some(remove) = choice {
+                input["remove_source_branch"] = json!(remove);
+            }
+            author.post(&format!("{source}/merge_requests"), input)
+        };
+        let settings = |remove: bool| {
+            author.put(&source, json!({"remove_source_branch_after_merge":remove}));
+            owner.put(target, json!({"remove_source_branch_after_merge":!remove}));
+        };
+        settings(true);
+        let inherited = create("inherited", "main", None);
+        let keep = create("keep", "release", Some(false));
+        settings(false);
+        let reversed = create("reversed", "main", None);
+
+        let list = format!("{target}/merge_requests");
+        let rows = owner.get(&list);
+        for (created, expected) in [(&inherited, true), (&keep, false), (&reversed, false)] {
+            let detail = owner.get(&format!("{list}/{}", created["iid"]));
+            let listed = rows
+                .as_array()
+                .expect("merge requests")
+                .iter()
+                .find(|row| row["iid"] == created["iid"])
+                .expect("listed fork request");
+            for row in [created, &detail, listed] {
+                assert_eq!(row["force_remove_source_branch"], expected);
+                assert_eq!(row.get("should_remove_source_branch"), Some(&Value::Null));
+            }
+        }
+        let merge = format!("{list}/{}/merge", inherited["iid"]);
+        owner.expect(
+            "PUT",
+            &merge,
+            Some(json!({"sha":inherited["sha"], "should_remove_source_branch":true})),
+            400,
+        );
+        let detail = format!("{list}/{}", inherited["iid"]);
+        assert_eq!(
+            owner.get(&detail).get("should_remove_source_branch"),
+            Some(&Value::Null)
+        );
+        let check_merge = |created: &Value, input: Value, expected: Value| {
+            let path = format!("{list}/{}", created["iid"]);
+            let merged = owner.put(&format!("{path}/merge"), input);
+            let detail = owner.get(&path);
+            let rows = owner.get(&format!("{list}?state=merged"));
+            let listed = rows
+                .as_array()
+                .expect("merged requests")
+                .iter()
+                .find(|row| row["iid"] == created["iid"])
+                .expect("merged request on list");
+            for row in [&merged, &detail, listed] {
+                assert_eq!(row["state"], "merged");
+                assert_eq!(row.get("should_remove_source_branch"), Some(&expected));
+            }
+        };
+        check_merge(&inherited, json!({"sha":inherited["sha"]}), Value::Null);
+        check_merge(
+            &keep,
+            json!({"sha":keep["sha"],"should_remove_source_branch":false}),
+            Value::Null,
+        );
+        for created in [&inherited, &keep] {
+            let name = created["source_branch"].as_str().expect("fork branch");
+            let branch = author.get(&format!("{source}/repository/branches/{name}"));
+            assert_eq!(branch["commit"]["id"], created["sha"]);
+        }
+
+        let local = owner.get(&merge_request(owner, target, "same-project control"));
+        check_merge(
+            &local,
+            json!({"sha":local["sha"],"should_remove_source_branch":false}),
+            Value::Bool(false),
+        );
+        assert_eq!(
+            owner.get(&format!("{target}/repository/branches/topic"))["commit"]["id"],
+            local["sha"]
+        );
+    });
+}
+
 fn merge_request(api: Api, project: &str, description: &str) -> String {
     api.post(
         &format!("{project}/repository/commits"),
@@ -1764,6 +1874,38 @@ fn events(api: Api, parent: &str, resource: &str, kind: &str) -> Vec<Value> {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn issue_label_replacement_records_additions_before_removals() {
+    with_project(|api, other, project| {
+        let path = issue(api, project);
+        let create = |name| {
+            api.post(
+                &format!("{project}/labels"),
+                json!({"name":name,"color":"#113366"}),
+            )
+        };
+        let a = create("Alpha");
+        let b = create("Beta");
+        api.put(&path, json!({"labels":"Alpha"}));
+        other.expect("PUT", &path, Some(json!({"labels":"Beta"})), 404);
+        for _ in 0..2 {
+            let updated = api.put(&path, json!({"labels":"Beta"}));
+            assert_eq!(updated["labels"], json!(["Beta"]));
+        }
+        let rows = events(api, &path, "Issue", "label");
+        assert_eq!(rows.len(), 3);
+        for (row, (action, label)) in rows.iter().zip([("add", &a), ("add", &b), ("remove", &a)]) {
+            assert_eq!(row["action"], action);
+            assert_eq!(row["label"]["id"], label["id"]);
+        }
+        assert_eq!(
+            api.get(&format!("{path}/resource_label_events?page=2&per_page=1")),
+            json!([rows[1]])
+        );
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn review_history_records_actual_changes_in_order() {
     with_project(|api, other, project| {
         let mr = merge_request(api, project, "");
@@ -2321,5 +2463,163 @@ fn unscheduled_native_mr_has_explicit_null_merge_after_except_in_simple_view() {
             assert_eq!(row["id"], mr["id"], "{stage}");
             assert_eq!(row.get("merge_after"), Some(&Value::Null), "{stage}");
         }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn source_removal_preference_snapshots_project_default_at_creation() {
+    with_project(|owner, other, project| {
+        let field = "remove_source_branch_after_merge";
+        assert_eq!(owner.get(project)[field], true);
+        let create = |branch: &str, choice: Option<bool>| {
+            owner.post(
+                &format!("{project}/repository/commits"),
+                json!({
+                    "branch":branch,"start_branch":"main","commit_message":"Add work",
+                    "actions":[{"action":"create","file_path":"work","content":branch}]
+                }),
+            );
+            let mut input = json!({"title":branch,"source_branch":branch,"target_branch":"main"});
+            if let Some(remove) = choice {
+                input["remove_source_branch"] = json!(remove);
+            }
+            owner.post(&format!("{project}/merge_requests"), input)
+        };
+        let inherited = create("inherited", None);
+        let path = format!("{project}/merge_requests/{}", inherited["iid"]);
+        assert_eq!(inherited["force_remove_source_branch"], true);
+        assert_eq!(
+            create("keep", Some(false))["force_remove_source_branch"],
+            false
+        );
+        let update = json!({"remove_source_branch_after_merge":false});
+        other.expect("PUT", project, Some(update.clone()), 404);
+        assert_eq!(owner.get(project)[field], true);
+        assert_eq!(owner.put(project, update)[field], false);
+        assert_eq!(
+            create("keep-default", None)["force_remove_source_branch"],
+            false
+        );
+        assert_eq!(
+            create("remove", Some(true))["force_remove_source_branch"],
+            true
+        );
+        for event in ["close", "reopen"] {
+            owner.put(&path, json!({"state_event":event}));
+            let saved = owner.get(&path);
+            assert_eq!(saved["force_remove_source_branch"], true);
+            assert_eq!(saved.get("should_remove_source_branch"), Some(&Value::Null));
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn missing_merge_request_discussion_fields_reject_writes_without_changes() {
+    with_project(|api, _, project| {
+        let mr = merge_request(api, project, "");
+        let list = format!("{mr}/discussions");
+        let thread = discussion(api, &mr);
+        let notes = format!("{thread}/notes");
+        let before = api.get(&list);
+        for (method, path, field) in [
+            ("POST", &list, "body"),
+            ("POST", &notes, "body"),
+            ("PUT", &thread, "resolved"),
+        ] {
+            for payload in [None, Some(json!({}))] {
+                let body = api.expect(method, path, payload, 400);
+                assert_eq!(
+                    serde_json::from_str::<Value>(&body).expect("JSON API error"),
+                    json!({"error":format!("{field} is missing")})
+                );
+                assert_eq!(api.get(&list), before);
+            }
+            api.expect(method, path, Some(json!({(field):42})), 422);
+            assert_eq!(api.get(&list), before);
+        }
+        api.post(&notes, json!({"body":"Reply"}));
+        let changed = api.put(&thread, json!({"resolved":true}));
+        assert_eq!(changed["notes"].as_array().map(Vec::len), Some(2));
+        assert_eq!(changed["notes"][0]["resolved"], true);
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn merged_description_links_readable_issues_only_in_prose() {
+    with_project(|owner, developer, project| {
+        owner.post(
+            &format!("{project}/members"),
+            json!({
+                "user_id":developer.get("/api/v4/user")["id"], "access_level":30,
+            }),
+        );
+        let issues = format!("{project}/issues");
+        owner.post(&issues, json!({"title":"First"}));
+        let issue = owner.post(&issues, json!({"title":"Related work"}));
+        let source = "Related to #2, `#2`, and #404";
+        let path = merge_request(developer, project, source);
+        let merged = owner.put(&format!("{path}/merge"), json!({}));
+        assert_eq!(merged["state"], "merged");
+        for viewer in [owner, developer] {
+            assert_eq!(viewer.get(&path)["description"], source);
+            let page = viewer.expect("GET", "/owner/thread-fixture/-/merge_requests/1", None, 200);
+            let description = page
+                .split_once(r#"data-testid="description-content""#)
+                .expect("description")
+                .1
+                .split_once("<textarea")
+                .expect("task source")
+                .0;
+            let link = format!(
+                r#"href="{}">#2</a>"#,
+                issue["web_url"].as_str().expect("issue link")
+            );
+            assert!(description.contains(&link), "{description}");
+            assert_eq!(description.matches("gfm-issue").count(), 1);
+            assert!(description.contains("<code>#2</code>"));
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn replacing_a_merge_request_milestone_only_removes_on_clear() {
+    with_project(|api, _, project| {
+        let path = merge_request(api, project, "");
+        let milestones = format!("{project}/milestones");
+        let first = api.post(&milestones, json!({"title":"Alpha"}));
+        let second = api.post(&milestones, json!({"title":"Beta"}));
+        for milestone in [&first, &second, &second] {
+            api.put(&path, json!({"milestone_id":milestone["id"]}));
+        }
+        let history = || events(api, &path, "MergeRequest", "milestone");
+        let rows = history();
+        assert_eq!(rows.len(), 2);
+        for (row, milestone) in rows.iter().zip([&first, &second]) {
+            assert_eq!(row["action"], "add");
+            assert_eq!(row["milestone"]["id"], milestone["id"]);
+        }
+        let page = format!("{path}/resource_milestone_events?page=2&per_page=1");
+        let file = tempfile::NamedTempFile::new().expect("headers");
+        let (status, headers, body) = super::request_with_headers(
+            api.base,
+            &page,
+            &["--header", &api.user.private],
+            file.path(),
+        );
+        assert_eq!(status, 200);
+        assert_eq!(super::header_value(&headers, "X-Total"), Some("2"));
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).expect("second page"),
+            json!([rows[1]])
+        );
+        api.put(&path, json!({"milestone_id":0}));
+        let cleared = history();
+        assert_eq!(cleared.len(), 3);
+        assert_eq!(cleared[2]["action"], "remove");
+        assert_eq!(cleared[2]["milestone"]["id"], second["id"]);
     });
 }

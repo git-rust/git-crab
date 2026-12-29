@@ -24,6 +24,8 @@ use uuid::Uuid;
 
 pub(super) enum Scope {
     Authored(bool),
+    Assigned,
+    AssigneeOrReviewer,
     Requested,
     Search { include_archived: bool },
     Source(Uuid),
@@ -93,6 +95,8 @@ impl Filters {
         match scope {
             Scope::Authored(true) => query.push(" AND (r.author=$1 OR r.assignee_name=$1)"),
             Scope::Authored(false) => query.push(" AND r.author=$1"),
+            Scope::Assigned => query.push(" AND r.assignee_name=$1"),
+            Scope::AssigneeOrReviewer => query.push(" AND (r.assignee_name=$1 OR v.username=$1)"),
             Scope::Requested => query.push(" AND v.username=$1"),
             Scope::Source(id) => query
                 .push(" AND coalesce((SELECT s.source_project_id FROM review_sources s WHERE s.review_id=r.id),r.project_id)=")

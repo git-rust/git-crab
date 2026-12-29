@@ -82,7 +82,13 @@ fn original_release_mutations_preserve_authorization_and_writes() {
         serde_json::from_str::<Value>(&body).unwrap()
     };
     let fields = json!({"name":"Edited","description":"Edited notes","releasedAt":"2026-03-15T08:00:00Z","milestones":["Stable"]});
+    const DELETE: &str = "mutation deleteRelease($input:ReleaseDeleteInput!){
+        releaseDelete(input:$input){release{id} errors clientMutationId}
+    }";
     for denied in [None, Some(reader.as_str()), Some(outsider.as_str())] {
+        let response = mutation(denied, "deleteRelease", DELETE, "missing", json!({}));
+        assert!(response["data"]["releaseDelete"].is_null());
+        assert_eq!(response["errors"][0]["path"], json!(["releaseDelete"]));
         let response = query(denied, "stable/one", fields.clone());
         assert!(response["data"]["releaseUpdate"].is_null());
         assert_eq!(response["errors"][0]["path"], json!(["releaseUpdate"]));
@@ -91,6 +97,18 @@ fn original_release_mutations_preserve_authorization_and_writes() {
             "The resource that you are attempting to access does not exist or you don't have permission to perform this action"
         );
     }
+    let missing = mutation(
+        Some(&writer),
+        "deleteRelease",
+        DELETE,
+        "missing",
+        json!({"clientMutationId":"missing-release"}),
+    );
+    assert_eq!(
+        missing,
+        json!({"data":{"releaseDelete":{"release":null,"errors":["Release does not exist"],
+            "clientMutationId":"missing-release"}}})
+    );
     assert_eq!(stable()["name"], "Original");
     let protected = query(Some(&writer), "protected/one", fields.clone());
     assert_eq!(
@@ -98,6 +116,51 @@ fn original_release_mutations_preserve_authorization_and_writes() {
         json!(["Access Denied"])
     );
     assert!(protected.get("errors").is_none());
+    let delete_protected = |actor: &str| {
+        mutation(
+            Some(actor),
+            "deleteRelease",
+            DELETE,
+            "protected/one",
+            json!({"clientMutationId":"protected-delete"}),
+        )
+    };
+    assert_eq!(
+        delete_protected(&writer)["data"]["releaseDelete"]["errors"],
+        json!(["Access Denied"])
+    );
+    let deleted = delete_protected(&owner);
+    assert!(deleted["data"]["releaseDelete"]["release"]["id"].is_string());
+    assert_eq!(deleted["data"]["releaseDelete"]["errors"], json!([]));
+    assert_eq!(
+        request(
+            &base,
+            &format!("/api/v4{scope}/repository/tags/protected%2Fone"),
+            &["--header", &writer],
+        )
+        .0,
+        200
+    );
+    assert_eq!(
+        delete_protected(&writer),
+        json!({"data":{"releaseDelete":{"release":null,"errors":["Release does not exist"],
+            "clientMutationId":"protected-delete"}}})
+    );
+    for denied in [&reader, &outsider] {
+        assert_eq!(
+            delete_protected(denied)["errors"][0]["path"],
+            json!(["releaseDelete"])
+        );
+    }
+    assert_eq!(
+        request(
+            &base,
+            &format!("/api/v4{scope}/releases/protected%2Fone"),
+            &["--header", &writer, "-X", "DELETE"],
+        )
+        .0,
+        403
+    );
     for (key, expected) in [
         (
             "releasedAt",
@@ -253,6 +316,339 @@ fn original_release_mutations_preserve_authorization_and_writes() {
             );
         }
     }
+}
+
+fn release_project(api: super::Api) -> String {
+    let project = api.post("/api/v4/projects", json!({"name":"lab","visibility":"private","initialize_with_readme":true,"default_branch":"main"}));
+    let path = format!("/api/v4/projects/{}", project["id"]);
+    api.post(&format!("{path}/releases"),json!({"name":"demo","tag_name":"v1","ref":"main","description":"test","released_at":"2040-03-01T12:00:00Z"}));
+    path
+}
+
+fn graphql(api: super::Api, query: &str, variables: Value) -> Value {
+    let body = api.expect(
+        "POST",
+        "/api/graphql",
+        Some(json!({"query":query,"variables":variables})),
+        200,
+    );
+    let response: Value = serde_json::from_str(&body).expect("GraphQL response");
+    assert!(response.get("errors").is_none(), "{response}");
+    response["data"].clone()
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn graphql_release_changes_return_the_affected_release() {
+    let dir = tempfile::tempdir().expect("test directory");
+    let db = Postgres::start(dir.path());
+    let (app, base) = serve(db.forge(), dir.path());
+    let owner = super::GitAccount::create(&db, dir.path(), &base, "owner");
+    let api = super::Api::new(&base, &owner);
+    let path = format!("{}/releases", release_project(api));
+    api.post(&path, json!({"name":"second","tag_name":"v2","ref":"main"}));
+    let id = |tag: &str| {
+        graphql(
+            api,
+            r#"query($tag:String!){project(fullPath:"owner/lab"){release(tagName:$tag){id}}}"#,
+            json!({"tag":tag}),
+        )["project"]["release"]["id"]
+            .clone()
+    };
+    let first = id("v1");
+    let second = id("v2");
+    assert!(first.is_string() && second.is_string() && first != second);
+    let update = graphql(
+        api,
+        "mutation($input:ReleaseUpdateInput!){releaseUpdate(input:$input){errors release{id tagName name}}}",
+        json!({"input":{"projectPath":"owner/lab","tagName":"v1","name":"renamed"}}),
+    );
+    assert_eq!(
+        update["releaseUpdate"],
+        json!({"errors":[],"release":{"id":first,"tagName":"v1","name":"renamed"}})
+    );
+    let delete = |api: super::Api, client_id: &str| {
+        graphql(
+            api,
+            "mutation($input:ReleaseDeleteInput!){releaseDelete(input:$input){clientMutationId errors release{id tagName name}}}",
+            json!({"input":{"projectPath":"owner/lab","tagName":"v2","clientMutationId":client_id}}),
+        )["releaseDelete"].clone()
+    };
+    assert_eq!(
+        delete(api, "first"),
+        json!({"clientMutationId":"first","errors":[],"release":{"id":second,"tagName":"v2","name":"second"}})
+    );
+    let verify = |base: &str| {
+        let api = super::Api::new(base, &owner);
+        assert_eq!(
+            delete(api, "again"),
+            json!({"clientMutationId":"again","errors":["Release does not exist"],"release":null})
+        );
+        api.expect("DELETE", &format!("{path}/v2"), None, 404);
+        assert_eq!(api.get(&format!("{path}/v1"))["name"], "renamed");
+        api.expect("GET", &format!("{path}/v2"), None, 404);
+    };
+    verify(&base);
+    drop(app);
+    let (_app, base) = serve(db.forge(), dir.path());
+    verify(&base);
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn graphql_release_link_create_delete_return_the_same_asset() {
+    let dir = tempfile::tempdir().expect("test directory");
+    let db = Postgres::start(dir.path());
+    let (app, base) = serve(db.forge(), dir.path());
+    let owner = super::GitAccount::create(&db, dir.path(), &base, "owner");
+    let api = super::Api::new(&base, &owner);
+    let links = format!("{}/releases/v1/assets/links", release_project(api));
+    let created = graphql(
+        api,
+        "mutation($input:ReleaseAssetLinkCreateInput!){releaseAssetLinkCreate(input:$input){errors link{id name url directAssetPath}}}",
+        json!({"input":{"projectPath":"owner/lab","tagName":"v1","name":"doc","url":"https://example.invalid/document","directAssetPath":"/docs/guide.txt"}}),
+    );
+    let stored = api.get(&links);
+    assert_eq!(stored.as_array().map(Vec::len), Some(1));
+    let id = format!("gid://gitlab/Releases::Link/{}", stored[0]["id"]);
+    let expected = json!({"errors":[],"link":{"id":id,"name":"doc","url":"https://example.invalid/document","directAssetPath":"/docs/guide.txt"}});
+    assert_eq!(created["releaseAssetLinkCreate"], expected);
+    let deleted = graphql(
+        api,
+        "mutation($input:ReleaseAssetLinkDeleteInput!){releaseAssetLinkDelete(input:$input){errors link{id name url directAssetPath}}}",
+        json!({"input":{"id":id}}),
+    );
+    assert_eq!(deleted["releaseAssetLinkDelete"], expected);
+    assert_eq!(api.get(&links), json!([]));
+    drop(app);
+    let (_app, base) = serve(db.forge(), dir.path());
+    assert_eq!(super::Api::new(&base, &owner).get(&links), json!([]));
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn graphql_release_link_update_reuses_permissions_and_preserves_omitted_fields() {
+    let dir = tempfile::tempdir().expect("test directory");
+    let db = Postgres::start(dir.path());
+    let (app, base) = serve(db.forge(), dir.path());
+    let owner = super::GitAccount::create(&db, dir.path(), &base, "owner");
+    let reader = super::GitAccount::create(&db, dir.path(), &base, "reader");
+    let api = super::Api::new(&base, &owner);
+    let path = release_project(api);
+    api.post(
+        &format!("{path}/members"),
+        json!({"username":"reader","access_level":20}),
+    );
+    let links = format!("{path}/releases/v1/assets/links");
+    let url = "https://example.invalid/document";
+    let created = api.post(
+        &links,
+        json!({"name":"doc","url":url,"direct_asset_path":"/docs/guide.txt"}),
+    );
+    let id = format!("gid://gitlab/Releases::Link/{}", created["id"]);
+    let query = "mutation($input:ReleaseAssetLinkUpdateInput!){releaseAssetLinkUpdate(input:$input){errors link{id name url directAssetPath linkType}}}";
+    let run = |actor: super::Api<'_>, input: Value| {
+        let body = actor.expect(
+            "POST",
+            "/api/graphql",
+            Some(json!({"query":query,"variables":{"input":input}})),
+            200,
+        );
+        serde_json::from_str::<Value>(&body).expect("GraphQL response")
+    };
+    let versions = || {
+        let sql = "SELECT l.xmin,r.xmin FROM release_links l
+                   JOIN project_releases r ON r.id=l.release_id";
+        checked(Command::new("psql").args([
+            "-XAtq",
+            "-v",
+            "ON_ERROR_STOP=1",
+            db.dsn.as_str(),
+            "-c",
+            sql,
+        ]))
+    };
+    let before = versions();
+    let changes = json!({"id":id,"name":"guide"});
+    for input in [
+        changes.clone(),
+        json!({"id":id}),
+        json!({"id":id,"name":null}),
+    ] {
+        let denied = run(super::Api::new(&base, &reader), input);
+        assert!(denied["errors"][0]["message"].is_string());
+        assert!(denied["data"]["releaseAssetLinkUpdate"].is_null());
+    }
+    let invalid = run(api, json!({"id":id,"name":"unexpected","linkType":null}));
+    assert_eq!(
+        invalid["errors"][0]["message"],
+        "if the linkType argument is provided, it cannot be null"
+    );
+    assert!(invalid["data"]["releaseAssetLinkUpdate"].is_null());
+    assert_eq!(api.get(&links), json!([created]));
+    for (input, expected) in [
+        (
+            json!({"id":id,"url":"https://example.invalid/other","name":null}),
+            json!(["Name can't be blank"]),
+        ),
+        (
+            json!({"id":id,"name":"unexpected","url":null}),
+            json!(["Url can't be blank", "Url must be a valid URL"]),
+        ),
+    ] {
+        let result = run(api, input);
+        assert!(result.get("errors").is_none(), "{result}");
+        assert_eq!(
+            result["data"]["releaseAssetLinkUpdate"],
+            json!({"link":null,"errors":expected})
+        );
+        assert_eq!(api.get(&links), json!([created]));
+    }
+    let unchanged = graphql(api, query, json!({"input":{"id":id}}));
+    assert_eq!(
+        unchanged["releaseAssetLinkUpdate"],
+        json!({"errors":[],"link":{"id":id,"name":"doc","url":url,"directAssetPath":"/docs/guide.txt","linkType":"OTHER"}})
+    );
+    assert_eq!(api.get(&links), json!([created]));
+    assert_eq!(versions(), before);
+    api.expect(
+        "PUT",
+        &format!("{links}/{}", created["id"]),
+        Some(json!({})),
+        400,
+    );
+    let saved = graphql(api, query, json!({"input":changes}));
+    assert_eq!(
+        saved["releaseAssetLinkUpdate"],
+        json!({"errors":[],"link":{"id":id,"name":"guide","url":url,"directAssetPath":"/docs/guide.txt","linkType":"OTHER"}})
+    );
+    let cleared = graphql(
+        api,
+        query,
+        json!({"input":{"id":id,"directAssetPath":null,"linkType":"IMAGE"}}),
+    );
+    assert_eq!(
+        cleared["releaseAssetLinkUpdate"],
+        json!({"errors":[],"link":{"id":id,"name":"guide","url":url,"directAssetPath":null,"linkType":"IMAGE"}})
+    );
+    drop(app);
+    let (_app, base) = serve(db.forge(), dir.path());
+    let list = super::Api::new(&base, &owner).get(&links);
+    assert_eq!(list.as_array().map(Vec::len), Some(1));
+    assert_eq!(list[0]["id"], created["id"]);
+    assert_eq!(list[0]["name"], "guide");
+    assert_eq!(list[0]["direct_asset_url"], url);
+    assert_eq!(list[0]["link_type"], "image");
+    assert_eq!(list[0]["url"], url);
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn graphql_release_statistics_link_to_tag_and_state_for_code_readers() {
+    let dir = tempfile::tempdir().expect("test directory");
+    let db = Postgres::start(dir.path());
+    let (app, base) = serve(db.forge(), dir.path());
+    let owner = super::GitAccount::create(&db, dir.path(), &base, "owner");
+    let reporter = super::GitAccount::create(&db, dir.path(), &base, "reporter");
+    let api = super::Api::new(&base, &owner);
+    let path = release_project(api);
+    api.post(
+        &format!("{path}/members"),
+        json!({"username":"reporter","access_level":20}),
+    );
+    let tag = "stable/v1+build";
+    api.post(
+        &format!("{path}/releases"),
+        json!({"name":"extra","tag_name":tag,"ref":"main"}),
+    );
+    let check = |base: &str| {
+        for (actor, editable) in [(&owner, true), (&reporter, false)] {
+            let data = graphql(
+                super::Api::new(base, actor),
+                r#"query($tag:String!){project(fullPath:"owner/lab"){release(tagName:$tag){links{selfUrl editUrl openedIssuesUrl closedIssuesUrl openedMergeRequestsUrl mergedMergeRequestsUrl closedMergeRequestsUrl}}}}"#,
+                json!({"tag":tag}),
+            );
+            let links = &data["project"]["release"]["links"];
+            assert!(links["selfUrl"].is_string());
+            assert_eq!(links["editUrl"].is_string(), editable);
+            for (field, kind, state) in [
+                ("openedIssuesUrl", "issues", "opened"),
+                ("closedIssuesUrl", "issues", "closed"),
+                ("openedMergeRequestsUrl", "merge_requests", "opened"),
+                ("mergedMergeRequestsUrl", "merge_requests", "merged"),
+                ("closedMergeRequestsUrl", "merge_requests", "closed"),
+            ] {
+                let url = url::Url::parse(links[field].as_str().expect("filtered URL"))
+                    .expect("absolute URL");
+                assert_eq!(url.origin().ascii_serialization(), base);
+                assert_eq!(url.path(), format!("/owner/lab/-/{kind}"));
+                let pairs: std::collections::HashMap<_, _> = url.query_pairs().collect();
+                assert_eq!(pairs["scope"], "all");
+                assert_eq!(pairs["state"], state);
+                assert_eq!(pairs["release_tag"], tag);
+            }
+        }
+    };
+    check(&base);
+    drop(app);
+    let (_app, base) = serve(db.forge(), dir.path());
+    check(&base);
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn graphql_release_sort_matches_the_ce_dropdown_and_schema() {
+    let dir = tempfile::tempdir().expect("test directory");
+    let db = Postgres::start(dir.path());
+    let (app, base) = serve(db.forge(), dir.path());
+    let owner = super::GitAccount::create(&db, dir.path(), &base, "owner");
+    let api = super::Api::new(&base, &owner);
+    let path = release_project(api);
+    api.post(
+        &format!("{path}/releases"),
+        json!({"tag_name":"v2","ref":"main","released_at":"2039-03-01T12:00:00Z"}),
+    );
+    let schema = graphql(
+        api,
+        r#"{__type(name:"ReleaseSort"){enumValues{name}}}"#,
+        json!({}),
+    );
+    let mut choices: Vec<_> = schema["__type"]["enumValues"]
+        .as_array()
+        .expect("sort choices")
+        .iter()
+        .map(|value| value["name"].as_str().expect("sort name"))
+        .collect();
+    choices.sort_unstable();
+    assert_eq!(
+        choices,
+        [
+            "CREATED_ASC",
+            "CREATED_DESC",
+            "RELEASED_AT_ASC",
+            "RELEASED_AT_DESC"
+        ]
+    );
+    let check = |base: &str| {
+        let api = super::Api::new(base, &owner);
+        let query = "query allReleases($fullPath:ID!,$sort:ReleaseSort){project(fullPath:$fullPath){releases(sort:$sort,first:2){nodes{tagName}}}}";
+        for (sort, tags) in [
+            ("CREATED_DESC", ["v2", "v1"]),
+            ("CREATED_ASC", ["v1", "v2"]),
+            ("RELEASED_AT_DESC", ["v1", "v2"]),
+            ("RELEASED_AT_ASC", ["v2", "v1"]),
+        ] {
+            let data = graphql(api, query, json!({"fullPath":"owner/lab","sort":sort}));
+            assert_eq!(
+                data["project"]["releases"]["nodes"],
+                json!([{"tagName":tags[0]},{"tagName":tags[1]}])
+            );
+        }
+    };
+    check(&base);
+    drop(app);
+    let (_app, base) = serve(db.forge(), dir.path());
+    check(&base);
 }
 
 fn response_header<'a>(headers: &'a str, name: &str) -> Option<&'a str> {
@@ -917,4 +1313,120 @@ fn project_overview_links_visible_releases_and_available_environments() {
         assert!(!disabled.contains("/-/releases"));
         assert!(!disabled.contains("/-/environments"));
     }
+}
+
+fn with_releases(check: impl Fn(&str, &str, &tempfile::NamedTempFile, bool)) {
+    use super::deploy_keys::{api, auth_for};
+
+    let dir = tempfile::tempdir().expect("test repository");
+    let db = Postgres::start(dir.path());
+    let owner = auth_for(&db, "owner");
+    let outsider = auth_for(&db, "outsider");
+    let (app, base) = serve(db.forge(), dir.path());
+    let post = |path: &str, input| api(&base, path, &owner, "POST", Some(input), 201);
+    let project = post(
+        "/api/v4/projects",
+        json!({"name":"releases","visibility":"private","default_branch":"main","initialize_with_readme":true}),
+    );
+    let scope = format!("/api/v4/projects/{}", project["id"]);
+    post(
+        &format!("{scope}/repository/commits"),
+        json!({
+            "branch":"topic","start_branch":"main","commit_message":"Add guide",
+            "actions":[{"action":"create","file_path":"guide","content":"new"}]
+        }),
+    );
+    let list = format!("{scope}/releases");
+    for (tag, branch) in [("v1.0", "main"), ("stable/v2.0", "topic")] {
+        post(
+            &list,
+            json!({"tag_name":tag,"ref":branch,"description":"**Notes** for release"}),
+        );
+    }
+    api(&base, &list, &outsider, "GET", None, 404);
+    check(&base, &scope, &owner, false);
+    drop(app);
+    let (_app, base) = serve(db.forge(), dir.path());
+    check(&base, &scope, &owner, true);
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn release_code_paths_follow_each_commit_and_escape_tag_names() {
+    with_releases(|base, scope, owner, _| {
+        let get = |url: &str| super::deploy_keys::api(base, url, owner, "GET", None, 200);
+        let path = format!("{scope}/releases");
+        let list = get(&path);
+        let rows = list.as_array().expect("release list");
+        assert_eq!(rows.len(), 2);
+        for (tag, branch) in [("v1.0", "main"), ("stable/v2.0", "topic")] {
+            let encoded = tag.replace('/', "%2F");
+            let branch = get(&format!("{scope}/repository/branches/{branch}"));
+            let sha = branch["commit"]["id"].as_str().expect("commit SHA");
+            let detail = get(&format!("{path}/{encoded}"));
+            for row in [
+                rows.iter()
+                    .find(|row| row["tag_name"] == tag)
+                    .expect("listed tag"),
+                &detail,
+            ] {
+                assert_eq!(row["commit"]["id"], sha);
+                assert_eq!(
+                    row["commit_path"],
+                    format!("/owner/releases/-/commit/{sha}")
+                );
+                assert_eq!(row["tag_path"], format!("/owner/releases/-/tags/{encoded}"));
+            }
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn release_html_is_opt_in_and_tracks_edits_after_restart() {
+    with_releases(|base, scope, owner, restarted| {
+        use super::deploy_keys::api;
+        let list = format!("{scope}/releases");
+        let detail = format!("{list}/v1.0");
+        let check = |raw: &str, html: &str| {
+            for query in [
+                "",
+                "?include_html_description=false",
+                "?include_html_description=true",
+            ] {
+                let releases = api(base, &format!("{list}{query}"), owner, "GET", None, 200);
+                let item = api(base, &format!("{detail}{query}"), owner, "GET", None, 200);
+                let row = releases
+                    .as_array()
+                    .expect("release list")
+                    .iter()
+                    .find(|row| row["tag_name"] == "v1.0")
+                    .expect("release");
+                for value in [row, &item] {
+                    assert_eq!(value["description"], raw);
+                    if query.ends_with("=true") {
+                        assert!(
+                            value["description_html"]
+                                .as_str()
+                                .is_some_and(|s| s.contains(html))
+                        );
+                    } else {
+                        assert!(value.get("description_html").is_none());
+                    }
+                }
+            }
+        };
+        if !restarted {
+            check("**Notes** for release", "<strong>Notes</strong>");
+            api(
+                base,
+                &detail,
+                owner,
+                "PUT",
+                Some(json!({"description":"*Edited* notes"})),
+                200,
+            );
+        }
+        check("*Edited* notes", "<em>Edited</em>");
+    });
 }

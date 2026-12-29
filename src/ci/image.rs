@@ -82,3 +82,8 @@ impl Config {
         })
     }
 }
+
+pub(super) fn services(configs: Vec<Config>) -> Result<Vec<Image>> {
+    ensure!(configs.len() <= 100, "too many service images");
+    configs.into_iter().map(Config::resolve).collect()
+}

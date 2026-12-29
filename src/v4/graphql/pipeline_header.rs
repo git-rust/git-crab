@@ -187,9 +187,12 @@ pub(super) struct Fields {
     latest: Option<bool>,
     merge_request_event_type: Option<MergeRequestEventType>,
     config_source: Option<ConfigSource>,
-    failure_reason: Option<String>,
+    failure_reason: Option<&'static str>,
     source: Option<String>,
-    yaml_errors: Option<bool>,
+    // Current pipelines report configuration failures through errorMessages.
+    // The legacy YAML fields keep their defaults (false and null).
+    yaml_errors: bool,
+    yaml_error_messages: Option<String>,
     has_manual_actions: Option<bool>,
     has_scheduled_actions: Option<bool>,
     failed_jobs_count: Option<i64>,
@@ -249,7 +252,6 @@ impl Fields {
             "configSource",
             "failureReason",
             "source",
-            "yamlErrors",
             "hasManualActions",
             "hasScheduledActions",
             "failedJobsCount",
@@ -465,10 +467,10 @@ impl Header {
             reference: Some(self.merge_request_ref.unwrap_or_else(|| row.branch.clone())),
             latest: want_ref.then(|| tip.as_deref() == Some(row.sha.as_str())),
             config_source: Some(ConfigSource::RepositorySource),
-            yaml_errors: Some(self.config_error.is_some()),
             failure_reason: self
                 .config_error
-                .map(|_| "config_processing_failure".into()),
+                .is_some()
+                .then_some("The pipeline failed due to an error on the CI/CD configuration file."),
             source: Some(row.source.clone()),
             has_manual_actions: Some(self.has_manual_actions),
             has_scheduled_actions: Some(self.has_scheduled_actions),

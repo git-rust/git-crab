@@ -440,6 +440,7 @@ mod tests {
         }
         assert!(seen.len() >= 9);
         assert!(assets.contains("/assets/webpack/47513.d0d1e11d.chunk.js"));
+        assert!(assets.contains("/assets/webpack/gfm_markdown_table.9c722fdb.chunk.js"));
         assert!(assets.locale("ru").is_some());
         Ok(())
     }

@@ -311,3 +311,67 @@ async fn partial_diff_preference_validation_and_scopes_do_not_create_rows() {
     api(&base, PATH, &writer, "PUT", Some(undo), 401);
     assert_eq!(api(&base, PATH, &user, "GET", None, 200), saved);
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables and curl"]
+fn emoji_skin_tones_round_trip_and_preserve_unrelated_preferences() {
+    let root = tempfile::tempdir().expect("test directory");
+    let db = Postgres::start(root.path());
+    let owner = auth_for(&db, "owner");
+    let peer = auth_for(&db, "reader");
+    let read = |base: &str, user: &tempfile::NamedTempFile| api(base, PATH, user, "GET", None, 200);
+    let (control, expected) = {
+        let (_app, base) = serve(db.forge(), root.path());
+        let control = read(&base, &peer);
+        let mut expected = read(&base, &owner);
+        let write = |data, status| api(&base, PATH, &owner, "PUT", Some(data), status);
+        for tone in [
+            "light",
+            "default",
+            "medium_light",
+            "medium",
+            "medium_dark",
+            "dark",
+        ] {
+            let saved = write(json!({"emoji_skin_tone":tone}), 200);
+            if expected["id"].is_null() {
+                assert!(saved["id"].is_number());
+                expected["id"] = saved["id"].clone();
+            }
+            expected["emoji_skin_tone"] = json!(tone);
+            assert_eq!(saved, expected);
+            assert_eq!(read(&base, &owner), expected);
+            expected["view_diffs_file_by_file"] = json!(true);
+            assert_eq!(
+                write(json!({"view_diffs_file_by_file":true}), 200),
+                expected
+            );
+        }
+        for tone in [json!("purple"), json!(null), json!(4)] {
+            let payload = json!({"emoji_skin_tone":tone,"view_diffs_file_by_file":false});
+            let (status, error) = super::request(
+                &base,
+                PATH,
+                &[
+                    "-X",
+                    "PUT",
+                    "-H",
+                    &format!("@{}", owner.path().display()),
+                    "--json",
+                    &payload.to_string(),
+                ],
+            );
+            assert_eq!(status, 400);
+            assert_eq!(
+                serde_json::from_str::<Value>(&error).expect("validation error"),
+                json!({"error":"emoji_skin_tone does not have a valid value"})
+            );
+            assert_eq!(read(&base, &owner), expected);
+        }
+        assert_eq!(read(&base, &peer), control);
+        (control, expected)
+    };
+    let (_app, base) = serve(db.forge(), root.path());
+    assert_eq!(read(&base, &owner), expected);
+    assert_eq!(read(&base, &peer), control);
+}

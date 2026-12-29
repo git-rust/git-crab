@@ -424,3 +424,215 @@ fn attachments_and_page_actions_keep_their_own_addresses() {
     let file = browser.follow(wiki, &format!("{wiki}/{attached}"));
     assert_eq!(file.as_deref(), Some(b"history fixture".as_slice()));
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn wiki_html_links_only_visible_issue_references_across_restarts() {
+    let dir = tempfile::tempdir().expect("wiki fixture");
+    let root = dir.path();
+    let db = Postgres::start(root);
+    let (app, base) = serve(db.forge(), root);
+    let owner = GitAccount::create(&db, root, &base, "owner");
+    let member = GitAccount::create(&db, root, &base, "member");
+    let owner_api = Api::new(&base, &owner);
+    let api = Api::new(&base, &member);
+    let project = owner_api.post("/api/v4/projects", json!({"name":"manual"}));
+    let project = format!("/api/v4/projects/{}", project["id"]);
+    owner_api.post(
+        &format!("{project}/members"),
+        json!({"user_id":api.get("/api/v4/user")["id"], "access_level":30}),
+    );
+    api.post(
+        &format!("{project}/issues"),
+        json!({"title":"Wiki reference"}),
+    );
+    let markdown = "#1 and `#1` and #404";
+    api.post(
+        &format!("{project}/wikis"),
+        json!({"title":"references","content":markdown}),
+    );
+    let verify = |base: &str| {
+        let api = Api::new(base, &member);
+        let path = format!("{project}/wikis/references");
+        assert_eq!(api.get(&path)["content"], markdown);
+        let rendered = api.get(&format!("{path}?render_html=true"));
+        let html = rendered["content"].as_str().expect("rendered page");
+        assert!(
+            html.contains(r#"/owner/manual/-/work_items/1">#1</a>"#),
+            "{html}"
+        );
+        assert_eq!(html.matches("gfm-issue").count(), 1);
+        assert!(html.contains("<code>#1</code>"));
+    };
+    verify(&base);
+    drop(app);
+    let (_app, restarted) = serve(db.forge(), root);
+    verify(&restarted);
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn nested_wiki_bookmark_follows_the_moved_page_identity() {
+    let dir = tempfile::tempdir().expect("wiki fixture");
+    let root = dir.path();
+    let db = Postgres::start(root);
+    let (app, base) = serve(db.forge(), root);
+    let owner = GitAccount::create(&db, root, &base, "owner");
+    let reader = GitAccount::create(&db, root, &base, "reader");
+    let api = Api::new(&base, &owner);
+    let project = api.post("/api/v4/projects", json!({"name":"manual"}));
+    let project = format!("/api/v4/projects/{}", project["id"]);
+    api.post(
+        &format!("{project}/members"),
+        json!({"user_id":Api::new(&base,&reader).get("/api/v4/user")["id"], "access_level":20}),
+    );
+    let pages = format!("{project}/wikis");
+    let original = api.post(&pages, json!({"title":"Docs/Start Here","content":"first"}));
+    api.put(
+        &format!("{pages}/Docs%2FStart-Here"),
+        json!({"title":"Guide/Install","content":"second"}),
+    );
+    api.post(&pages, json!({"title":"Unrelated","content":"second"}));
+    let old = "/owner/manual/-/wikis/Docs/Start-Here";
+    let verify = |base: &str| {
+        let browser = Browser {
+            api: Api::new(base, &reader),
+            root,
+        };
+        let moved = browser.location(old, &[], 302);
+        assert_eq!(
+            moved,
+            "/owner/manual/-/wikis/Guide/Install?redirected_from=Docs%2FStart-Here"
+        );
+        let page = browser.open(&moved);
+        assert!(page.contains("moved from Docs/Start-Here"));
+        assert_eq!(article(&page).expect("article")["content"], "second");
+        let current = browser.api.get(&format!("{pages}/Guide%2FInstall"));
+        assert_eq!(current["wiki_page_meta_id"], original["wiki_page_meta_id"]);
+        browser
+            .api
+            .expect("GET", "/owner/manual/-/wikis/Unknown", None, 404);
+    };
+    verify(&base);
+    drop(app);
+    let (_app, restarted) = serve(db.forge(), root);
+    verify(&restarted);
+    let api = Api::new(&restarted, &owner);
+    api.expect("DELETE", &format!("{pages}/Guide%2FInstall"), None, 204);
+    api.post(&pages, json!({"title":"Guide/Install","content":"second"}));
+    Api::new(&restarted, &reader).expect("GET", old, None, 404);
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn wiki_rest_reads_resolve_a_slug_at_the_requested_revision() {
+    let dir = tempfile::tempdir().expect("wiki fixture");
+    let root = dir.path();
+    let db = Postgres::start(root);
+    let (_app, base) = serve(db.forge(), root);
+    let owner = GitAccount::create(&db, root, &base, "owner");
+    let reader = GitAccount::create(&db, root, &base, "reader");
+    let api = Api::new(&base, &owner);
+    let reporter = Api::new(&base, &reader);
+    let browser = Browser {
+        api: reporter,
+        root,
+    };
+    let project = api.post("/api/v4/projects", json!({"name":"manual"}));
+    let project = format!("/api/v4/projects/{}", project["id"]);
+    api.post(
+        &format!("{project}/members"),
+        json!({"user_id":reporter.get("/api/v4/user")["id"], "access_level":20}),
+    );
+    let pages = format!("{project}/wikis");
+    let original = api.post(&pages, json!({"title":"Docs/Start Here","content":"first"}));
+    let revision = |slug: &str| {
+        let html = browser.open(&format!("/owner/manual/-/wikis/{slug}"));
+        article(&html).expect("article")["last_commit_sha"]
+            .as_str()
+            .expect("wiki commit")
+            .to_owned()
+    };
+    let old = format!("{pages}/Docs%2FStart-Here");
+    let before = revision("Docs/Start-Here");
+    let moved = api.put(&old, json!({"title":"Guide/Install","content":"second"}));
+    let after = revision("Guide/Install");
+    for viewer in [api, reporter] {
+        viewer.expect("GET", &old, None, 404);
+        viewer.expect("GET", &format!("{old}?version={after}"), None, 404);
+        assert_eq!(viewer.get(&format!("{old}?version={before}")), original);
+        assert_eq!(viewer.get(&format!("{pages}/Guide%2FInstall")), moved);
+    }
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn missing_wiki_pages_offer_creation_only_to_writers() {
+    let dir = tempfile::tempdir().expect("wiki fixture");
+    let root = dir.path();
+    let db = Postgres::start(root);
+    let (_app, base) = serve(db.forge(), root);
+    let owner = GitAccount::create(&db, root, &base, "owner");
+    let reader = GitAccount::create(&db, root, &base, "reader");
+    let api = Api::new(&base, &owner);
+    let reporter = Api::new(&base, &reader);
+    let project = api.post(
+        "/api/v4/projects",
+        json!({"name":"manual","visibility":"private"}),
+    );
+    let project = format!("/api/v4/projects/{}", project["id"]);
+    let browser = Browser { api, root };
+    let missing = "/owner/manual/-/wikis/Unknown/Not-Here";
+    let create = format!("{missing}?view=create");
+    let html = |viewer: Api<'_>, path: &str, expected: u16| {
+        let (status, page) = request(
+            viewer.base,
+            path,
+            &[
+                "--header",
+                &viewer.user.basic,
+                "--header",
+                "Accept: text/html",
+            ],
+        );
+        assert_eq!(status, expected);
+        page
+    };
+    assert_eq!(
+        browser.location(missing, &["--header", "Accept: text/html"], 307),
+        create
+    );
+    api.post(
+        &format!("{project}/wikis"),
+        json!({"title":"home","content":"start"}),
+    );
+    let link = format!(r#"href="{create}""#);
+    // A nonmember and a missing history route still receive the generic 404.
+    for page in [
+        html(reporter, missing, 404),
+        html(api, &format!("{missing}/history"), 404),
+    ] {
+        assert!(page.contains("404: Page not found"));
+        assert!(!page.contains("Wiki page not found"));
+        assert!(!page.contains(&link));
+    }
+    api.post(
+        &format!("{project}/members"),
+        json!({"user_id":reporter.get("/api/v4/user")["id"], "access_level":20}),
+    );
+    for (viewer, writer) in [(api, true), (reporter, false)] {
+        for page in [
+            viewer.expect("GET", missing, None, 404),
+            html(viewer, missing, 404),
+        ] {
+            assert!(page.contains("Wiki page not found"));
+            assert!(page.contains("The wiki page you requested does not exist."));
+            assert!(article(&page).is_none());
+            assert_eq!(page.contains(&link), writer);
+        }
+    }
+    let editor = article(&html(api, &create, 200)).expect("editor");
+    assert_eq!(editor["slug"], "Unknown/Not-Here");
+    assert_eq!(editor["persisted"], false);
+    html(reporter, &create, 403);
+}

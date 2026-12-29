@@ -1,7 +1,8 @@
 use super::{
     Page, Pagination, Project, bad_request, groups,
+    input::WriteResult,
     issues::{self, Context},
-    lifecycle, merge_request_access, notes, review_changes,
+    lifecycle, merge_request_access, notes, parameter_error, review_changes,
 };
 use crate::{
     App,
@@ -314,18 +315,18 @@ async fn one(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Start {
-    body: String,
+    body: Option<String>,
     position: Option<Value>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Reply {
-    body: String,
+    body: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Resolution {
-    resolved: bool,
+    resolved: Option<bool>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -553,16 +554,23 @@ async fn create(
     State(app): State<App>,
     headers: HeaderMap,
     Path((id, iid)): Path<(String, i64)>,
-    Json(mut input): Json<Start>,
-) -> WebResult<Response> {
+    input: Option<Json<Start>>,
+) -> WriteResult<Response> {
+    let Some(Json(Start {
+        body: Some(body),
+        mut position,
+    })) = input
+    else {
+        return Err(parameter_error("body is missing").into());
+    };
     let ctx = Context::load(&app, &headers, &id).await?;
     let path = app.repos.join(format!("{}.git", ctx.project.id));
     let _policy = crate::discussion_policy::guard(&path, false).await?;
-    issues::validate_text(&input.body, 4096, true)?;
+    issues::validate_text(&body, 4096, true)?;
     let mut conn = app.db.acquire().await.map_err(internal)?;
     let p = parent(&mut conn, &ctx, iid).await?;
     drop(conn);
-    let _lock = if let Some(pos) = &mut input.position {
+    let _lock = if let Some(pos) = &mut position {
         Some(check_position(&app, &ctx, &p, pos).await?)
     } else {
         None
@@ -574,15 +582,7 @@ async fn create(
             .fetch_one(&mut *tx)
             .await
             .map_err(internal)?;
-    let nid = insert(
-        &mut tx,
-        p.id,
-        &thread,
-        &ctx.actor,
-        &input.body,
-        input.position.as_ref(),
-    )
-    .await?;
+    let nid = insert(&mut tx, p.id, &thread, &ctx.actor, &body, position.as_ref()).await?;
     notes::webhook::review(&app, &mut tx, ctx.project.id, iid, nid, None).await?;
     let response = discussion(&mut tx, p.id, &thread, ctx.project.api_id, iid).await?;
     tx.commit().await.map_err(internal)?;
@@ -672,17 +672,20 @@ async fn reply(
     State(app): State<App>,
     headers: HeaderMap,
     Path((id, iid, thread)): Path<(String, i64, String)>,
-    Json(input): Json<Reply>,
-) -> WebResult<(StatusCode, Json<Value>)> {
+    input: Option<Json<Reply>>,
+) -> WriteResult<(StatusCode, Json<Value>)> {
+    let body = input
+        .and_then(|Json(reply)| reply.body)
+        .ok_or_else(|| parameter_error("body is missing"))?;
     let ctx = Context::load(&app, &headers, &id).await?;
     let path = app.repos.join(format!("{}.git", ctx.project.id));
     let _policy = crate::discussion_policy::guard(&path, false).await?;
-    issues::validate_text(&input.body, 4096, true)?;
+    issues::validate_text(&body, 4096, true)?;
     let mut conn = app.db.acquire().await.map_err(internal)?;
     let review = parent(&mut conn, &ctx, iid).await?.id;
     drop(conn);
     let mut tx = editor(&app, &headers, &ctx.project, &ctx.actor, review).await?;
-    let nid = publish_reply(&app, &mut tx, &ctx, review, iid, &thread, &input.body).await?;
+    let nid = publish_reply(&app, &mut tx, &ctx, review, iid, &thread, &body).await?;
     let value =
         note(&mut tx, review, &thread, nid)
             .await?
@@ -710,14 +713,17 @@ async fn resolve(
     State(app): State<App>,
     headers: HeaderMap,
     Path((id, iid, thread)): Path<(String, i64, String)>,
-    Json(input): Json<Resolution>,
-) -> WebResult<Response> {
+    input: Option<Json<Resolution>>,
+) -> WriteResult<Response> {
+    let resolved = input
+        .and_then(|Json(input)| input.resolved)
+        .ok_or_else(|| parameter_error("resolved is missing"))?;
     let ctx = Context::load(&app, &headers, &id).await?;
     let path = app.repos.join(format!("{}.git", ctx.project.id));
     let _policy = crate::discussion_policy::guard(&path, false).await?;
     let mut tx = app.db.begin().await.map_err(internal)?;
     let p = parent(&mut tx, &ctx, iid).await?;
-    set_resolved(&mut tx, &ctx, &p, &thread, input.resolved).await?;
+    set_resolved(&mut tx, &ctx, &p, &thread, resolved).await?;
     let out = discussion(&mut tx, p.id, &thread, ctx.project.api_id, iid).await?;
     tx.commit().await.map_err(internal)?;
     Ok(out)

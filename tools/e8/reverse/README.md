@@ -13,19 +13,23 @@ with the corresponding file in this checkout. Matching version numbers alone
 cannot identify a schema.
 Run `FORGE_BIN=/absolute/path/to/forge-server bash tools/e8/test-schema.sh`
 against a build of this revision. It creates an isolated database, checks all
-336 SQLx rows through 387 and rejects a matching substitution in both inputs. It restores a synthetic
-GitCrab dump and compares four project identities, their runner settings,
-daily fetch counts and a pipeline's trigger link. It verifies the default
-runner flags on the restored namespace. It rejects conversion for the
-335-row prefix through 386, the 334-row prefix through 385, the 333-row
-prefix through 384 and the 332-row prefix through 383.
-It also rejects failed migrations 387, 386 and 385, a wrong checksum for 384
-and a missing 363, including when both the dump and the checkout omit it.
-The ordered list of migration numbers accounts for historical gaps through
-387. The 387 preflight also checks the tree ID and a digest over the
-version and SHA-384 checksum of every applied file. Only the exact 387 tree
-can enter the current rehearsal. An actual CE restart and a second workload
-round remain necessary to measure compatibility.
+343 SQLx rows through 395 and rejects conversion. Migration 393 is absent.
+The test verifies each existing prefix from 383 through 395 and rejects
+failed migrations, incorrect checksums and a missing 363, even when both
+the dump and the checkout omit it. The 387 preflight checks the tree ID
+and a digest over the version and SHA-384 checksum of every applied file.
+Among these prefixes, only the exact 387 tree can enter the rehearsal.
+The test applies the 336 migrations through 387 to an empty database.
+It checks that `membership_requests` and `ci_jobs.retry_remaining` are
+absent before testing the checkpoint.
+
+The synthetic GitCrab dump exercises four project identities, their runner
+and merge settings, daily fetch counts, a membership request, an account
+timestamp and a repository health report. The test compares these after
+restore along with CI job services, retry counts and the pipeline trigger
+link. It also checks the namespace runner defaults. These checks cover
+GitCrab dump recovery. An actual CE restart and a second workload round
+remain necessary to measure compatibility.
 
 Migration 302 adds resumable migration state. With PostgreSQL 17 and Python 3 on PATH,
 run `bash tools/e8/test-schema.sh --fixture-302` from the repository root.

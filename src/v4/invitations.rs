@@ -1,3 +1,5 @@
+mod requests;
+
 use super::{Pagination, bad_request, groups, input::Input, members::transaction};
 use crate::{
     App,
@@ -31,7 +33,7 @@ pub(super) fn routes() -> Router<App> {
     let mut routes = Router::new();
     for (name, source) in [("groups", Source::Group), ("projects", Source::Project)] {
         let singular = format!("/{name}/{{id}}/invitations");
-        let scoped = Router::new()
+        let scoped = requests::routes(name)
             .route(&singular, get(list).post(create))
             .route(&format!("{singular}/{{email}}"), put(update).delete(remove))
             .layer(Extension(source));

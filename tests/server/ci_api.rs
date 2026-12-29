@@ -70,6 +70,19 @@ fn deleting_a_pipeline_removes_attempts_and_filtered_results() {
     });
 }
 
+fn launch_trigger(owner: Api<'_>, p: &str, trigger: &Value) -> Value {
+    let mut input = tempfile::NamedTempFile::new().expect("private trigger request");
+    serde_json::to_writer(&mut input, &json!({"ref":"main","token":trigger["token"]}))
+        .expect("write trigger request");
+    let (status, body) = super::request(
+        owner.base,
+        &format!("{p}/trigger/pipeline"),
+        &["--json", &format!("@{}", input.path().display())],
+    );
+    assert_eq!(status, 201);
+    serde_json::from_str(&body).expect("pipeline JSON")
+}
+
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn trigger_last_used_tracks_the_latest_surviving_pipeline() {
@@ -78,16 +91,7 @@ fn trigger_last_used_tracks_the_latest_surviving_pipeline() {
         let target = owner.post(&collection, json!({"description":"target"}));
         let control = owner.post(&collection, json!({"description":"control"}));
         let launch = |trigger: &Value| {
-            let mut input = tempfile::NamedTempFile::new().expect("private trigger request");
-            serde_json::to_writer(&mut input, &json!({"ref":"main","token":trigger["token"]}))
-                .expect("write trigger request");
-            let (status, body) = super::request(
-                owner.base,
-                &format!("{p}/trigger/pipeline"),
-                &["--json", &format!("@{}", input.path().display())],
-            );
-            assert_eq!(status, 201);
-            let row: Value = serde_json::from_str(&body).expect("pipeline JSON");
+            let row = launch_trigger(owner, p, trigger);
             let created = chrono::DateTime::parse_from_rfc3339(
                 row["created_at"].as_str().expect("pipeline timestamp"),
             )
@@ -842,16 +846,25 @@ fn topic_search_and_detail_use_stable_ids_and_visible_project_counts() {
         owner.expect("GET", "/api/v4/topics?per_page=0", None, 400);
         assert_eq!(reporter.get(&search), json!([]));
         reporter.expect("GET", &topic, None, 404);
-        let query = json!({
-            "query":"query CheckTopic($search:String){topics(search:$search){nodes{id name title avatarUrl}}}",
-            "variables":{"search":term}
-        });
-        let result: Value =
-            serde_json::from_str(&owner.expect("POST", "/api/graphql", Some(query), 200)).unwrap();
-        assert_eq!(
-            result["data"]["topics"]["nodes"][0]["name"],
-            hits[0]["name"]
-        );
+        let topics = |actor: Api<'_>| {
+            let query = json!({
+                "query":r#"query CheckTopic($search:String) {
+                    __type(name:"Topic") { name }
+                    topics(search:$search) { nodes { ...TopicFields } }
+                }
+                fragment TopicFields on Topic { __typename id name title avatarUrl }"#,
+                "variables":{"search":term}
+            });
+            let body = actor.expect("POST", "/api/graphql", Some(query), 200);
+            let result: Value = serde_json::from_str(&body).expect("topic response");
+            assert!(result.get("errors").is_none(), "{result}");
+            assert_eq!(result["data"]["__type"]["name"], "Topic");
+            result["data"]["topics"]["nodes"].clone()
+        };
+        let visible = topics(owner);
+        assert_eq!(visible[0]["__typename"], "Topic");
+        assert_eq!(visible[0]["name"], hits[0]["name"]);
+        assert_eq!(topics(reporter), json!([]));
         owner.put(p, json!({"topics":["aaa",term]}));
         assert_eq!(owner.get(&topic)["total_projects_count"], 2);
         assert_eq!(reporter.get(&topic), hits[0]);
@@ -1165,5 +1178,486 @@ fn feature_flags_accept_rack_forms_with_encoded_parameters() {
         let updated = owner.put(&item, json!({"strategies":[reset]}));
         assert_eq!(updated["strategies"][0]["parameters"], json!({}));
         assert_eq!(owner.get(&item), updated);
+    });
+}
+
+fn lint_option(owner: Api<'_>, project: &str, option: &str) -> Value {
+    let content = format!("qa_lint:\n  script: echo lint_ok\n  {option}\n");
+    let body = owner.expect(
+        "POST",
+        &format!("{project}/ci/lint"),
+        Some(json!({
+            "content": content, "dry_run": false, "include_jobs": false
+        })),
+        200,
+    );
+    serde_json::from_str(&body).expect("CI lint response")
+}
+
+fn valid_lint_job(owner: Api<'_>, project: &str, option: &str) -> Value {
+    let lint = lint_option(owner, project, option);
+    assert_eq!(lint["valid"], true, "{lint}");
+    assert_eq!(lint["errors"], json!([]));
+    let merged: Value = yaml_serde::from_str(lint["merged_yaml"].as_str().expect("merged_yaml"))
+        .expect("merged YAML");
+    merged["qa_lint"].clone()
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn lint_accepts_and_preserves_service_images() {
+    project("", |owner, _, p| {
+        assert!(valid_lint_job(owner, p, "").get("services").is_none());
+        let job = valid_lint_job(owner, p, r#"services: ["redis:7"]"#);
+        assert_eq!(job["services"], json!(["redis:7"]));
+        assert_eq!(lint_option(owner, p, "services: ['']")["valid"], false);
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn lint_accepts_and_preserves_a_bounded_retry_count() {
+    project("", |owner, _, p| {
+        assert!(valid_lint_job(owner, p, "").get("retry").is_none());
+        for count in 0..=2 {
+            let job = valid_lint_job(owner, p, &format!("retry: {count}"));
+            assert_eq!(job["retry"], count);
+        }
+        for invalid in ["retry: -1", "retry: 3", "retry: true"] {
+            assert_eq!(lint_option(owner, p, invalid)["valid"], false);
+        }
+    });
+}
+
+const RETRY_JOB: &str = r#"check:
+  script: exit 1
+  services: ["redis:7"]
+  retry: 2
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "api"'
+"#;
+
+fn retry_runner_claim(owner: Api<'_>, project: &str) -> Value {
+    let runner = owner.post(
+        "/api/v4/user/runners",
+        json!({
+            "runner_type":"project_type","project_id":owner.get(project)["id"],"run_untagged":true
+        }),
+    );
+    json!({"token":runner["token"],"system_id":"s_retry_test"})
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn manually_retrying_a_canceled_job_counts_toward_automatic_retries() {
+    project(RETRY_JOB, |owner, _, p| {
+        let url = pipeline(owner, p);
+        let jobs = format!("{url}/jobs");
+        let first = owner.get(&jobs)[0]["id"].clone();
+        let retry = |id: &Value| owner.post(&format!("{p}/jobs/{id}/retry"), json!({}));
+        owner.post(&format!("{p}/jobs/{first}/cancel"), json!({}));
+        let manual = retry(&first);
+
+        let claim = retry_runner_claim(owner, p);
+        let path = "/api/v4/jobs/request";
+        let fail = || {
+            let job = owner.post(path, claim.clone());
+            owner.expect(
+                "PUT",
+                &format!("/api/v4/jobs/{}", job["id"]),
+                Some(json!({"token":job["token"],"state":"failed","failure_reason":"script_failure"})),
+                200,
+            );
+            job["id"].clone()
+        };
+        assert_eq!(fail(), manual["id"]);
+        let automatic = fail();
+        assert_ne!(automatic, manual["id"]);
+        owner.expect("POST", path, Some(claim.clone()), 204);
+        assert_eq!(owner.get(&url)["status"], "failed");
+
+        let extra = retry(&automatic);
+        assert_eq!(fail(), extra["id"]);
+        owner.expect("POST", path, Some(claim), 204);
+        assert_eq!(owner.get(&url)["status"], "failed");
+        let history = owner.get(&format!("{jobs}?include_retried=true"));
+        assert_eq!(history.as_array().expect("attempts").len(), 4);
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn failing_runner_jobs_exhaust_retries_without_losing_services() {
+    project(RETRY_JOB, |owner, _, p| {
+        let url = pipeline(owner, p);
+        let claim = retry_runner_claim(owner, p);
+        let path = "/api/v4/jobs/request";
+        let mut previous = 0;
+        for _ in 0..3 {
+            let job = owner.post(path, claim.clone());
+            let id = job["id"].as_i64().expect("assigned job ID");
+            assert!(id > previous);
+            previous = id;
+            assert_eq!(job["services"], json!([{"name":"redis:7"}]));
+            let report =
+                json!({"token":job["token"],"state":"failed","failure_reason":"script_failure"});
+            for _ in 0..2 {
+                owner.expect(
+                    "PUT",
+                    &format!("/api/v4/jobs/{id}"),
+                    Some(report.clone()),
+                    200,
+                );
+            }
+        }
+        owner.expect("POST", path, Some(claim), 204);
+        assert_eq!(owner.get(&url)["status"], "failed");
+        let jobs = owner.get(&format!("{url}/jobs?include_retried=true"));
+        assert_eq!(jobs.as_array().expect("attempts").len(), 3);
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn workflow_rules_replace_implicit_branch_filters_for_merge_requests() {
+    project("", |owner, _, p| {
+        let mr_rule = "    - if: $CI_MERGE_REQUEST_IID\n";
+        let branch_rule = "    - if: $CI_COMMIT_BRANCH\n";
+        for (branch, rules, eligible) in [
+            ("both", format!("{mr_rule}{branch_rule}"), true),
+            ("mr-only", mr_rule.into(), true),
+            ("branch-only", branch_rule.into(), false),
+            ("implicit", String::new(), false),
+        ] {
+            let workflow = if rules.is_empty() {
+                String::new()
+            } else {
+                format!("workflow:\n  rules:\n{rules}")
+            };
+            let config = format!(
+                r#"{workflow}test_job:
+  script: echo hello
+branch_job:
+  script: echo branch
+  only: [branches]
+excluded:
+  script: echo excluded
+  except: [merge_requests]
+"#
+            );
+            owner.post(
+                &format!("{p}/repository/commits"),
+                json!({
+                    "branch":branch, "start_branch":"main", "commit_message":"CI",
+                    "actions":[{"action":"create","file_path":".gitlab-ci.yml","content":config}]
+                }),
+            );
+            let mr = owner.post(
+                &format!("{p}/merge_requests"),
+                json!({
+                    "source_branch":branch, "target_branch":"main", "title":branch
+                }),
+            );
+            let list = format!("{p}/merge_requests/{}/pipelines", mr["iid"]);
+            if !eligible {
+                owner.expect("POST", &list, Some(json!({})), 400);
+                continue;
+            }
+            let commit = owner.post(
+                &format!("{p}/repository/commits"),
+                json!({
+                    "branch":branch,"commit_message":"Push",
+                    "actions":[{"action":"create","file_path":"sample","content":"updated"}]
+                }),
+            );
+            let pipeline = super::wait_for(15, "the push's merge request pipeline", || {
+                owner
+                    .get(&list)
+                    .as_array()?
+                    .iter()
+                    .find(|row| row["sha"] == commit["id"])
+                    .cloned()
+            });
+            let jobs = owner.get(&format!("{p}/pipelines/{}/jobs", pipeline["id"]));
+            assert_eq!(jobs.as_array().expect("jobs").len(), 1);
+            assert_eq!(jobs[0]["name"], "test_job");
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn invalid_yaml_persists_failed_automatic_merge_request_pipelines() {
+    project_with_server("", |owner, _, p, db, root, app| {
+        let commits = format!("{p}/repository/commits");
+        owner.post(&commits, json!({
+            "branch":"topic", "start_branch":"main", "commit_message":"CI",
+            "actions":[{"action":"create","file_path":".gitlab-ci.yml","content":"invalid: yaml: [content\n"}]
+        }));
+        let mr = owner.post(
+            &format!("{p}/merge_requests"),
+            json!({
+                "source_branch":"topic", "target_branch":"main", "title":"Invalid CI"
+            }),
+        );
+        let list = format!("{p}/merge_requests/{}/pipelines", mr["iid"]);
+        let commit = owner.post(
+            &commits,
+            json!({
+                "branch":"topic","commit_message":"Push",
+                "actions":[{"action":"create","file_path":"sample","content":"updated"}]
+            }),
+        );
+        let sha = commit["id"].as_str().expect("commit SHA");
+        let filters = format!("{p}/pipelines?sha={sha}");
+        let expected = super::wait_for(15, "both failed pipelines", || {
+            let rows = owner.get(&filters);
+            (rows.as_array()?.len() == 2).then_some(rows)
+        });
+        let project_path = owner.get(p)["path_with_namespace"].clone();
+        let verify = |owner: Api<'_>| {
+            let rows = owner.get(&filters);
+            assert_eq!(rows.as_array().expect("failed pipelines").len(), 2);
+            assert_eq!(owner.get(&format!("{filters}&yaml_errors=false")), rows);
+            assert_eq!(owner.get(&format!("{filters}&yaml_errors=true")), json!([]));
+            for source in ["merge_request_event", "push"] {
+                let pipeline = rows
+                    .as_array()
+                    .expect("failed pipelines")
+                    .iter()
+                    .find(|row| row["source"] == source)
+                    .expect("source");
+                let original = expected
+                    .as_array()
+                    .expect("initial pipelines")
+                    .iter()
+                    .find(|row| row["source"] == source)
+                    .expect("initial source");
+                assert_eq!(pipeline["id"], original["id"]);
+                assert_eq!(pipeline["status"], "failed");
+                assert_eq!(pipeline["sha"], commit["id"]);
+                let path = format!("{p}/pipelines/{}", pipeline["id"]);
+                let detail = owner.get(&path);
+                assert_eq!(detail.get("yaml_errors"), Some(&Value::Null));
+                assert_eq!(owner.get(&format!("{path}/jobs")), json!([]));
+                assert!(
+                    detail["config_error"]
+                        .as_str()
+                        .is_some_and(|message| !message.is_empty())
+                );
+                let query = json!({
+                    "query": "query($path: ID!, $iid: ID!) {
+                        project(fullPath: $path) {
+                            pipeline(iid: $iid) {
+                                source status failureReason yamlErrors yamlErrorMessages
+                                errorMessages { nodes { content } }
+                            }
+                        }
+                    }",
+                    "variables":{"path":project_path, "iid":pipeline["iid"].to_string()}
+                });
+                let body = owner.expect("POST", "/api/graphql", Some(query), 200);
+                let graph: Value = serde_json::from_str(&body).expect("pipeline response");
+                assert!(graph.get("errors").is_none(), "{graph}");
+                assert_eq!(
+                    graph["data"]["project"]["pipeline"],
+                    json!({
+                        "source":source, "status":"FAILED",
+                        "failureReason":"The pipeline failed due to an error on the CI/CD configuration file.",
+                        "yamlErrors":false, "yamlErrorMessages":null,
+                        "errorMessages":{"nodes":[{"content":detail["config_error"]}]}
+                    })
+                );
+                if source == "merge_request_event" {
+                    assert_eq!(owner.get(&list)[0]["id"], pipeline["id"]);
+                }
+            }
+        };
+        verify(owner);
+        owner.expect("POST", &list, Some(json!({})), 400);
+        drop(app);
+        let (_app, restarted) = serve(db.forge(), root);
+        verify(Api::new(&restarted, owner.user));
+    });
+}
+
+fn delete_unmodified(api: Api<'_>, path: &str, date: &str) -> u16 {
+    super::request(
+        api.base,
+        path,
+        &[
+            "--header",
+            &api.user.private,
+            "-X",
+            "DELETE",
+            "--header",
+            &format!("If-Unmodified-Since: {date}"),
+        ],
+    )
+    .0
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn deleting_a_trigger_respects_the_last_update_across_restarts() {
+    project_with_server("", |owner, _, p, db, root, app| {
+        let collection = format!("{p}/triggers");
+        let trigger = owner.post(&collection, json!({"description":"original"}));
+        let path = format!("{collection}/{}", trigger["id"]);
+        owner.put(&path, json!({"description":"updated"}));
+        let verify = |api: Api<'_>| {
+            assert_eq!(api.get(&path)["description"], "updated");
+            let list = api.get(&collection);
+            assert_eq!(list[0]["id"], trigger["id"]);
+            assert_eq!(list[0]["description"], "updated");
+        };
+        assert_eq!(
+            delete_unmodified(owner, &path, "Sat, 01 Jan 2000 00:00:00 GMT"),
+            412
+        );
+        verify(owner);
+        drop(app);
+        let (_app, restarted) = serve(db.forge(), root);
+        let owner = Api::new(&restarted, owner.user);
+        verify(owner);
+        assert_eq!(
+            delete_unmodified(owner, &path, "Sun, 01 Jan 2040 00:00:00 GMT"),
+            204
+        );
+        owner.expect("GET", &path, None, 404);
+        let other = owner.post(&collection, json!({"description":"other"}));
+        owner.expect(
+            "DELETE",
+            &format!("{collection}/{}", other["id"]),
+            None,
+            204,
+        );
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn project_pipeline_order_fields_sort_by_public_values_in_both_directions() {
+    project(GATE, |owner, member, p| {
+        let member_id = member.get("/api/v4/user")["id"].clone();
+        owner.put(
+            &format!("{p}/members/{member_id}"),
+            json!({"access_level":30}),
+        );
+        owner.post(
+            &format!("{p}/repository/branches"),
+            json!({"branch":"z-last","ref":"main"}),
+        );
+        let path = format!("{p}/pipeline");
+        let first = member.post(&path, json!({"ref":"z-last"}))["id"].clone();
+        let second = owner.post(&path, json!({"ref":"main"}))["id"].clone();
+        owner.expect(
+            "POST",
+            &format!("{p}/pipelines/{second}/cancel"),
+            Some(json!({})),
+            200,
+        );
+        let list = format!("{p}/pipelines?source=api");
+        for (field, ascending) in [
+            ("id", [&first, &second]),
+            ("ref", [&second, &first]),
+            ("updated_at", [&first, &second]),
+            ("status", [&second, &first]),
+            ("user_id", [&second, &first]),
+        ] {
+            for (sort, expected) in [("asc", ascending), ("desc", [ascending[1], ascending[0]])] {
+                let rows = owner.get(&format!("{list}&order_by={field}&sort={sort}"));
+                assert_eq!([&rows[0]["id"], &rows[1]["id"]], expected, "{field} {sort}");
+            }
+        }
+        owner.expect("GET", &format!("{list}&order_by=not_a_field"), None, 400);
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn project_pipeline_filters_apply_before_counting_and_pagination() {
+    project(GATE, |owner, _, p| {
+        let triggers = format!("{p}/triggers");
+        let primary = owner.post(&triggers, json!({"description":"primary"}));
+        let other = owner.post(&triggers, json!({"description":"other"}));
+        let first = launch_trigger(owner, p, &primary);
+        let second = launch_trigger(owner, p, &primary);
+        let third = launch_trigger(owner, p, &other);
+        let list = format!("{p}/pipelines?source=trigger");
+        let filtered = |query: &str| owner.get(&format!("{list}&{query}"));
+        let selected = filtered(&format!("ids={},{}", first["id"], third["id"]));
+        assert_eq!(selected.as_array().expect("pipeline IDs").len(), 2);
+        assert_eq!(selected[0]["id"], third["id"]);
+        assert_eq!(selected[1]["id"], first["id"]);
+        let all = owner.get(&list);
+        assert_eq!(all.as_array().expect("trigger pipelines").len(), 3);
+        for query in ["name=%20", "username=", "ref=", "sha=%20"] {
+            assert_eq!(filtered(query), all, "{query}");
+        }
+        let file = tempfile::NamedTempFile::new().expect("headers");
+        let page = |query: &str, page: u32, total: &str, next: &str| {
+            let path = format!("{list}&{query}&per_page=1&page={page}");
+            let (status, headers, body) = super::request_with_headers(
+                owner.base,
+                &path,
+                &["--header", &owner.user.private],
+                file.path(),
+            );
+            assert_eq!(status, 200);
+            assert_eq!(super::header_value(&headers, "x-total"), Some(total));
+            assert_eq!(super::header_value(&headers, "x-next-page"), Some(next));
+            serde_json::from_str::<Value>(&body).expect("filtered pipelines")
+        };
+        let iid = format!("iids={}", second["iid"]);
+        assert_eq!(page(&iid, 1, "1", ""), json!([all[1]]));
+        assert_eq!(page(&iid, 2, "1", ""), json!([]));
+        let blank = "name=%20&username=&ref=&sha=%20";
+        assert_eq!(page(blank, 2, "3", "3"), json!([all[1]]));
+        assert_eq!(page(blank, 3, "3", ""), json!([all[2]]));
+        for query in [
+            "username=absent-qa-actor",
+            "name=no-such-pipeline",
+            "scope=running",
+            "yaml_errors=true",
+            "created_before=2000-01-01T00:00:00Z",
+            "updated_before=2000-01-01T00:00:00Z",
+            "created_after=2040-01-01T00:00:00Z",
+            "updated_after=2040-01-01T00:00:00Z",
+            "ref=not-a-branch",
+            "status=running",
+        ] {
+            assert_eq!(filtered(query), json!([]), "{query}");
+        }
+        let matches = filtered(
+            "username=owner&yaml_errors=false&created_after=2000-01-01T00:00:00Z&updated_before=2040-01-01T00:00:00Z",
+        );
+        assert_eq!(matches.as_array().expect("matching filters").len(), 3);
+        assert_eq!(filtered("scope=branches"), json!([matches[0]]));
+        owner.expect("GET", &format!("{list}&ids=broken"), None, 400);
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn stale_pipeline_delete_preserves_the_run_and_jobs() {
+    project(GATE, |owner, reporter, p| {
+        let path = pipeline(owner, p);
+        let jobs = format!("{path}/jobs");
+        let before = owner.get(&jobs);
+        let stale = "Sat, 01 Jan 2000 00:00:00 GMT";
+        assert_eq!(delete_unmodified(reporter, &path, stale), 403);
+        assert_eq!(delete_unmodified(owner, &path, stale), 412);
+        assert_eq!(owner.get(&path)["status"], "manual");
+        assert_eq!(owner.get(&jobs)[0]["id"], before[0]["id"]);
+        owner.expect("DELETE", &path, None, 204);
+        owner.expect("GET", &path, None, 404);
+        owner.expect("GET", &jobs, None, 404);
+        let other = pipeline(owner, p);
+        assert_eq!(
+            delete_unmodified(owner, &other, "Sun, 01 Jan 2040 00:00:00 GMT"),
+            204
+        );
+        owner.expect("GET", &other, None, 404);
     });
 }

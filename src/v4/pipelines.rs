@@ -251,8 +251,33 @@ struct Filter {
     sha: Option<String>,
     source: Option<String>,
     status: Option<String>,
+    ids: Option<String>,
+    iids: Option<String>,
+    username: Option<String>,
+    name: Option<String>,
+    scope: Option<String>,
+    #[serde(default, deserialize_with = "super::optional_boolean")]
+    yaml_errors: Option<bool>,
+    created_before: Option<DateTime<Utc>>,
+    created_after: Option<DateTime<Utc>>,
+    updated_before: Option<DateTime<Utc>>,
+    updated_after: Option<DateTime<Utc>>,
     order_by: Option<String>,
     sort: Option<String>,
+}
+
+fn pipeline_numbers(ids: Option<&str>) -> WebResult<Option<Vec<i64>>> {
+    ids.map(|ids| {
+        ids.split(',')
+            .map(|value| {
+                value
+                    .trim()
+                    .parse::<i64>()
+                    .map_err(|_| bad_request("Invalid pipeline ID"))
+            })
+            .collect()
+    })
+    .transpose()
 }
 
 async fn list(
@@ -265,32 +290,74 @@ async fn list(
     let ctx = issues::Context::load(&app, &headers, &id).await?;
     super::ci_visibility::existing_reader(&app.db, &ctx.project).await?;
     let page = q.paging.validate()?;
-    if q.order_by.as_deref().is_some_and(|k| k != "id") {
-        return Err(bad_request("Supported pipeline order is id"));
-    }
     let sort = issues::direction(q.sort.as_deref())?;
+    let order = match q.order_by.as_deref().unwrap_or("id") {
+        "id" => format!("c.id {sort}"),
+        "ref" => format!("coalesce(c.merge_request_ref,c.branch) {sort}, c.id {sort}"),
+        "updated_at" => format!("c.updated_at {sort}, c.id {sort}"),
+        "status" => format!("c.status {sort}, c.id {sort}"),
+        "user_id" => format!("actor.api_id {sort}, c.id {sort}"),
+        _ => return Err(bad_request("Invalid pipeline order")),
+    };
+    let extra = match q.scope.as_deref() {
+        None | Some("all") => "TRUE",
+        Some("running") => "c.status='running'",
+        Some("pending") => "c.status='pending'",
+        Some("finished") => "c.status IN ('success','warning','failed','canceled','skipped')",
+        Some("branches") => "NOT c.tag AND c.merge_request_ref IS NULL",
+        Some("tags") => "c.tag",
+        _ => return Err(bad_request("Invalid pipeline scope")),
+    };
+    let latest = matches!(q.scope.as_deref(), Some("branches" | "tags"));
+    let distinct = if latest { "DISTINCT ON (c.branch)" } else { "" };
+    let latest_order = if latest {
+        "ORDER BY c.branch,c.id DESC"
+    } else {
+        ""
+    };
+    // Neither native pipelines nor imported histories carry the legacy
+    // yaml_errors field. Modern configuration failures live in config_error.
+    let scope = format!("FROM (SELECT {distinct} c.* FROM ci_pipelines c WHERE c.project_id=$1
+        AND ($2::text IS NULL OR coalesce(c.merge_request_ref,c.branch)=$2)
+        AND ($3::text IS NULL OR c.sha=$3) AND ($4::text IS NULL OR c.status=$4)
+        AND (($5::text IS NULL AND c.source<>'parent_pipeline') OR c.source=$5)
+        AND ($6::bigint[] IS NULL OR c.id=ANY($6)) AND ($7::bigint[] IS NULL OR c.iid=ANY($7))
+        AND ($8::text IS NULL OR c.actor=$8) AND ($9::text IS NULL OR c.name=$9)
+        AND NOT coalesce($10::boolean,false)
+        AND ($11::timestamptz IS NULL OR c.created_at<=$11) AND ($12::timestamptz IS NULL OR c.created_at>=$12)
+        AND ($13::timestamptz IS NULL OR c.updated_at<=$13) AND ($14::timestamptz IS NULL OR c.updated_at>=$14)
+        AND {extra} {latest_order}) c JOIN projects p ON p.id=c.project_id JOIN accounts actor ON actor.username=c.actor");
+    use sqlx::Arguments;
+    let mut args = sqlx::postgres::PgArguments::default();
+    args.add(ctx.project.id).map_err(internal)?;
+    let nonblank = |value: Option<String>| value.filter(|text| !text.trim().is_empty());
+    for item in [nonblank(q.branch), nonblank(q.sha), q.status, q.source] {
+        args.add(item).map_err(internal)?;
+    }
+    for ids in [q.ids.as_deref(), q.iids.as_deref()] {
+        args.add(pipeline_numbers(ids)?).map_err(internal)?;
+    }
+    args.add(nonblank(q.username)).map_err(internal)?;
+    args.add(nonblank(q.name)).map_err(internal)?;
+    args.add(q.yaml_errors).map_err(internal)?;
+    for date in [
+        q.created_before,
+        q.created_after,
+        q.updated_before,
+        q.updated_after,
+    ] {
+        args.add(date).map_err(internal)?;
+    }
     let mut tx = issues::snapshot(&app.db).await?;
-    let scope="FROM ci_pipelines c JOIN projects p ON p.id=c.project_id WHERE c.project_id=$1
-        AND ($2::text IS NULL OR coalesce(c.merge_request_ref,c.branch)=$2) AND ($3::text IS NULL OR c.sha=$3) AND ($4::text IS NULL OR c.status=$4)
-        AND (($5::text IS NULL AND c.source<>'parent_pipeline') OR c.source=$5)";
-    let total: i64 = sqlx::query_scalar(&format!("SELECT count(*) {scope}"))
-        .bind(ctx.project.id)
-        .bind(&q.branch)
-        .bind(&q.sha)
-        .bind(&q.status)
-        .bind(&q.source)
+    let total: i64 = sqlx::query_scalar_with(&format!("SELECT count(*) {scope}"), args.clone())
         .fetch_one(&mut *tx)
         .await
         .map_err(internal)?;
-    let fields = PIPELINE.replace("$1||", "$6||");
-    let rows: Vec<Value> = sqlx::query_scalar(&format!(
-        "SELECT {fields} {scope} ORDER BY c.id {sort} LIMIT $7 OFFSET $8"
-    ))
-    .bind(ctx.project.id)
-    .bind(&q.branch)
-    .bind(&q.sha)
-    .bind(&q.status)
-    .bind(&q.source)
+    let fields = PIPELINE.replace("$1||", "$15||");
+    let rows: Vec<Value> = sqlx::query_scalar_with(
+        &format!("SELECT {fields} {scope} ORDER BY {order} LIMIT $16 OFFSET $17"),
+        args,
+    )
     .bind(app.origin.as_str())
     .bind(i64::from(page.size))
     .bind(page.offset() as i64)
@@ -348,14 +415,23 @@ async fn remove(
         return Err(issues::forbidden());
     }
     super::ci_visibility::existing_reader(&mut *tx, &project).await?;
+    let updated = sqlx::query_scalar(
+        "SELECT updated_at FROM ci_pipelines WHERE id=$1 AND project_id=$2 FOR UPDATE",
+    )
+    .bind(number)
+    .bind(project.id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(internal)?
+    .ok_or_else(missing)?;
+    super::require_unmodified_since(&headers, updated)?;
     // The foreign keys cascade through jobs and artifacts, leaving child pipelines intact.
-    sqlx::query("DELETE FROM ci_pipelines WHERE id=$1 AND project_id=$2 RETURNING id")
+    sqlx::query("DELETE FROM ci_pipelines WHERE id=$1 AND project_id=$2")
         .bind(number)
         .bind(project.id)
-        .fetch_optional(&mut *tx)
+        .execute(&mut *tx)
         .await
-        .map_err(internal)?
-        .ok_or_else(missing)?;
+        .map_err(internal)?;
     tx.commit().await.map_err(internal)?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -374,7 +450,7 @@ pub(super) async fn by_id(app: &App, project: uuid::Uuid, number: i64) -> WebRes
     // Count overlapping job intervals only once, as in the GraphQL pipeline header.
     let mut row:Value = sqlx::query_scalar(&format!("SELECT {PIPELINE} || jsonb_build_object(
         'before_sha',coalesce(c.before_sha,repeat('0',40)), 'config_error',c.config_error,
-        'yaml_errors',c.config_error,'tag',c.tag,'archived',false,'coverage',NULL,'committed_at',NULL,
+        'yaml_errors',NULL,'tag',c.tag,'archived',false,'coverage',NULL,'committed_at',NULL,
         'started_at',timing.started_at,'finished_at',timing.finished_at,
         'queued_duration',nullif(floor(extract(epoch FROM (coalesce(timing.started_at,timing.finished_at)-c.created_at))),0),
         'duration',(SELECT floor(sum(extract(epoch FROM upper(period)-lower(period)))) FROM unnest(timing.periods) period),

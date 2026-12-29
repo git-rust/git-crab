@@ -240,11 +240,16 @@ async fn detail(
     } else {
         None
     };
-    let row = if version.is_some() {
+    let row = if version.is_some() || !slug.contains(' ') {
         page(&mut db, repo.id, &slug, version).await?
     } else {
-        // A rename writes a removal and a replacement at the same sequence.
-        // Follow the page identity, never an unrelated page reusing its new slug.
+        // The first API edit of a literal Git filename normalizes spaces in
+        // its basename. This alias follows the same page, never a later move.
+        let (directory, name) = slug.split_at(slug.rfind('/').map_or(0, |i| i + 1));
+        let normalized = format!(
+            "{directory}{}",
+            name.split_whitespace().collect::<Vec<_>>().join("-")
+        );
         sqlx::query_as::<_, Page>(&format!(
             "SELECT {FIELDS} FROM wiki_edits WHERE project_id=$1 AND page_id=(
                 SELECT page_id FROM wiki_edits WHERE project_id=$1 AND slug=$2
@@ -256,13 +261,15 @@ async fn detail(
         .fetch_optional(&mut *db)
         .await
         .map_err(internal)?
-        .filter(|row| !row.removed)
+        .filter(|row| !row.removed && (row.slug == slug || row.slug == normalized))
     }
     .ok_or_else(missing)?;
     let mut result = row.data(true);
     if q.render_html {
         let base = web::path(&app, &project.owner, &project.name, None)?;
-        result["content"] = json!(web::rendered(&row, &base));
+        drop(db);
+        result["content"] =
+            json!(web::rendered_article(&app, &project, &repo.actor, &row, &base).await?);
     }
     Ok(Json(result))
 }

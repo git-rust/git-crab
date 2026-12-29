@@ -31,6 +31,8 @@ pub(super) async fn application(ctx: &Context<'_>) -> Result<CiApplicationSettin
 
 #[derive(SimpleObject)]
 pub(super) struct ProjectCiCdSettings {
+    skip_branch_pipelines_for_mrs: bool,
+    group_runners_enabled: bool,
     keep_latest_artifact: bool,
     pipeline_variables_minimum_override_role: String,
 }
@@ -46,7 +48,16 @@ pub(super) async fn settings(
     let data = project_summary::full(&request.app, &request.actor, project)
         .await
         .map_err(graphql_error)?;
+    let (skip_branch_pipelines_for_mrs, group_runners_enabled): (bool, bool) = sqlx::query_as(
+        "SELECT skip_branch_pipelines_for_mrs,group_runners_enabled FROM projects WHERE id=$1",
+    )
+    .bind(project.id)
+    .fetch_one(&request.app.db)
+    .await
+    .map_err(|e| graphql_error(internal(e)))?;
     Ok(Some(ProjectCiCdSettings {
+        skip_branch_pipelines_for_mrs,
+        group_runners_enabled,
         keep_latest_artifact: data["keep_latest_artifact"] == true,
         pipeline_variables_minimum_override_role:
             data["ci_pipeline_variables_minimum_override_role"]
@@ -60,12 +71,15 @@ pub(super) async fn settings(
 pub(super) struct ProjectCiCdSettingsUpdateInput {
     full_path: ID,
     keep_latest_artifact: Option<bool>,
+    skip_branch_pipelines_for_mrs: Option<bool>,
+    group_runners_enabled: Option<bool>,
     pipeline_variables_minimum_override_role: Option<String>,
     client_mutation_id: Option<String>,
 }
 
 #[derive(SimpleObject)]
 pub(super) struct ProjectCiCdSettingsUpdatePayload {
+    ci_cd_settings: Option<ProjectCiCdSettings>,
     errors: Vec<String>,
     client_mutation_id: Option<String>,
 }
@@ -82,6 +96,12 @@ pub(super) async fn update(
         return Err(graphql_error(missing()));
     }
     let mut changes = json!({});
+    if let Some(skip) = input.skip_branch_pipelines_for_mrs {
+        changes["skip_branch_pipelines_for_mrs"] = json!(skip);
+    }
+    if let Some(enabled) = input.group_runners_enabled {
+        changes["group_runners_enabled"] = json!(enabled);
+    }
     if let Some(keep) = input.keep_latest_artifact {
         changes["keep_latest_artifact"] = json!(keep);
     }
@@ -96,6 +116,11 @@ pub(super) async fn update(
     )
     .await;
     Ok(ProjectCiCdSettingsUpdatePayload {
+        ci_cd_settings: if result.is_ok() {
+            settings(ctx, &project).await?
+        } else {
+            None
+        },
         client_mutation_id: input.client_mutation_id,
         errors: if result.is_err() {
             vec!["The project CI/CD settings could not be updated.".into()]

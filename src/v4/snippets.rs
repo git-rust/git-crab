@@ -10,7 +10,7 @@ mod web;
 use super::{
     Pagination, bad_request,
     files::edit::oid,
-    input::NestedInput,
+    input::{NestedInput, WriteResult},
     issues::{forbidden, snapshot, validate_text},
     profiles, require_unmodified_since, viewer,
 };
@@ -70,6 +70,10 @@ pub(super) fn routes() -> Router<App> {
             get(show).put(edit).delete(remove),
         )
         .route("/projects/{project}/snippets/{id}/raw", get(raw))
+        .route(
+            "/projects/{project}/snippets/{id}/user_agent_detail",
+            get(user_agent_detail),
+        )
         .merge(notes::routes())
         .route(
             "/projects/{project}/snippets/{id}/files/{reference}/{path}/raw",
@@ -138,14 +142,6 @@ impl<'a> LookupScope<'a> {
             (true, _) => Self::GlobalApi,
             (false, Some(project)) => Self::Project(project),
             (false, None) => Self::Personal,
-        }
-    }
-
-    fn read_error(self, error: WebError) -> WebError {
-        if self == Self::GlobalApi && error.0 == StatusCode::NOT_FOUND {
-            WebError(StatusCode::NOT_FOUND, "404 Snippet Not Found")
-        } else {
-            error
         }
     }
 
@@ -230,6 +226,8 @@ struct ListedSnippet {
     snippet: Snippet,
     project_api_id: Option<i64>,
     project_path: Option<String>,
+    project_id: Option<Uuid>,
+    project_level: Option<i32>,
 }
 
 impl Snippet {
@@ -522,12 +520,16 @@ async fn edit(
     Path(params): Path<Route>,
     global: Option<Extension<GlobalApi>>,
     NestedInput(body): NestedInput<Edit>,
-) -> WebResult<Json<Value>> {
+) -> WriteResult<Json<Value>> {
     let route = params.project_path();
     let scope = LookupScope::for_route(route.as_deref(), global.is_some());
-    edit_in(&app, &headers, params.id, scope, body)
-        .await
-        .map(Json)
+    match edit_in(&app, &headers, params.id, scope, body).await {
+        Ok(value) => Ok(Json(value)),
+        Err(WebError(status @ StatusCode::UNPROCESSABLE_ENTITY, message)) => {
+            Err((status, Json(json!({"message":{"error":message}}))).into())
+        }
+        Err(error) => Err(error.into()),
+    }
 }
 
 async fn edit_in(
@@ -642,10 +644,26 @@ async fn list_project(
     State(app): State<App>,
     headers: HeaderMap,
     Path(project): Path<String>,
-    OriginalUri(uri): OriginalUri,
-    Query(filter): Query<Filter>,
+    OriginalUri(mut uri): OriginalUri,
+    Query(mut filter): Query<Filter>,
 ) -> WebResult<Response> {
     let actor = authenticated_v4(&app.db, &headers).await?.0;
+    // CE uses the default size for negatives and caps oversized pages.
+    // Leave zero to normal validation and use the effective size in links.
+    if let Some(size) = &mut filter.paging.per_page
+        && let Ok(requested) = size.parse::<i128>()
+        && !(0..=100).contains(&requested)
+    {
+        *size = if requested < 0 { "20" } else { "100" }.into();
+        let mut query = url::form_urlencoded::Serializer::new(String::new());
+        for (key, value) in url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
+        {
+            query.append_pair(&key, if key == "per_page" { size } else { &value });
+        }
+        uri = format!("{}?{}", uri.path(), query.finish())
+            .parse()
+            .map_err(internal)?;
+    }
     list_in(&app, &actor, &uri, filter, Scope::Project, Some(&project)).await
 }
 
@@ -733,7 +751,7 @@ async fn page_rows(
     .map_err(internal)?;
     let rows: Vec<ListedSnippet> = sqlx::query_as(&format!(
         "{projects_sql} SELECT s.*,a.api_id AS author_id,coalesce(a.display_name,a.username) AS author_name,
-            p.api_id AS project_api_id,p.path AS project_path
+            p.api_id AS project_api_id,p.path AS project_path,p.level AS project_level
         {filter_sql} AND ($6::text IS NULL OR s.visibility::text=$6) ORDER BY s.id DESC LIMIT $7 OFFSET $8"
     ))
     .bind(actor)
@@ -867,6 +885,14 @@ async fn remove_in(
     Ok(StatusCode::NO_CONTENT)
 }
 
+fn read_error(error: WebError, message: &'static str) -> WebError {
+    if error.0 == StatusCode::NOT_FOUND {
+        WebError(StatusCode::NOT_FOUND, message)
+    } else {
+        error
+    }
+}
+
 async fn show(
     State(app): State<App>,
     headers: HeaderMap,
@@ -878,11 +904,32 @@ async fn show(
     let scope = LookupScope::for_route(route.as_deref(), global.is_some());
     let (project, snippet) = lookup(&app, &actor, params.id, scope, Access::Read)
         .await
-        .map_err(|error| scope.read_error(error))?;
+        .map_err(|error| read_error(error, "404 Snippet Not Found"))?;
     Ok(Json(snippet.json(
         &app,
         project.as_ref().map(ProjectScope::location),
     )?))
+}
+
+async fn user_agent_detail(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path((project, id)): Path<(String, i64)>,
+) -> WebResult<StatusCode> {
+    let (admin, mut tx) = super::admin_accounts::admin_actor(&app, &headers)
+        .await
+        .map_err(super::project_error)?;
+    let scope = ProjectScope::load(&mut tx, &admin, Some(&project))
+        .await
+        .map_err(super::project_error)?;
+    load(&mut tx, id, &admin, scope.as_ref(), Access::Read, false)
+        .await
+        .map_err(|error| read_error(error, "404 Snippet Not Found"))?;
+    // As with issues, GitCrab does not collect user-agent details for snippets.
+    Err(WebError(
+        StatusCode::NOT_FOUND,
+        "404 UserAgentDetail Not Found",
+    ))
 }
 
 async fn raw(
@@ -916,19 +963,27 @@ async fn download(
     let actor = viewer(app, headers).await?;
     let route = params.project_path();
     let scope = LookupScope::for_route(route.as_deref(), global);
+    let api = uri.path().starts_with("/api/v4/");
+    let failure = |error, message| {
+        if api {
+            read_error(error, message)
+        } else {
+            error
+        }
+    };
     let snippet = match lookup(app, &actor, params.id, scope, Access::Read).await {
-        Err(error)
-            if error.0 == StatusCode::NOT_FOUND
-                && actor.is_empty()
-                && !uri.path().starts_with("/api/v4/") =>
-        {
+        Err(error) if error.0 == StatusCode::NOT_FOUND && actor.is_empty() && !api => {
             // The raw route only needs its path after sign-in.
             return Ok(crate::sessions::redirect_to_login(
                 app,
                 &uri.path().parse().map_err(internal)?,
             ));
         }
-        result => result.map_err(|error| scope.read_error(error))?.1,
+        result => {
+            result
+                .map_err(|error| failure(error, "404 Snippet Not Found"))?
+                .1
+        }
     };
     let file = if per_file {
         Some(
@@ -956,13 +1011,15 @@ async fn download(
                 )
                 .await?;
             if !status.success() {
-                return Err(missing());
+                return Err(failure(missing(), "404 Reference Not Found"));
             }
             sha
         }
-        _ => return Err(missing()),
+        _ => return Err(failure(missing(), "404 Reference Not Found")),
     };
-    let bytes = blob(&repo, commit, path).await?;
+    let bytes = blob(&repo, commit, path)
+        .await
+        .map_err(|error| failure(error, "404 File Not Found"))?;
     Ok((
         [
             (header::CONTENT_TYPE, "text/plain; charset=utf-8"),

@@ -105,6 +105,7 @@ fn permission_details(permission: &granular::Permission) -> AccessTokenPermissio
             "metadata" => "Metadata",
             "branch" => "Branch",
             "repository_tag" => "Repository Tag",
+            "repository_health" => "Repository Health",
             "code" => "Code",
             _ => "Repository",
         },

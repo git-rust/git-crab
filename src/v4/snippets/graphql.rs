@@ -17,6 +17,7 @@ use crate::{
 use async_graphql::{
     Context, Enum, Error, InputValueError, InputValueResult, Object, Result, Scalar, ScalarType,
     SimpleObject, Value,
+    connection::{CursorType, OpaqueCursor, PageInfo},
 };
 use axum::http::StatusCode;
 use chrono::SecondsFormat;
@@ -86,6 +87,11 @@ pub(in crate::v4) enum VisibilityLevelsEnum {
     Public,
 }
 
+#[derive(Clone, Copy, Enum, Eq, PartialEq)]
+enum ImportSource {
+    None,
+}
+
 pub(in crate::v4) struct SnippetNode {
     id: SnippetId,
     snippet: Snippet,
@@ -143,6 +149,18 @@ impl SnippetNode {
 
     async fn hidden(&self) -> bool {
         false
+    }
+
+    async fn file_name(&self) -> Option<&str> {
+        self.snippet.file_paths.first().map(String::as_str)
+    }
+
+    async fn raw_url(&self, ctx: &Context<'_>) -> Result<String> {
+        Ok(format!("{}/raw", self.web_url(ctx).await?))
+    }
+
+    async fn imported_from(&self) -> ImportSource {
+        ImportSource::None
     }
 
     async fn imported(&self) -> bool {
@@ -234,13 +252,30 @@ impl SnippetNode {
     }
 
     #[graphql(complexity = "10 * child_complexity")]
-    async fn blobs(&self, paths: Option<Vec<String>>) -> SnippetBlobConnection {
+    async fn blobs(
+        &self,
+        paths: Option<Vec<String>>,
+        first: Option<i32>,
+        after: Option<String>,
+    ) -> Result<SnippetBlobConnection> {
+        let limit = v4::graphql::page_size(first, 100)? as usize;
+        let offset = after
+            .as_deref()
+            .map(OpaqueCursor::<usize>::decode_cursor)
+            .transpose()?
+            .map_or(0, |c| c.0);
         let paths = paths
             .filter(|paths| !paths.is_empty())
             .unwrap_or_else(|| self.snippet.file_paths.clone());
-        let nodes: Vec<_> = paths
+        let visible: Vec<_> = paths
             .iter()
             .filter(|path| self.snippet.file_paths.contains(path))
+            .collect();
+        let start = offset.min(visible.len());
+        let end = start.saturating_add(limit).min(visible.len());
+        let nodes: Vec<_> = visible[start..end]
+            .iter()
+            .copied()
             .map(|path| SnippetBlob {
                 repo_id: self.snippet.repo_id,
                 head: self.snippet.head.clone(),
@@ -253,11 +288,17 @@ impl SnippetNode {
         // Distinct file names can normalize to the same UTF-8 path. CE
         // preserves repeated nodes but flags the ambiguity for the UI.
         let mut seen = std::collections::HashSet::new();
-        SnippetBlobConnection {
-            has_unretrievable_blobs: nodes.len() != paths.len()
+        Ok(SnippetBlobConnection {
+            page_info: PageInfo {
+                has_previous_page: start > 0,
+                has_next_page: end < visible.len(),
+                start_cursor: (end > start).then(|| OpaqueCursor(start + 1).encode_cursor()),
+                end_cursor: (end > start).then(|| OpaqueCursor(end).encode_cursor()),
+            },
+            has_unretrievable_blobs: visible.len() != paths.len()
                 || paths.iter().any(|path| !seen.insert(path)),
             nodes,
-        }
+        })
     }
 }
 
@@ -269,6 +310,7 @@ struct SnippetPermissions {
 
 #[derive(SimpleObject)]
 struct SnippetBlobConnection {
+    page_info: PageInfo,
     nodes: Vec<SnippetBlob>,
     has_unretrievable_blobs: bool,
 }
@@ -422,35 +464,99 @@ pub(in crate::v4) async fn content(
     ctx: &Context<'_>,
     ids: Option<Vec<SnippetId>>,
     project_id: Option<ProjectId>,
+    first: i32,
 ) -> Result<SnippetConnection> {
-    let ids = ids.as_deref().unwrap_or_default();
-    let [id] = ids else {
-        return Err(Error::new("Provide one snippet global ID"));
-    };
     let request = ctx.data::<ApiRequest>()?;
     let project_route = project_id
         .as_ref()
         .map(|project| project.number().to_string());
-    let scope = match (id.project, project_route.as_deref()) {
-        (true, Some(project)) => LookupScope::Project(project),
-        (true, None) => LookupScope::GlobalApi,
-        (false, None) => LookupScope::Personal,
-        (false, Some(_)) => return Ok(SnippetConnection { nodes: Vec::new() }),
-    };
-    let nodes = match lookup(&request.app, &request.actor, id.number, scope, Access::Read).await {
-        Ok((project, snippet)) if project.is_some() == id.project => {
-            vec![SnippetNode {
-                id: *id,
-                snippet,
+    let mut nodes = Vec::new();
+    if first == 0 {
+        return Ok(SnippetConnection { nodes });
+    }
+    if let Some(ids) = ids {
+        if ids.len() > 100 {
+            return Err(Error::new("Too many snippet IDs"));
+        }
+        for id in ids {
+            let scope = match (id.project, project_route.as_deref()) {
+                (true, Some(project)) => LookupScope::Project(project),
+                (true, None) => LookupScope::GlobalApi,
+                (false, None) => LookupScope::Personal,
+                (false, Some(_)) => continue,
+            };
+            match lookup(&request.app, &request.actor, id.number, scope, Access::Read).await {
+                Ok((project, snippet)) if project.is_some() == id.project => {
+                    nodes.push(SnippetNode {
+                        id,
+                        snippet,
+                        project,
+                    });
+                    if nodes.len() == first as usize {
+                        break;
+                    }
+                }
+                Ok(_) => (),
+                Err(error) if matches!(error.0, StatusCode::NOT_FOUND | StatusCode::FORBIDDEN) => {}
+                Err(error) => return Err(graphql_error(error)),
+            }
+        }
+    } else {
+        let scope = if project_route.is_some() {
+            super::Scope::Project
+        } else {
+            super::Scope::All
+        };
+        let filter = super::Filter {
+            paging: v4::Pagination {
+                page: None,
+                per_page: Some(first.to_string()),
+            },
+            created_after: None,
+            created_before: None,
+        };
+        let rows = match super::page_rows(
+            &request.app,
+            &request.actor,
+            filter,
+            scope,
+            project_route.as_deref(),
+            None,
+        )
+        .await
+        {
+            Ok((_, rows, _)) => rows,
+            Err(error) if matches!(error.0, StatusCode::NOT_FOUND | StatusCode::FORBIDDEN) => {
+                Vec::new()
+            }
+            Err(error) => return Err(graphql_error(error)),
+        };
+        for row in rows {
+            let project = match (
+                row.project_id,
+                row.project_api_id,
+                row.project_path,
+                row.project_level,
+            ) {
+                (Some(id), Some(api_id), Some(path), Some(level)) => Some(ProjectScope {
+                    id,
+                    api_id,
+                    path,
+                    level,
+                }),
+                (None, None, None, None) => None,
+                _ => return Err(Error::new("Invalid project scope")),
+            };
+            nodes.push(SnippetNode {
+                id: SnippetId {
+                    number: row.snippet.id,
+                    project: project.is_some(),
+                },
+                snippet: row.snippet,
                 project,
-            }]
+            });
         }
-        Ok(_) => Vec::new(),
-        Err(error) if matches!(error.0, StatusCode::NOT_FOUND | StatusCode::FORBIDDEN) => {
-            Vec::new()
-        }
-        Err(error) => return Err(graphql_error(error)),
-    };
+    }
     Ok(SnippetConnection { nodes })
 }
 

@@ -15,18 +15,20 @@ echo 'exit 42' > tools/e8/require-ce.sh
 
 # 312 through 314 have no SQLx files. The next unsupported migration adds daily fetch counts.
 source tools/e8/reverse/schema.sh
-for version in 312 313 314 321 383 384 385 386 388; do
+for version in 312 313 314 321 {383..386} {388..395}; do
     if check_schema_version "$version" 2>error; then exit 1; fi
     grep -Fxq "Unsupported SQLx migration $version" error
     grep -Fq '284-311 or 315-320' error
 done
 # The driver and the restored ledger can lose the same file. Check the
 # known migration sequence separately from the supported replay boundary.
-printf '%s\n' "$driver"/../../migrations/*.sql | awk -F/ '$NF+0<=387 {print $NF+0}' >complete
-check_sqlx_prefix 387 <complete
-for change in '/^321$/d' '/^363$/d' 's/^328$/329/' 's/^374$/375/' 's/^386$/385/' '/^387$/d'; do
+printf '%s\n' "$driver"/../../migrations/*.sql | awk -F/ '{print $NF+0}' >complete
+[[ $(wc -l <complete) == 343 ]]
+check_sqlx_prefix 395 <complete
+for change in '/^321$/d' '/^363$/d' 's/^328$/329/' 's/^374$/375/' 's/^386$/385/' '/^387$/d' \
+    '/^388$/d' '/^392$/d' 's/^394$/393/' '/^394$/d' '/^395$/d'; do
     sed "$change" complete >incomplete
-    if check_sqlx_prefix 387 <incomplete 2>error; then
+    if check_sqlx_prefix 395 <incomplete 2>error; then
         echo "Accepted an incomplete or substituted SQLx history ($change)" >&2
         exit 1
     fi
@@ -44,10 +46,13 @@ grep -Fxq 'No valid SQLx migration version found.' error
 # Use tree IDs for candidate histories and a separate commit for the driver.
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR
 git init -q --object-format=sha1
-cp "$driver"/../../migrations/*.sql migrations/
+for file in "$driver"/../../migrations/*.sql; do
+    name=${file##*/}
+    if (( 10#${name%%_*} <= 387 )); then cp "$file" migrations/; fi
+done
 git add migrations
-current=$(git write-tree)
-check_candidate_schema "$current" --require-local
+pinned=$(git write-tree)
+check_candidate_schema "$pinned" --require-local
 printf '\n' >>migrations/0387_project_shared_runners.sql
 git add migrations
 if check_candidate_schema "$(git write-tree)" --require-local 2>error; then exit 1; fi
@@ -89,6 +94,11 @@ git restore --source="$older" --staged --worktree -- migrations
 touch migrations/0321_later.sql
 git add migrations
 newer=$(git write-tree)
+# Exercise the current full prefix, including the gap at 393, in both modes.
+git restore --source="$pinned" --staged --worktree -- migrations
+cp "$driver"/../../migrations/*.sql migrations/
+git add migrations
+current=$(git write-tree)
 git -c user.name=Fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -qm driver
 saved=$E8_LAB/a/results/input.json
 
@@ -129,6 +139,10 @@ for mode in '' --from-checkpoint; do
         echo "Expected schema 321 to stop before lab setup (status $status)" >&2
         exit 1
     fi
+    status=0
+    E8_FORGE_SHA=$current bash "$driver/paired.sh" "${args[@]}" 2>error || status=$?
+    [[ $status == 1 ]]
+    grep -Fxq 'Unsupported SQLx migration 395' error
 done
 status=0
 E8_FORGE_SHA=0000000000000000000000000000000000000000 bash "$driver/paired.sh" 2>error || status=$?
@@ -163,9 +177,9 @@ reject_before_cli() {
 E8_CAPACITY=1 reject_before_cli
 APPROVED_REVISION=$older reject_before_cli --check-candidate
 APPROVED_BINARY_SHA256=$digest reject_before_cli
-APPROVED_REVISION=$current APPROVED_BINARY_SHA256=$digest reject_before_cli --check-candidate
+APPROVED_REVISION=$pinned APPROVED_BINARY_SHA256=$digest reject_before_cli --check-candidate
 APPROVED_REVISION=$older APPROVED_BINARY_SHA256='' reject_before_cli --from-checkpoint
-E8_FORGE_SHA=$current reject_before_cli --from-checkpoint
+E8_FORGE_SHA=$pinned reject_before_cli --from-checkpoint
 cp "$FORGE_BIN" original-server
 echo '# replaced' >> "$FORGE_BIN"
 APPROVED_REVISION=$older APPROVED_BINARY_SHA256=$digest reject_before_cli --check-candidate
@@ -186,6 +200,7 @@ grep -Fq 'server build' error
 cp original-server "$FORGE_BIN"
 E8_FORGE_SHA=$sparse reject_candidate
 E8_FORGE_SHA=$newer reject_candidate
+E8_FORGE_SHA=$current reject_candidate
 E8_FORGE_SHA=0000000000000000000000000000000000000000 reject_candidate
 grep -Fq 'Candidate migrations unavailable locally. Fetch the server revision' error
 
@@ -235,8 +250,8 @@ cp "$driver/reverse/slot.sh" tools/e8/reverse/
     export E7_CE_CONTAINER=model E8_DISPOSABLE_CE_ID
     E8_DISPOSABLE_CE_ID=$(printf '%064d' 1)
     export E7_CE_CREDS=model E8_CI_EXE=$FORGE_BIN E8_EXE=$FORGE_BIN E7_EXE=$FORGE_BIN
-    export E8_FORGE_SHA=$current PGOPTIONS=unexpected
-    record_server "$current" "$digest"
+    export E8_FORGE_SHA=$pinned PGOPTIONS=unexpected
+    record_server "$pinned" "$digest"
     unset E8_CHECKPOINT E8_LAB_SLOT
     export PATH=$root:$PATH
     cat > "$root/docker" <<'STUB'
@@ -261,7 +276,7 @@ STUB
     grep -Fxq 'Missing or mismatched parked CE databases.' error
     [[ ! -e $E8_LAB/reverse ]]
     if E8_LAB=$root/fresh E8_LAB_SLOT=e712345678 PARKED=2 REBUILD=1 \
-        APPROVED_REVISION=$current APPROVED_BINARY_SHA256=$digest bash "$driver/paired.sh" 2>error; then exit 1; fi
+        APPROVED_REVISION=$pinned APPROVED_BINARY_SHA256=$digest bash "$driver/paired.sh" 2>error; then exit 1; fi
     grep -Fq 'server build' error
     [[ ! -e $root/fresh ]]
 )

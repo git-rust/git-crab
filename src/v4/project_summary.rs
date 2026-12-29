@@ -72,6 +72,8 @@ struct Meta {
     ci_separated_caches: bool,
     keep_latest_artifact: bool,
     shared_runners_enabled: bool,
+    remove_source_branch_after_merge: bool,
+    request_access_enabled: bool,
     public_jobs: Option<bool>,
     builds_access_level: Option<super::ci_visibility::Level>,
     merge_requests_access_level: Option<super::ci_visibility::Level>,
@@ -258,7 +260,7 @@ pub(super) async fn page(
     simple: bool,
 ) -> WebResult<Vec<Value>> {
     let ids: Vec<_> = projects.iter().map(|p| p.id).collect();
-    let metadata:Vec<Meta>=sqlx::query_as("SELECT p.id,p.wiki_access_level AS wiki_level,p.pages_access_level,p.snippets_access_level AS snippets_level,p.archived,(p.deletion_marked_at AT TIME ZONE 'UTC')::date deletion_date,p.topics,p.pipeline_variable_role,p.build_timeout,p.ci_separated_caches,p.shared_runners_enabled,p.public_jobs,p.builds_access_level,p.merge_requests_access_level,p.repository_access_level,p.releases_access_level,p.packages_enabled,p.package_registry_level,p.created_at,p.updated_at,p.last_activity_at,
+    let metadata:Vec<Meta>=sqlx::query_as("SELECT p.id,p.wiki_access_level AS wiki_level,p.pages_access_level,p.snippets_access_level AS snippets_level,p.archived,(p.deletion_marked_at AT TIME ZONE 'UTC')::date deletion_date,p.topics,p.pipeline_variable_role,p.build_timeout,p.ci_separated_caches,p.shared_runners_enabled,p.remove_source_branch_after_merge,p.request_access_enabled,p.public_jobs,p.builds_access_level,p.merge_requests_access_level,p.repository_access_level,p.releases_access_level,p.packages_enabled,p.package_registry_level,p.created_at,p.updated_at,p.last_activity_at,
         p.issues_access_level,coalesce(p.lfs_enabled,n.lfs_enabled) AS lfs_enabled,
         CASE WHEN NOT $3 AND $2<>'' AND p.ready THEN
             p.import_digest IS NOT NULL OR EXISTS (
@@ -338,6 +340,7 @@ pub(super) async fn page(
             row["shared_with_groups"] = shares.remove(&p.id).unwrap_or_else(|| json!([]));
             row["lfs_enabled"] = json!(meta.lfs_enabled);
             row["archived"] = json!(meta.archived);
+            row["request_access_enabled"] = json!(meta.request_access_enabled);
             row["marked_for_deletion_at"] = json!(meta.deletion_date);
             row["marked_for_deletion_on"] = json!(meta.deletion_date);
             row["wiki_enabled"] = json!(meta.wiki_level != super::wiki::Level::Disabled);
@@ -353,6 +356,8 @@ pub(super) async fn page(
                         .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
                 );
                 row["shared_runners_enabled"] = json!(meta.shared_runners_enabled);
+                row["remove_source_branch_after_merge"] =
+                    json!(meta.remove_source_branch_after_merge);
                 row["issues_access_level"] = json!(meta.issues_access_level);
                 row["issues_enabled"] = json!(meta.open_issues_count.is_some());
                 if let Some(count) = meta.open_issues_count {

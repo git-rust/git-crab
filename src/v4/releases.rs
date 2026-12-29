@@ -14,7 +14,9 @@ use crate::{
     repository::Repo,
     reviews,
 };
-pub(super) use assets::{Fields as AssetFields, NewAssets, create_link, delete_link_by_id};
+pub(super) use assets::{
+    Fields as AssetFields, NewAssets, create_link, delete_link_by_id, update_link_by_id,
+};
 use axum::{
     Json, Router,
     extract::{OriginalUri, Path, Query, State},
@@ -76,12 +78,24 @@ struct ReleaseView<'a> {
     released_at: DateTime<Utc>,
     upcoming_release: bool,
     commit: &'a Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    commit_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tag_path: Option<String>,
     _links: Value,
     assets: Value,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     milestones: Vec<Value>,
 }
 impl Release {
+    fn include_html(&self, project: &Project, result: &mut PublishedRelease) {
+        result.data["description_html"] =
+            Value::String(super::web_repository::markdown::render_with_uploads(
+                &self.description,
+                Some(project.api_id),
+            ));
+    }
+
     fn view(
         &self,
         app: &App,
@@ -92,6 +106,16 @@ impl Release {
         let url = web_assets::release_url(app, project, Some(&self.tag_name))?;
         let project_path = format!("{}/{}", project.owner, project.name);
         let sources = release_sources(app, &project_path, &self.tag_name)?;
+        let code_path = |kind: &str, target: &str| -> WebResult<Option<String>> {
+            if !project.code_visible() {
+                return Ok(None);
+            }
+            let url = super::web_repository::stock_shell::with_path(
+                &app.origin,
+                project_path.split('/').chain(["-", kind, target]),
+            )?;
+            Ok(Some(url.path().to_owned()))
+        };
         let view = ReleaseView {
             assets: json!({"count":sources.len()+related.links.len(),"sources":sources,"links":related.links}),
             milestones: related.milestones,
@@ -108,6 +132,8 @@ impl Release {
             commit: commits
                 .get(&self.commit_sha)
                 .ok_or_else(|| internal("release commit not found"))?,
+            commit_path: code_path("commit", &self.commit_sha)?,
+            tag_path: code_path("tags", &self.tag_name)?,
             _links: json!({"self":url.as_str()}),
         };
         Ok(PublishedRelease {
@@ -210,16 +236,26 @@ async fn readable_release_repository(
     open_repository(app, actor, project)
 }
 
+#[derive(Deserialize)]
+struct DetailQuery {
+    #[serde(default, deserialize_with = "super::boolean")]
+    include_html_description: bool,
+}
+
 async fn one(
     State(app): State<App>,
     headers: HeaderMap,
     Path((id, tag)): Path<(String, String)>,
+    Query(query): Query<DetailQuery>,
 ) -> WebResult<Json<Value>> {
     let (project, repo) = readable_release_repository(&app, &headers, &id).await?;
     let mut tx = issues::snapshot(&app.db).await?;
     let release = lookup(&mut tx, project.id, &tag, false).await?;
-    let result = release.detail(&app, &project, &repo, &mut tx).await?;
+    let mut result = release.detail(&app, &project, &repo, &mut tx).await?;
     tx.commit().await.map_err(internal)?;
+    if query.include_html_description {
+        release.include_html(&project, &mut result);
+    }
     Ok(Json(result.data))
 }
 
@@ -383,6 +419,8 @@ async fn group_list(
 
 #[derive(Deserialize)]
 struct QueryList {
+    #[serde(default, deserialize_with = "super::boolean")]
+    include_html_description: bool,
     #[serde(flatten)]
     page: Pagination,
     order_by: Option<String>,
@@ -414,6 +452,7 @@ async fn list(
         &id,
         &ReleaseFilter {
             order: &format!("{field} {dir}"),
+            include_html_description: q.include_html_description,
             updated_before: q.updated_before,
             updated_after: q.updated_after,
             ..Default::default()
@@ -439,6 +478,7 @@ pub(super) struct ReleaseFilter<'a> {
     pub(super) updated_before: Option<DateTime<Utc>>,
     pub(super) updated_after: Option<DateTime<Utc>>,
     pub(super) edit_links: bool,
+    pub(super) include_html_description: bool,
 }
 
 pub(super) struct PublishedRelease {
@@ -507,6 +547,9 @@ pub(super) async fn read_page(
             &commits,
             related.remove(&r.id).unwrap_or_default(),
         )?;
+        if filter.include_html_description {
+            r.include_html(&project, &mut view);
+        }
         view.editable = policy
             .as_ref()
             .is_some_and(|p| p.can_create(r.tag_name.as_bytes(), repo.permission.level()));
@@ -553,15 +596,23 @@ impl Writer {
             .can_create(tag.as_bytes(), level.level()))
     }
 
-    async fn check(&self, db: &mut PgConnection, tag: &str) -> Result<(), WriteFailure> {
+    async fn check_project(&self, db: &mut PgConnection) -> Result<Permission, WriteFailure> {
         let permission = self.lock_write(db).await.map_err(WriteFailure::Access)?;
         if !permits(level(&mut *db, self.repo.id).await?, true) {
             return Err(WriteFailure::Access(issues::forbidden()));
         }
+        Ok(permission)
+    }
+
+    fn check_tag(&self, tag: &str, permission: Permission) -> Result<(), WriteFailure> {
         if !self.allows_tag(tag, permission)? {
             return Err(WriteFailure::ProtectedTag);
         }
         Ok(())
+    }
+
+    async fn check(&self, db: &mut PgConnection, tag: &str) -> Result<(), WriteFailure> {
+        self.check_tag(tag, self.check_project(db).await?)
     }
 }
 #[derive(Default, Deserialize)]
@@ -793,7 +844,7 @@ async fn edit(
     let writer = Writer::load(&app, &headers, &id).await?;
     edit_release(&app, &writer, &tag, changes)
         .await
-        .map(Json)
+        .map(|row| Json(row.data))
         .map_err(WriteFailure::http)
 }
 
@@ -841,13 +892,27 @@ impl From<WebError> for WriteFailure {
     }
 }
 
+async fn lock_release(
+    db: &mut PgConnection,
+    project: Uuid,
+    tag: &str,
+) -> Result<Release, WriteFailure> {
+    lookup(db, project, tag, true).await.map_err(|error| {
+        if error.0 == StatusCode::NOT_FOUND {
+            WriteFailure::MissingRelease
+        } else {
+            error.into()
+        }
+    })
+}
+
 pub(super) async fn edit_for_graphql(
     app: &App,
     headers: &HeaderMap,
     path: &str,
     tag: &str,
     changes: Changes,
-) -> Result<(), WriteFailure> {
+) -> Result<(Project, PublishedRelease), WriteFailure> {
     let writer = Writer::load(app, headers, path)
         .await
         .map_err(WriteFailure::Access)?;
@@ -855,8 +920,9 @@ pub(super) async fn edit_for_graphql(
         .await
         .map_err(WriteFailure::Access)?;
     changes.validate_edit()?;
-    edit_release(app, &writer, tag, changes).await?;
-    Ok(())
+    let mut row = edit_release(app, &writer, tag, changes).await?;
+    row.editable = true;
+    Ok((writer.project, row))
 }
 
 async fn edit_release(
@@ -864,22 +930,14 @@ async fn edit_release(
     writer: &Writer,
     tag: &str,
     changes: Changes,
-) -> Result<Value, WriteFailure> {
+) -> Result<PublishedRelease, WriteFailure> {
     let mut tx = app.db.begin().await.map_err(internal)?;
     writer.check(&mut tx, tag).await?;
     let full = format!("refs/tags/{tag}");
     let oid = reviews::object(&writer.repo, &full)
         .await?
         .ok_or(WriteFailure::MissingTag)?;
-    let release = lookup(&mut tx, writer.repo.id, tag, true)
-        .await
-        .map_err(|error| {
-            if error.0 == StatusCode::NOT_FOUND {
-                WriteFailure::MissingRelease
-            } else {
-                error.into()
-            }
-        })?;
+    let release = lock_release(&mut tx, writer.repo.id, tag).await?;
     let _tag = crate::review_sources::guard_refs(&writer.repo.path, &[(&full, Some(&oid))]).await?;
     let milestones = assets::resolve_milestones(
         &mut tx,
@@ -905,14 +963,22 @@ async fn edit_release(
     )
     .await?;
     tx.commit().await.map_err(internal)?;
-    Ok(result.data)
+    Ok(result)
 }
 async fn remove(
     State(app): State<App>,
     headers: HeaderMap,
     Path((id, tag)): Path<(String, String)>,
 ) -> WebResult<Json<Value>> {
-    Ok(Json(remove_release(&app, &headers, &id, &tag).await?))
+    let (_, row) = remove_release(&app, &headers, &id, &tag, DeleteApi::Rest)
+        .await
+        .map_err(WriteFailure::http)?;
+    Ok(Json(row.data))
+}
+
+pub(super) enum DeleteApi {
+    Rest,
+    Graphql,
 }
 
 pub(super) async fn remove_release(
@@ -920,14 +986,26 @@ pub(super) async fn remove_release(
     headers: &HeaderMap,
     id: &str,
     tag: &str,
-) -> WebResult<Value> {
-    let writer = Writer::load(app, headers, id).await?;
-    let mut tx = app.db.begin().await.map_err(internal)?;
-    writer
-        .check(&mut tx, tag)
+    api: DeleteApi,
+) -> Result<(Project, PublishedRelease), WriteFailure> {
+    let writer = Writer::load(app, headers, id)
         .await
-        .map_err(WriteFailure::http)?;
-    let release = lookup(&mut tx, writer.repo.id, tag, true).await?;
+        .map_err(WriteFailure::Access)?;
+    let mut tx = app.db.begin().await.map_err(internal)?;
+    let permission = writer.check_project(&mut tx).await?;
+    // GraphQL reports a missing release even when its tag remains protected.
+    // REST checks the tag first and keeps returning 403 in that case.
+    let release = match api {
+        DeleteApi::Graphql => {
+            let release = lock_release(&mut tx, writer.repo.id, tag).await?;
+            writer.check_tag(tag, permission)?;
+            release
+        }
+        DeleteApi::Rest => {
+            writer.check_tag(tag, permission)?;
+            lock_release(&mut tx, writer.repo.id, tag).await?
+        }
+    };
     sqlx::query("INSERT INTO release_pin_journal(release_id,project_id) VALUES($1,$2)")
         .bind(release.id)
         .bind(writer.repo.id)
@@ -939,6 +1017,7 @@ pub(super) async fn remove_release(
         .execute(&mut *tx)
         .await
         .map_err(internal)?;
+    // Keep the release identity, but omit links removed by the cascade.
     let response = release
         .detail(app, &writer.project, &writer.repo, &mut tx)
         .await?;
@@ -953,7 +1032,7 @@ pub(super) async fn remove_release(
     .await?;
     tx.commit().await.map_err(internal)?;
     retire_pending(app, &writer.repo, release.id).await;
-    Ok(response.data)
+    Ok((writer.project, response))
 }
 
 // The caller holds the exclusive repository lock and has recorded the tag
