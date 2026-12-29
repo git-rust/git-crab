@@ -18,7 +18,8 @@ def captured(origin):
 
 def receipt(origin):
     flags = {service: True for service in probe.SERVICES} if origin == "ce" else {}
-    return dict(origin=origin, postgres=captured(origin), services=flags, ssh=True)
+    readiness = {"projects": True} if origin == "ce" else {"database": True, "storage": True}
+    return dict(origin=origin, postgres=captured(origin), services=flags, ssh=True, readiness=readiness)
 
 
 class Runtime(unittest.TestCase):
@@ -26,7 +27,10 @@ class Runtime(unittest.TestCase):
         self.socket = self.enterContext(patch.object(probe.socket, "create_connection"))
         self.channel = self.socket.return_value.__enter__.return_value
         self.channel.recv.side_effect = [b"SSH-2.", b"0-fixture\r\n"]
-        self.ce = Mock(ssh=2222)
+        self.ce = Mock(ssh=2222, url="http://127.0.0.1:12345")
+        self.base = "http://127.0.0.1:23456"
+        self.http = self.enterContext(patch.object(probe.lab, "check_application"))
+        self.http.side_effect = lambda base, origin: receipt(origin)["readiness"]
         self.ce.pg.return_value = json.dumps(captured("ce"))
         self.services = [f"run: {name}: (pid 42) 6s, normally up; run: log: (pid 44) 7s"
                          for name in sorted(probe.SERVICES)]
@@ -36,6 +40,7 @@ class Runtime(unittest.TestCase):
         result = probe.omnibus(self.ce)
         self.assertEqual(result["services"].pop("optional"), False)
         self.assertEqual(result, receipt("ce"))
+        self.http.assert_called_once_with(self.ce.url, "ce")
         self.ce.cmd.assert_called_once_with("gitlab-ctl", "status", timeout=30)
         self.socket.assert_called_once_with(("127.0.0.1", 2222), timeout=5)
 
@@ -51,7 +56,8 @@ class Runtime(unittest.TestCase):
         env = {"DATABASE_URL": "local"}
         result = subprocess.CompletedProcess([], 0, stdout=json.dumps(captured("rust")).encode())
         with patch.object(subprocess, "run", return_value=result) as run:
-            self.assertEqual(probe.native(env, 2223), receipt("rust"))
+            self.assertEqual(probe.native(env, 2223, self.base), receipt("rust"))
+        self.http.assert_called_once_with(self.base, "rust")
         args, kwargs = run.call_args
         self.assertIn("local", args[0])
         self.assertIn("public._sqlx_migrations", args[0][-1])
@@ -67,10 +73,10 @@ class Runtime(unittest.TestCase):
                     os.environ["SWAP_SQLX_SHA256"] = value
                 self.channel.recv.side_effect = [b"SSH-2.0-test\r\n"]
                 if value == "e"*64:
-                    self.assertEqual(probe.native({"DATABASE_URL": "local"}, 2223), receipt("rust"))
+                    self.assertEqual(probe.native({"DATABASE_URL": "local"}, 2223, self.base), receipt("rust"))
                 else:
                     with self.assertRaisesRegex(ValueError, "SQLx history"):
-                        probe.native({"DATABASE_URL": "local"}, 2223)
+                        probe.native({"DATABASE_URL": "local"}, 2223, self.base)
 
     def test_database_identity_required_and_must_not_overlap(self):
         for origin in ("ce", "rust"):
@@ -97,7 +103,7 @@ class Runtime(unittest.TestCase):
     def test_native_cluster_switch_after_bootstrap(self):
         result = Mock(stdout=json.dumps(captured("rust")).encode())
         with patch.object(subprocess, "run", return_value=result), self.assertRaisesRegex(ValueError, "changed"):
-            probe.native({"DATABASE_URL": "local"}, 2223, expected="9"*64)
+            probe.native({"DATABASE_URL": "local"}, 2223, self.base, expected="9"*64)
 
     def test_fingerprint_belongs_only_to_the_native_origin(self):
         for value in ("", "A"*64, "0"*63):
@@ -109,6 +115,16 @@ class Runtime(unittest.TestCase):
         item["postgres"]["sqlx_sha256"] = "e"*64
         with self.assertRaises(ValueError):
             probe.verify(item, "ce")
+
+    def test_stale_or_retyped_readiness_is_rejected(self):
+        for origin in ("ce", "rust"):
+            data = receipt(origin)
+            key = next(iter(data["readiness"]))
+            for fields in (None, {}, receipt("rust" if origin == "ce" else "ce")["readiness"],
+                           data["readiness"] | {key: 1}, data["readiness"] | {key: False},
+                           data["readiness"] | {"extra": True}):
+                with self.subTest(origin=origin, fields=fields), self.assertRaises(ValueError):
+                    probe.verify(dict(data, readiness=fields), origin)
 
     def test_short_wrong_or_oversized_ssh_identification(self):
         for payload in (b"", b"SSH-2.0-", b"HTTP/1.1 200 OK\r\n", b"SSH-2.0-" + b"a"*300 + b"\n"):

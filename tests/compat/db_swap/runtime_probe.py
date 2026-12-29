@@ -46,6 +46,10 @@ def cluster_id(value):
 
 
 def verify(item, origin):
+    readiness = item.get("readiness")
+    if (origin not in lab.READINESS or not isinstance(readiness, dict)
+            or readiness.keys() != lab.READINESS[origin][1] or any(v is not True for v in readiness.values())):
+        raise ValueError("missing origin application readiness")
     pg = item["postgres"]
     cluster_id(pg.get("cluster_sha256"))
     services = item["services"]
@@ -67,7 +71,7 @@ def verify(item, origin):
         raise ValueError("unexpected SQLx fingerprint")
 
 
-def capture(origin, sql, services, port):
+def capture(origin, sql, services, port, base):
     deadline = time.monotonic() + 5
     with socket.create_connection(("127.0.0.1", port), timeout=5) as conn:
         banner = b""
@@ -82,7 +86,8 @@ def capture(origin, sql, services, port):
             banner += part
         if not re.match(rb"SSH-2\.0-[ -~]+\r?\n", banner[:255]):
             raise ValueError("missing SSH identification")
-    item = dict(origin=origin, postgres=json.loads(sql), services=services, ssh=True)
+    item = dict(origin=origin, postgres=json.loads(sql), services=services, ssh=True,
+                readiness=lab.check_application(base, origin))
     verify(item, origin)
     return item
 
@@ -96,7 +101,7 @@ def omnibus(ce):
             raise ValueError("unknown or duplicate Omnibus status")
         services[status[2]] = status[1] == "run"
     sql = ce.pg(CE_QUERY)
-    return capture("ce", sql, services, ce.ssh)
+    return capture("ce", sql, services, ce.ssh, ce.url)
 
 
 def query(env, statement):
@@ -116,8 +121,8 @@ def separate(env, ce_run, ce, *, expected=None):
     return current
 
 
-def native(env, port, *, expected=None):
-    item = capture("rust", query(env, NATIVE_QUERY), {}, port)
+def native(env, port, base, *, expected=None):
+    item = capture("rust", query(env, NATIVE_QUERY), {}, port, base)
     if expected is not None and item["postgres"]["cluster_sha256"] != expected:
         raise ValueError("native PostgreSQL cluster changed")
     # The supervisor computes this from the immutable candidate before allocation.

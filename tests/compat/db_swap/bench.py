@@ -83,7 +83,7 @@ def rust_run(target, root, env, fixtures, samples, admin=None, credentials=None,
             target["started"] = True
             ssh = int((root/"app.log").read_text().split("SSH listening on 127.0.0.1:")[1].split()[0])
             if admin:
-                target["runtime"] = runtime_probe.native(env, ssh, expected=native_cluster)
+                target["runtime"] = runtime_probe.native(env, ssh, base, expected=native_cluster)
                 credentials = client.token_set(base, admin, expiry=expiry)
             exercise(target, base, credentials, ssh, fixtures, samples,
                      lambda: pss(Path(f"/proc/{proc.pid}/smaps_rollup").read_bytes()))

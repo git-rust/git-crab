@@ -1,5 +1,6 @@
 """One disposable Omnibus, with no host volumes or pre-existing database."""
 import contextlib
+import http.client
 import json
 import os
 from pathlib import Path
@@ -10,7 +11,6 @@ import socket
 import stat
 import subprocess
 import time
-from urllib.request import build_opener, ProxyHandler
 
 PIN = "1d622aeef067af01274e9569ac3760c8c15c7e1d"
 IMAGE = "gitlab/gitlab-ce@sha256:926ff73d53698c1e3724e65a8be5cc980bd18104f87db6d8d461c6f7a84d7bba"
@@ -19,6 +19,50 @@ PG = "/opt/gitlab/embedded/bin/"
 DB = "gitlabhq_production"
 REPOS = "/var/opt/gitlab/git-data/repositories"
 SOCKET = "/var/opt/gitlab/postgresql"
+
+
+READINESS = {"ce": ("/api/v4/projects", {"projects"}), "rust": ("/health/ready", {"database", "storage"})}
+
+
+def unique(pairs):
+    data = dict(pairs)
+    if len(pairs) != len(data):
+        raise ValueError("ambiguous readiness response")
+    return data
+
+
+def check_application(base, origin):
+    match = re.fullmatch(r"http://127\.0\.0\.1:([1-9][0-9]{0,4})", base)
+    if not match or not 1024 <= int(match[1]) <= 65535 or origin not in READINESS:
+        raise ValueError("expected a disposable application")
+    path, checks = READINESS[origin]
+    conn = http.client.HTTPConnection("127.0.0.1", int(match[1]), timeout=5)
+    try:
+        conn.request("GET", path, headers={"Accept": "application/json"})
+        response = conn.getresponse()
+        media = response.headers.get_all("Content-Type", [])
+        if (response.status != 200 or len(media) != 1
+                or media[0].split(";")[0].strip().lower() != "application/json"):
+            raise ValueError("application not ready")
+        limit = 65536 if origin == "ce" else 4096
+        lengths = response.headers.get_all("Content-Length", [])
+        if lengths and (len(lengths) != 1 or response.chunked or not re.fullmatch(r"[0-9]{1,5}", lengths[0])
+                        or int(lengths[0]) > limit):
+            raise ValueError("invalid readiness length")
+        body = response.read(limit + 1)
+        if len(body) > limit or (lengths and int(lengths[0]) != len(body)):
+            raise ValueError("incomplete or oversized readiness response")
+        data = json.loads(body, object_pairs_hook=unique)
+    except (http.client.HTTPException, RecursionError, UnicodeError, json.JSONDecodeError):
+        raise ValueError("invalid readiness response") from None
+    finally:
+        conn.close()
+    if origin == "ce":
+        if not isinstance(data, list):
+            raise ValueError("expected a project list")
+    elif not isinstance(data, dict) or any(data.get(key) is not True for key in checks):
+        raise ValueError("GitCrab database or storage unavailable")
+    return dict.fromkeys(sorted(checks), True)
 
 
 def free_port():
@@ -105,13 +149,11 @@ class Lab:
                         "-d", db, "-c", sql, user="gitlab-psql").decode().strip()
 
     def wait(self):
-        opener = build_opener(ProxyHandler({}))
         last_error = None
         for _ in range(160):
             try:
-                with opener.open(self.url + "/api/v4/projects", timeout=5) as r:
-                    if r.status == 200 and isinstance(json.load(r), list):
-                        break
+                check_application(self.url, "ce")
+                break
             except (OSError, ValueError) as exc:
                 # During bootstrap the proxy may return HTML before Rails is ready.
                 last_error = exc
