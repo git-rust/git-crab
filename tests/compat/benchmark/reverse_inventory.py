@@ -9,7 +9,7 @@ import schema
 import snapshot
 
 FILES = ("comparison.json", "migrations.json", "rust.jsonl")
-REVIEW_SHA256 = "6242889ae61ffd8a022037dbe0a9d9733225b230cfd82e2416584f34652f10c0"
+REVIEW_SHA256 = "7127e67fbd95e088fe21a594bfcbb1cf7c902a437fe1f7c805592e97cc343d25"
 LIMIT = 320
 
 
