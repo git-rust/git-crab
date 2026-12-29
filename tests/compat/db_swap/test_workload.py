@@ -112,11 +112,14 @@ class TestWorkload(unittest.TestCase):
               patch("bench.smoke.cluster", return_value=nullcontext("dsn")),
               patch("bench.smoke.run", return_value=Mock(stdout=b"seed")),
               patch("bench.smoke.application", application), patch("bench.puma"), patch("bench.exercise"),
-              patch("bench.runtime_probe.separate", return_value="2"*64), patch("bench.runtime_probe.native"),
+              patch("bench.runtime_probe.separate", return_value="2"*64), patch("bench.runtime_probe.native", return_value={}),
+              patch("bench.runtime_probe.repository_host_key", return_value="a"*64) as key,
               patch("bench.runtime_probe.workers") as workers,
               patch("bench.save"), patch("bench.exchange.fence"), patch("bench.run_b"), patch("bench.run_c")):
             clock.now.side_effect = [before, after]
             bench.run(Mock(url="ce"), self.workdir, "seed", 4, data)
+        self.assertEqual(key.call_count, 2)
+        self.assertEqual(data["runs"]["rust"]["runtime"]["repository_host_key_sha256"], "a"*64)
         workers.assert_called_once_with("rust", "rust", "seed")
         self.assertEqual(dates, {"ce": ["2028-01-02"] * 3, "rust": ["2028-01-02"] * 3})
 
@@ -125,10 +128,12 @@ class TestWorkload(unittest.TestCase):
         (self.workdir / "app.log").write_text("SSH listening on 127.0.0.1:2200\n")
         with (patch("bench.smoke.application", return_value=nullcontext(("rust", Mock()))),
               patch("bench.runtime_probe.native", return_value={}),
+              patch("bench.runtime_probe.repository_host_key", return_value="a"*64) as key,
               patch("bench.runtime_probe.workers", side_effect=TimeoutError),
               patch("bench.client.token_set") as token, patch("bench.exercise") as exercise,
               self.assertRaises(TimeoutError)):
             bench.rust_run(target, self.workdir, {}, self.workdir, 4, admin="seed")
+        key.assert_called_once()
         token.assert_not_called()
         exercise.assert_not_called()
         self.assertNotIn("workers", target["runtime"])

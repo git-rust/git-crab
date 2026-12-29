@@ -67,6 +67,7 @@ class Captures(fixture.Laboratory):
         raw = json.loads((out / "results.json").read_text())
         for origin, marker in (("ce", "3"), ("rust", "4")):
             raw["runs"][origin]["runtime"]["postgres"]["cluster_sha256"] = marker*64
+        raw["runs"]["rust"]["runtime"]["repository_host_key_sha256"] = "6"*64
         raw["runs"]["B"] = dict(phase="replay", started=False, errors=["startup failed"])
         (out / "results.json").write_bytes(ledger.encode(raw))
         self.assertFalse(compare.report(raw, out)["passed"])
@@ -166,12 +167,15 @@ class Isolation(Captures):
         del self.args_cli[-2:]
         self.audit()
 
-    def test_cluster_reuse_across_runs_cannot_hide_behind_new_container_ids(self):
+    def test_cluster_or_repository_reuse_cannot_hide_behind_new_container_ids(self):
         for origin in ("ce", "rust"):
             for previous in ("1", "2"):
                 def reuse(raw):
                     raw["runs"][origin]["runtime"]["postgres"]["cluster_sha256"] = previous*64
                 self.alter(1, "db_swap/results.json", reuse)
+        for digest in ("5"*64, "0"*64, "A"*64, True, None):
+            self.alter(1, "db_swap/results.json",
+                       lambda raw: raw["runs"]["rust"]["runtime"].update(repository_host_key_sha256=digest))
 
     def test_rehashed_identical_missing_extension_is_still_inconclusive(self):
         for i, directory in enumerate(self.roots[:2]):

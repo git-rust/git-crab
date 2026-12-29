@@ -111,6 +111,8 @@ class Laboratory(unittest.TestCase):
                                       metrics=dict(samples=100, failures=0))
                     if phase == "seed":
                         runs[name]["runtime"] = dict(receipt(name), workers=worker_receipt(name))
+                        if name == "rust":
+                            runs[name]["runtime"]["repository_host_key_sha256"] = "5"*64
                     if phase == "replay":
                         runs[name]["witness"] = copy_witness(name)
                     runs[name].update(target=name, performance=test_samples.Series().trial(n=100, target=name),
@@ -325,7 +327,7 @@ class Fixture(Laboratory):
                     self.assertIn("incomplete_evidence", status["blockers"])
 
     def test_passing_report_requires_both_origin_probes(self):
-        for mutation in ("omit", "swap", "worker", "history", "cluster", "server", "stale", "empty"):
+        for mutation in ("omit", "swap", "worker", "history", "cluster", "server", "stale", "empty", "repository"):
             def edited(*args):
                 self.child(*args)
                 path = self.out / "db_swap" / "results.json"
@@ -335,6 +337,8 @@ class Fixture(Laboratory):
                     del runs["rust"]["runtime"]
                 elif mutation == "cluster":
                     runs["rust"]["runtime"]["postgres"]["cluster_sha256"] = "1"*64
+                elif mutation == "repository":
+                    del runs["rust"]["runtime"]["repository_host_key_sha256"]
                 elif mutation == "server":
                     runs["rust"]["runtime"]["postgres"]["server_version_num"] = 170004
                 elif mutation == "stale":

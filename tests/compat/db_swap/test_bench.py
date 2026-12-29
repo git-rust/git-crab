@@ -1,4 +1,5 @@
 """Orchestration and safety checks. No Docker daemon or network required."""
+import base64
 import copy
 from email.message import Message
 import hashlib
@@ -474,6 +475,78 @@ class Regression(unittest.TestCase):
                  "mr.repeat": {"body": {"detailed_merge_status": "mergeable", "changes_count": "1",
                                         "user_notes_count": 1}}}
         self.assertEqual(compare._preparation({"cases": cases}), ["changes_count", "detailed_merge_status"])
+
+
+class NativeRepositories(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.repos = self.root / "repos"
+        self.key = self.repos / ".forge-ssh-host-key"
+        self.blob = b"\0\0\0\x0bssh-ed25519\0\0\0\x20" + bytes(range(32))
+        fingerprint = base64.b64encode(hashlib.sha256(self.blob).digest()).decode().rstrip("=")
+        self.line = f"SSH listening on 127.0.0.1:23456 (SHA256:{fingerprint})\n"
+        self.app = self.enterContext(patch.object(bench.smoke, "application"))
+        self.app.return_value.__enter__.side_effect = self.start
+        self.keygen = self.enterContext(patch.object(bench.subprocess, "run"))
+        self.keygen.return_value.stdout = b"ssh-ed25519 " + base64.b64encode(self.blob) + b"\n"
+        self.enterContext(patch.object(bench.runtime_probe, "native", return_value={}))
+        self.enterContext(patch.object(bench.runtime_probe, "workers", return_value={}))
+        self.tokens = self.enterContext(patch.object(client, "token_set"))
+        self.exercise = self.enterContext(patch.object(bench, "exercise"))
+        self.target = bench.record("seed")
+
+    def start(self):
+        (self.root / "app.log").write_text(self.line)
+        self.key.touch(mode=0o600)
+        return "http://127.0.0.1:23457", Mock()
+
+    def seed(self):
+        bench.rust_run(self.target, self.root, {}, self.root, 4, admin="synthetic")
+
+    def test_seed_records_only_the_verified_public_digest(self):
+        self.seed()
+        self.assertEqual(self.target["runtime"]["repository_host_key_sha256"], hashlib.sha256(self.blob).hexdigest())
+        self.assertNotIn("ssh-ed25519", json.dumps(self.target))
+        self.tokens.assert_called_once()
+        self.exercise.assert_called_once()
+
+    def test_existing_repository_blocks_seed_before_launch_but_allows_exchange_replay(self):
+        self.repos.mkdir()
+        with self.assertRaises(FileExistsError):
+            self.seed()
+        self.app.assert_not_called()
+        self.tokens.assert_not_called()
+        bench.rust_run(bench.record("replay"), self.root, {}, self.root, 4, credentials={})
+        self.exercise.assert_called_once()
+        self.keygen.assert_not_called()
+
+    def test_mismatched_host_key_blocks_credentials(self):
+        self.keygen.return_value.stdout = b"ssh-ed25519 " + base64.b64encode(self.blob[:-1]+b"x")
+        with self.assertRaises(ValueError):
+            self.seed()
+        self.tokens.assert_not_called()
+        self.exercise.assert_not_called()
+
+    def test_shared_key_is_rejected_before_public_key_derivation(self):
+        def link():
+            instance = self.start()
+            (self.root / "other-key").hardlink_to(self.key)
+            return instance
+        self.app.return_value.__enter__.side_effect = link
+        with self.assertRaises(ValueError):
+            self.seed()
+        self.keygen.assert_not_called()
+        self.tokens.assert_not_called()
+
+    def test_replacing_storage_during_the_workload_invalidates_its_proof(self):
+        def replace(*args):
+            previous = self.repos.rename(self.root / "previous")
+            self.repos.mkdir()
+            (previous / self.key.name).rename(self.key)
+        self.exercise.side_effect = replace
+        with self.assertRaises(ValueError):
+            self.seed()
+        self.assertNotIn("repository_host_key_sha256", self.target["runtime"])
 
 
 class ApplicationReadiness(unittest.TestCase):

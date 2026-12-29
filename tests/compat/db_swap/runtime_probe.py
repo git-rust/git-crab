@@ -1,8 +1,11 @@
-"""Measure runtime settings on the two fresh DB Swap origins before seeding."""
+"""Measure runtime settings on the two fresh DB Swap origins."""
+import base64
+import hashlib
 import json
 import os
 import re
 import socket
+import stat
 import subprocess
 import time
 
@@ -268,6 +271,28 @@ def separate(env, ce_run, ce, *, expected=None):
     if current == other:
         raise ValueError("shared PostgreSQL cluster")
     return current
+
+
+def repository_host_key(repos, created, env, port, startup):
+    """Match the native repository's public host key to its original SSH listener."""
+    directory = repos.lstat()
+    if not stat.S_ISDIR(directory.st_mode) or not os.path.samestat(directory, created):
+        raise ValueError("native repository directory changed")
+    key = repos / ".forge-ssh-host-key"
+    info = key.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+            or info.st_uid != os.getuid() or info.st_mode & 0o077):
+        raise ValueError("unowned or shared native host key")
+    public = subprocess.run(["ssh-keygen", "-y", "-P", "", "-f", key], env=env, stdin=subprocess.DEVNULL,
+                            capture_output=True, timeout=5, check=True).stdout.split()
+    if len(public) < 2 or public[0] != b"ssh-ed25519":
+        raise ValueError("missing native Ed25519 host key")
+    digest = hashlib.sha256(base64.b64decode(public[1], validate=True)).digest()
+    fingerprint = base64.b64encode(digest).decode("ascii").rstrip("=")
+    expected = f"SSH listening on 127.0.0.1:{port} (SHA256:{fingerprint})"
+    if [line for line in startup.splitlines() if line.startswith("SSH listening on ")] != [expected]:
+        raise ValueError("native repository and SSH listener disagree")
+    return digest.hex()
 
 
 def native(env, port, base, *, expected=None):
