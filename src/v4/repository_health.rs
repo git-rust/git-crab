@@ -2,6 +2,7 @@ use super::{issues, lifecycle, project_error, readable_repository};
 use crate::{
     App,
     access::{Permission, WebError, WebResult, internal, missing},
+    projects::FULL_REPACK_TIMESTAMP,
     push_access,
 };
 use axum::{
@@ -14,9 +15,11 @@ use chrono::{SecondsFormat, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
+    collections::HashMap,
+    ffi::OsStr,
     fs, io,
     path::Path as FsPath,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 #[derive(Deserialize)]
@@ -108,6 +111,19 @@ pub(super) async fn get(
     Ok(Json(report).into_response())
 }
 
+#[derive(Default)]
+struct Pack {
+    size: Option<u64>,
+    keep: bool,
+    cruft: bool,
+}
+
+fn lowercase_hex(name: &OsStr) -> bool {
+    name.as_encoded_bytes()
+        .iter()
+        .all(|&byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 // Measure bare Git files without following symlinks or counting the separate
 // wiki, LFS store and other GitCrab data kept alongside the object database.
 fn measure(root: &FsPath) -> io::Result<Value> {
@@ -116,8 +132,15 @@ fn measure(root: &FsPath) -> io::Result<Value> {
     let refs = root.join("refs");
     let objects = root.join("objects");
     let packs = objects.join("pack");
+    let cutoff = SystemTime::now() - Duration::from_secs(10 * 86_400);
+    let mut last_full_repack = None;
+    let mut pack_data: HashMap<_, Pack> = HashMap::new();
     let mut size = 0u64;
     let mut object_size = 0u64;
+    let mut stale_size = 0u64;
+    let mut keep_size = 0u64;
+    let mut stale_loose = 0u64;
+    let mut garbage = 0u64;
     let mut packed_size = 0u64;
     let mut loose_refs = 0u64;
     let mut loose_objects = 0u64;
@@ -155,35 +178,104 @@ fn measure(root: &FsPath) -> io::Result<Value> {
                 loose_refs += 1;
             } else if dir == root && name == "packed-refs" {
                 packed_size = meta.len();
-            } else if dir.starts_with(&objects) {
+            } else if dir == root && name == FULL_REPACK_TIMESTAMP {
+                let seconds = chrono::DateTime::<Utc>::from(meta.modified()?).timestamp();
+                last_full_repack = Some(json!({"seconds":seconds,"nanos":null}));
+            } else if dir == packs && name.as_encoded_bytes().starts_with(b"pack-") {
+                let path = FsPath::new(&name);
+                let Some(stem) = path.file_stem() else {
+                    continue;
+                };
+                let pack = pack_data.entry(stem.to_owned()).or_default();
+                match path.extension().and_then(OsStr::to_str) {
+                    Some("pack") => pack.size = Some(meta.len()),
+                    Some("rev") => reverse_indexes += 1,
+                    Some("mtimes") => pack.cruft = true,
+                    Some("keep") => pack.keep = true,
+                    _ => {}
+                }
+            } else if dir.parent() == Some(objects.as_path())
+                && dir
+                    .file_name()
+                    .is_some_and(|s| s.len() == 2 && lowercase_hex(s))
+            {
+                if !lowercase_hex(&name) {
+                    garbage += 1;
+                    continue;
+                }
+                loose_objects += 1;
                 object_size += meta.len();
-                if dir == packs {
-                    match FsPath::new(&name).extension().and_then(|ext| ext.to_str()) {
-                        Some("pack") => packfiles += 1,
-                        Some("rev") => reverse_indexes += 1,
-                        Some("mtimes") => cruft += 1,
-                        Some("keep") => kept += 1,
-                        _ => {}
-                    }
-                } else if dir.parent() == Some(objects.as_path())
-                    && dir.file_name().is_some_and(|s| s.len() == 2)
-                    && name.len() == 38
-                    && name.as_encoded_bytes().iter().all(u8::is_ascii_hexdigit)
-                {
-                    loose_objects += 1;
+                if meta.modified()? < cutoff {
+                    stale_loose += 1;
+                    stale_size += meta.len();
                 }
             }
         }
     }
+    // Only the pack itself contributes bytes. A keep marker takes precedence
+    // over the cruft marker even when both were encountered during the scan.
+    for pack in pack_data.into_values() {
+        let Some(bytes) = pack.size else { continue };
+        packfiles += 1;
+        object_size += bytes;
+        if pack.keep {
+            kept += 1;
+            keep_size += bytes;
+        } else if pack.cruft {
+            cruft += 1;
+            stale_size += bytes;
+        }
+    }
+    let recent_size = object_size - stale_size;
     Ok(json!({
         "size":size,
         "references":{"loose_count":loose_refs,"packed_size":packed_size,"reference_backend":backend},
         "objects":{"size":object_size,"loose_objects_count":loose_objects,"packfile_count":packfiles,
             "reverse_index_count":reverse_indexes,"cruft_count":cruft,"keep_count":kept,
-            "recent_size":null,"stale_size":null,"keep_size":null,"stale_loose_objects_count":null,
-            "loose_objects_garbage_count":null},
+            "recent_size":(recent_size != 0).then_some(recent_size),
+            "stale_size":(stale_size != 0).then_some(stale_size),
+            "keep_size":(keep_size != 0).then_some(keep_size),
+            "stale_loose_objects_count":(stale_loose != 0).then_some(stale_loose),
+            "loose_objects_garbage_count":(garbage != 0).then_some(garbage)},
         "commit_graph":null,"bitmap":null,"multi_pack_index":null,"multi_pack_index_bitmap":null,
-        "alternates":null,"last_full_repack":null,"is_object_pool":false,
+        "alternates":null,"last_full_repack":last_full_repack,"is_object_pool":false,
         "updated_at":Utc::now().to_rfc3339_opts(SecondsFormat::Millis,true)
     }))
+}
+
+#[test]
+fn health_distinguishes_recent_stale_and_kept_object_bytes() -> io::Result<()> {
+    let repo = tempfile::tempdir()?;
+    let root = repo.path();
+    let loose = root.join("objects/ab");
+    let pack = root.join("objects/pack");
+    fs::create_dir_all(&loose)?;
+    fs::create_dir_all(&pack)?;
+    let empty = measure(root)?;
+    assert_eq!(empty.get("last_full_repack"), Some(&Value::Null));
+    assert_eq!(empty["objects"].get("recent_size"), Some(&Value::Null));
+
+    fs::write(loose.join("a".repeat(38)), b"123")?;
+    let old = loose.join("b".repeat(38));
+    fs::write(&old, b"1234")?;
+    fs::File::open(old)?.set_modified(SystemTime::now() - Duration::from_secs(11 * 86_400))?;
+    fs::write(loose.join("tmp_obj"), b"ignored")?;
+    fs::write(pack.join("pack-a.pack"), b"12345")?;
+    fs::write(pack.join("pack-a.idx"), b"ignored")?;
+    fs::write(pack.join("pack-a.mtimes"), [])?;
+    fs::write(pack.join("pack-b.pack"), b"123456")?;
+    fs::write(pack.join("pack-b.mtimes"), [])?;
+    fs::write(pack.join("pack-b.keep"), [])?;
+    fs::File::create_new(root.join(FULL_REPACK_TIMESTAMP))?
+        .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000))?;
+    let report = measure(root)?;
+    let objects = &report["objects"];
+    assert_eq!(objects["size"], 18);
+    assert_eq!(objects["recent_size"], 9);
+    assert_eq!(objects["stale_size"], 9);
+    assert_eq!(objects["keep_size"], 6);
+    assert_eq!(objects["loose_objects_garbage_count"], 1);
+    assert_eq!(objects["stale_loose_objects_count"], 1);
+    assert_eq!(report["last_full_repack"]["seconds"], 1_700_000_000);
+    Ok(())
 }

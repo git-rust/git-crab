@@ -736,8 +736,15 @@ fn repository_health_requires_push_access_and_caches_a_rate_limited_report() {
                 .is_some_and(|size| size > 0)
         );
         assert!(report["references"]["loose_count"].is_u64());
-        assert_eq!(report["objects"].get("recent_size"), Some(&Value::Null));
-        assert_eq!(report.get("last_full_repack"), Some(&Value::Null));
+        assert_eq!(
+            report["references"]["reference_backend"],
+            "REFERENCE_BACKEND_FILES"
+        );
+        assert_eq!(report["objects"]["recent_size"], report["objects"]["size"]);
+        let repacked = report["last_full_repack"]["seconds"]
+            .as_i64()
+            .expect("repack timestamp");
+        assert!(repacked > 0);
         chrono::DateTime::parse_from_rfc3339(
             report["updated_at"].as_str().expect("report timestamp"),
         )
@@ -777,6 +784,11 @@ fn repository_health_requires_push_access_and_caches_a_rate_limited_report() {
         read(&path, owner, 404);
         let cached = read(&generate, owner, 200);
         assert_ne!(cached["updated_at"], fresh["updated_at"]);
+        assert_eq!(cached["last_full_repack"], report["last_full_repack"]);
+        assert_eq!(
+            cached["objects"]["recent_size"],
+            report["objects"]["recent_size"]
+        );
         assert_eq!(read(&generate, other, 200), cached);
         assert_eq!(
             get_error(base, &generate, owner, 429),

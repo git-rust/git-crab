@@ -12,6 +12,8 @@ use std::ffi::OsStr;
 use tokio::process::Command;
 use uuid::Uuid;
 
+pub(crate) const FULL_REPACK_TIMESTAMP: &str = ".gitaly-full-repack-timestamp";
+
 #[derive(Deserialize)]
 pub struct NewProject {
     name: String,
@@ -397,6 +399,10 @@ pub async fn create_for(app: &App, actor: &str, settings: &Creation) -> WebResul
             let initial = settings.readme.then_some(branch.as_str());
             crate::protection::branches::initialize_default(staging.path(), initial)?;
         }
+        // Gitaly starts the repack clock when it publishes a new repository.
+        tokio::fs::File::create_new(staging.path().join(FULL_REPACK_TIMESTAMP))
+            .await
+            .map_err(internal)?;
         tokio::fs::rename(staging.path(), &final_path)
             .await
             .map_err(internal)?;
