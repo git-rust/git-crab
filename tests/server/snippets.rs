@@ -1586,3 +1586,39 @@ fn project_snippet_invalid_actions_leave_content_unchanged() {
         "edited"
     );
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn project_snippet_raw_distinguishes_missing_ref_file_and_snippet() {
+    let dir = tempfile::tempdir().expect("test directory");
+    let db = Postgres::start(dir.path());
+    let (app, base) = serve(db.forge(), dir.path());
+    let owner = super::GitAccount::create(&db, dir.path(), &base, "owner");
+    let (collection, path) = private_snippet(super::Api::new(&base, &owner));
+    let check = |base: &str| {
+        let api = super::Api::new(base, &owner);
+        let files = format!("{path}/files");
+        assert_eq!(
+            api.expect("GET", &format!("{files}/main/a.txt/raw"), None, 200),
+            "changes"
+        );
+        for (target, message) in [
+            (
+                format!("{files}/absent/a.txt/raw"),
+                "404 Reference Not Found",
+            ),
+            (format!("{files}/main/absent.txt/raw"), "404 File Not Found"),
+            (format!("{collection}/100000/raw"), "404 Snippet Not Found"),
+        ] {
+            let error = api.expect("GET", &target, None, 404);
+            assert_eq!(
+                serde_json::from_str::<Value>(&error).expect("error body"),
+                json!({"message":message})
+            );
+        }
+    };
+    check(&base);
+    drop(app);
+    let (_app, base) = serve(db.forge(), dir.path());
+    check(&base);
+}

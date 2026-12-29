@@ -141,14 +141,6 @@ impl<'a> LookupScope<'a> {
         }
     }
 
-    fn read_error(self, error: WebError) -> WebError {
-        if self == Self::GlobalApi && error.0 == StatusCode::NOT_FOUND {
-            WebError(StatusCode::NOT_FOUND, "404 Snippet Not Found")
-        } else {
-            error
-        }
-    }
-
     async fn project(
         self,
         db: &mut PgConnection,
@@ -873,6 +865,14 @@ async fn remove_in(
     Ok(StatusCode::NO_CONTENT)
 }
 
+fn read_error(error: WebError, message: &'static str) -> WebError {
+    if error.0 == StatusCode::NOT_FOUND {
+        WebError(StatusCode::NOT_FOUND, message)
+    } else {
+        error
+    }
+}
+
 async fn show(
     State(app): State<App>,
     headers: HeaderMap,
@@ -884,7 +884,7 @@ async fn show(
     let scope = LookupScope::for_route(route.as_deref(), global.is_some());
     let (project, snippet) = lookup(&app, &actor, params.id, scope, Access::Read)
         .await
-        .map_err(|error| scope.read_error(error))?;
+        .map_err(|error| read_error(error, "404 Snippet Not Found"))?;
     Ok(Json(snippet.json(
         &app,
         project.as_ref().map(ProjectScope::location),
@@ -922,19 +922,27 @@ async fn download(
     let actor = viewer(app, headers).await?;
     let route = params.project_path();
     let scope = LookupScope::for_route(route.as_deref(), global);
+    let api = uri.path().starts_with("/api/v4/");
+    let failure = |error, message| {
+        if api {
+            read_error(error, message)
+        } else {
+            error
+        }
+    };
     let snippet = match lookup(app, &actor, params.id, scope, Access::Read).await {
-        Err(error)
-            if error.0 == StatusCode::NOT_FOUND
-                && actor.is_empty()
-                && !uri.path().starts_with("/api/v4/") =>
-        {
+        Err(error) if error.0 == StatusCode::NOT_FOUND && actor.is_empty() && !api => {
             // The raw route only needs its path after sign-in.
             return Ok(crate::sessions::redirect_to_login(
                 app,
                 &uri.path().parse().map_err(internal)?,
             ));
         }
-        result => result.map_err(|error| scope.read_error(error))?.1,
+        result => {
+            result
+                .map_err(|error| failure(error, "404 Snippet Not Found"))?
+                .1
+        }
     };
     let file = if per_file {
         Some(
@@ -962,13 +970,15 @@ async fn download(
                 )
                 .await?;
             if !status.success() {
-                return Err(missing());
+                return Err(failure(missing(), "404 Reference Not Found"));
             }
             sha
         }
-        _ => return Err(missing()),
+        _ => return Err(failure(missing(), "404 Reference Not Found")),
     };
-    let bytes = blob(&repo, commit, path).await?;
+    let bytes = blob(&repo, commit, path)
+        .await
+        .map_err(|error| failure(error, "404 File Not Found"))?;
     Ok((
         [
             (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
