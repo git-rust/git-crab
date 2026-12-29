@@ -730,6 +730,43 @@ with HTTP 200. Only the local process compares response bytes across
 restart. The review package contains projections. All six paired legs
 remain blocked until both engines and the transfer cases run.
 
+## Private review drafts and resource events (W04 and W05)
+
+Use `--drafts` with `rest_local.py` and `rest_tag_bindings.py`.
+Run `python3 -B scripts/compat.py run compat.benchmark.test_rest_drafts --timeout 90`
+for offline controls. The 15 routes have separate cases for the owner,
+Maintainer, Reporter, outsider and anonymous caller. Two private projects
+share an issue IID and an MR IID. The Reporter uses the encoded project
+path. This plan covers ordinary drafts without a diff position.
+
+Create identical draft text as three authors. Check each private list by
+ID and author without imposing an order. Test attempts to edit, delete
+or publish another author's draft and to substitute the other project.
+Edit one draft, delete another, publish one individually, then submit two
+together with a summary. Retry stale actions. Keep a new unpublished
+draft per author through restart.
+
+Read the MR and its comments independently. Compare the public count,
+stable IDs, parent, author and exact text before and after publication.
+An `alternate` difference records a visibility or identity mismatch.
+A separate `threads` difference records a mismatch in discussion state.
+The pinned CE `spec/requests/api/draft_notes_spec.rb` expects a resolvable
+discussion for a published draft without a position. A bulk summary is
+a plain note. Check these expectations even after a successful 204.
+
+Add and remove a label, close and reopen both parents and assign and
+remove an MR milestone. Verify each edit through a second reader.
+Use only event IDs returned by the five validated histories. Stop if a
+fixture cannot supply both transitions. Verify event detail against its
+collection and reject lookups in the other project. Check MR histories
+as complete lists, one-item pages in the observed order, empty tails
+and invalid page sizes. The existing issue list routes remain controls.
+
+The 247 initial requests end with 161 reads repeated after restart.
+Additional checks read the public notes, MR or event list on 51 initial
+steps and 33 restarted steps. Only verdicts enter the review package.
+No live CE comparison or transfer runs are implied.
+
 ## Merge request reviews and contextual commits (W05)
 
 Use `--approvals` with `rest_local.py` and `rest_tag_bindings.py`.
