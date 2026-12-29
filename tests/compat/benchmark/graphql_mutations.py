@@ -75,10 +75,16 @@ def mounts(tree):
     return {owner: calls[0][0] for owner, calls in entries.items() if len(calls) == 1 and calls[0][1]}
 
 
+def resolver(body):
+    lines = [node[1][2][0] for node in body
+             if node[0] == "def" and node[1][:2] == ["@ident", "resolve"]]
+    return lines[0] if len(lines) == 1 else None
+
+
 def declarations(repo, sources, entry):
     files = {ROOT: entry, **sources}
     paths = sorted(files)
-    found = {}
+    found, resolvers = {}, {}
     mounted = None
     for start in range(0, len(paths), 16):
         group = {p: files[p] for p in paths[start:start+16]}
@@ -94,8 +100,10 @@ def declarations(repo, sources, entry):
                 name = literal_name(body)
                 if name and owner.startswith("Mutations::"):
                     found[path] = (owner, *name)
+                    if line := resolver(body):
+                        resolvers[path] = line
     ledger.require(mounted, "no direct mounts")
-    return found, mounted
+    return found, mounted, resolvers
 
 
 def fields(schema):
@@ -117,14 +125,35 @@ def exact(field, name):
             and arg["name"] == "input" and arg["type"] == {"kind": "NON_NULL", "name": None, "ofType": expected})
 
 
-def propose(sources, roots, schema, declared, mounted, reviewed):
+def available(row, reviewed):
+    return (inventory.key(row) not in reviewed and row["routing_hint"] != "reviewed"
+            and row["suite"] == "T03" and row["disposition"] == "needs_review"
+            and not row["scenario_ids"] and not row["required_legs"] and row["exclusion"] is None)
+
+
+def method_source(path, source, key, methods, resolvers, reviewed):
+    name = path + "#resolve@1"
+    row = methods.get(name)
+    line = resolvers.get(path)
+    if (not line or not row or path + "#resolve@2" in methods
+            or source.get("target") != ["graphql_roots", key]
+            or source.get("ce_source") != path + "#L1"
+            or inventory.key(row) != ("ce_method", name) or not available(row, reviewed)
+            or row["domain"] != source["domain"] or row["ce_source"] != f"{path}#L{line}"):
+        return None
+    return row
+
+
+def propose(sources, roots, schema, declared, mounted, reviewed, *, methods=None, resolvers=None):
     owners = Counter(owner for owner, _, _ in declared.values())
     names = Counter(name for _, _, name in declared.values())
     proposals, evidence, skipped = [], [], Counter()
     for path, row in sorted(sources.items()):
-        if (inventory.key(row) in reviewed or row["routing_hint"] == "reviewed" or row["suite"] != "T03"
-                or row["disposition"] != "needs_review" or row["scenario_ids"] or row["required_legs"]
-                or row["exclusion"] is not None):
+        linked = (methods is not None and resolvers is not None and inventory.key(row) in reviewed
+                  and row["disposition"] == "linked" and row["routing_hint"] == "reviewed"
+                  and row["suite"] == "T03" and not row["scenario_ids"] and not row["required_legs"]
+                  and row["exclusion"] is None)
+        if not linked and not available(row, reviewed):
             skipped["reserved"] += 1
             continue
         if path not in declared:
@@ -146,29 +175,38 @@ def propose(sources, roots, schema, declared, mounted, reviewed):
             continue
         ledger.require(inventory.key(row) == ("ce_graphql", path) and inventory.key(target) == ("graphql_roots", key),
                        "inconsistent source binding")
-        patch = ui_bindings.proposal(row, disposition="linked", target=["graphql_roots", key])
+        source = row
+        location = dict(line=line)
+        if linked:
+            source = method_source(path, row, key, methods, resolvers, reviewed)
+            if source is None:
+                skipped["no_direct_resolver"] += 1
+                continue
+            location = dict(line=resolvers[path], graphql_name_line=line)
+        patch = ui_bindings.proposal(source, disposition="linked", target=["graphql_roots", key])
         proposals.append(patch)
-        evidence.append(dict(patch, owner=owner, line=line, ce_blob=row["ce_blob"], family=row["domain"],
+        evidence.append(dict(patch, owner=owner, **location, ce_blob=row["ce_blob"], family=row["domain"],
                              graphql_name=name, mount_line=mounted[owner], source_only=True,
                              schema_source=target["ce_source"], schema_blob=target["ce_blob"]))
     return proposals, evidence, skipped
 
 
 def run(args):
-    lock, prior, reviews, reviewed, rows = ruby_sources.draft(args, ("ce_graphql", "graphql_roots", "ce_library"))
+    lock, prior, reviews, reviewed, rows = ruby_sources.draft(args, ("ce_graphql", "graphql_roots", "ce_library", "ce_method"))
     pinned, validated, context = graphql_inventory.read_plan(args.scope, args.ce_source)
     schema = fields(context["schema"])
     ledger.require(lock == pinned and schema.keys() == {k for k in validated if k.startswith("Mutation.")},
                    "mutation register changed")
     files = rows["ce_graphql"]
     sources = {p: row for p, row in files.items() if p.startswith(DIRECTORY) and p.endswith(".rb")}
-    declared, mounted = declarations(args.ce_source, sources, files[ROOT])
+    declared, mounted, resolvers = declarations(args.ce_source, sources, files[ROOT])
     helper = rows["ce_library"][MOUNTER]
     blobs = ce_sources.blobs(args.ce_source, {MOUNTER: helper["ce_blob"]})
     (_, raw), = blobs
     ledger.require(raw.decode().splitlines()[14].strip() == "field mutation_class.graphql_name.underscore.to_sym,",
                    "changed mount helper")
-    patches, evidence, skipped = propose(sources, rows["graphql_roots"], schema, declared, mounted, reviewed)
+    patches, evidence, skipped = propose(sources, rows["graphql_roots"], schema, declared, mounted, reviewed,
+                                         methods=rows["ce_method"], resolvers=resolvers)
     return ruby_sources.publish(args, lock, prior, reviews, patches, evidence, skipped,
                                 mount_blob=files[ROOT]["ce_blob"], helper_blob=helper["ce_blob"],
                                 schema_sha256=graphql_inventory.CE_SOURCE, mutation_roots=len(schema),

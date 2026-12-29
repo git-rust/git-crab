@@ -117,8 +117,16 @@ Skip aliases, acronyms and unsupported naming conventions. Verify the
 field name, non-null input object and payload type against the pinned
 introspection and confirm the source and schema lines.
 
+On a subsequent draft the same command can propose a method link for
+an already linked mutation file. It rechecks the mount and schema against
+that exact target. Ripper must find a single direct instance definition of
+`resolve`. Its identifier line must equal the lexical `#resolve@1` source
+line and a second lexical definition disqualifies the file. The method and
+class must have the same domain. Review the recorded method, GraphQL name
+and mount lines. Dynamic dispatch and inherited methods remain unresolved.
+
 After review, rebuild F01 with the new reviews and the original scope
-as `--previous`. The diff should contain only the proposed file keys
+as `--previous`. The diff should contain only the proposed file or method keys
 under `remapped`. Keep all existing scenarios, profile bytes, roles and
 six required legs. This records source provenance, with zero requests,
 zero behavioral passes and no approval.
