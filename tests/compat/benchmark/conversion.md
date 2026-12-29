@@ -70,3 +70,54 @@ Use the [reverse inventory](reverse_inventory.md) to trace every reviewed migrat
 
 [Reconcile both directions](conversion_readiness.md) offline with the retained
 native preflight, synthetic controls and D02 receipts before preparing a clone.
+
+## Check imported CI history against the original round
+
+After a fresh forward import on a [verified private copy](conversion_stages.md#check-a-private-round-a-clone-before-conversion),
+retain the original round A receipt and the separate working directory
+from [the forward driver](../../../tools/e8/forward.sh). Keep these outside
+the checkout. No credentials, trace text or raw SQL rows belong in a PR.
+
+Capture the following digest independently while the output is quiescent.
+The existing CI checksum list omits the preflight, first import, retry and
+latest target SQL readback. The order and basenames here matter.
+
+```bash
+set -euo pipefail
+CI_SHA256=$(
+  cd "$E8_OUTPUT/ci" || exit 1
+  sha256sum SHA256SUMS preflight first retry target | sha256sum | cut -d' ' -f1
+)
+```
+
+With the retained digest, use the same source, binary, driver and attempt
+pins as for the original copy. Point `--forward` at its separate output root.
+
+```bash
+python3 -B tests/compat/benchmark/conversion_ci_links.py \
+  --source "$SOURCE_SHA" --binary "$BINARY_SHA256" --driver "$DRIVER_SHA" \
+  --attempt "$ATTEMPT_ID" --e8 "$ROUND_A_INPUT" "$ROUND_A_SHA256" \
+  --checkpoint "$CHECKPOINT_COPY" --forward "$E8_OUTPUT" --ci-sha256 "$CI_SHA256"
+python3 -B scripts/compat.py run compat.benchmark.test_conversion_ci_links --timeout 90
+```
+
+The reader rechecks the copy and matches its SQL dump digest, project,
+owner, marker and [CI pipeline export](../../../scripts/export-project-ci-history.sql)
+to the input used by [the CI driver](../../../tools/e8/forward-ci.sh).
+It reconstructs the [staged rows](../../../examples/e8_ci.rs). Each live
+trace must match its project, partition, pipeline, job, size and API digest.
+A pending archive worker must identify that same job in the fenced Redis
+schedule and in the normalized queue. No worker runs during verification.
+
+The first import must create 22 pipelines. Its retry must match each
+original pair of job IDs under the same pipeline. The SQL result in
+`ci/target` must reproduce all 44 job links, pipeline IIDs, commit IDs,
+trace digests and 22 archive digests. Check the original ZIPs, trace files,
+applicable retention codes and all 22 skipped Workhorse indexes retained in
+`ci/metadata`. Swapping two pipelines' job maps fails even if the counts,
+individual IDs and recomputed receipt digests agree.
+
+Exit 0 confirms these retained observations. Exit 2 rejects incomplete or
+inconsistent evidence. The reader does not access a database, run the
+importer, verify a live API or prove the origin of a capture. It gives no
+credit for either conversion, direct startup, queue execution or CE parity.
