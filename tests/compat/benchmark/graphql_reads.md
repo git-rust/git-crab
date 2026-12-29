@@ -115,3 +115,54 @@ To review alongside an existing disjoint draft, concatenate the two
 build](inventory.md) with the original routing decisions. Verify the diff
 and reconcile the combined profile with F06. Never replace a previous
 binding silently. If inputs or scope change, rebind evidence before use.
+
+## Exercise callout mutations after the read capture
+
+[graphql_callouts.py](graphql_callouts.py) first replays the original T03
+reads. Use the same variables and the same inventory, binary and scope
+receipts as above. Keep the new receipt separately for offline replay.
+
+```bash
+callouts=(
+  --scope "$SCOPE_DIR" --scope-receipt "$SCOPE_SHA256"
+  --ce-source "$CE_CHECKOUT" --graphql-module "$GRAPHQL_MODULE"
+  --inventory "$T03_LOCAL" --inventory-receipt "$T03_LOCAL_SHA256"
+  --reads "$OUT/t03-reads.json" --reads-receipt "$READS_SHA256"
+  --source-sha "$SOURCE_SHA" --binary-sha256 "$BINARY_SHA256"
+  --out "$OUT/t03-callouts.json"
+)
+python3 -B "$b/graphql_callouts.py" capture "${callouts[@]}" --binary "$FORGE_BIN" || test "$?" -eq 1
+python3 -B "$b/graphql_callouts.py" replay "${callouts[@]}" --receipt "$CALLOUTS_SHA256" || test "$?" -eq 1
+python3 -B scripts/compat.py run compat.benchmark.test_graphql_callouts --timeout 90
+```
+
+The driver uses a new private PostgreSQL 17 cluster, a loopback GitCrab
+and two distinct non-admin users. It validates all four projected CE
+documents and coerces each variable map with GraphQL.js. It authenticates
+both actors through REST, checks the candidate introspection digest and
+sends the three anonymous mutations without credentials. Each mutation
+attempt gets separate `getUser` requests for both users, including after a
+denial. The exact current user global ID must belong to that token.
+The shared create document also requires an ISO timestamp with an
+explicit time zone. The report stores normalized value digests and
+redacted errors. The `read_state` field identifies an exact empty list,
+one of the two expected features or an unexpected projection. An
+`invalid_feature` error stays distinct from a permission denial.
+
+| Request | Expected observation from the pinned CE source |
+| --- | --- |
+| `dismissUserCallout` | [Inline blame](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/app/assets/javascripts/blob/components/blob_header_viewer_switcher.vue#L131) appears once even after a retry. The [create spec](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/spec/requests/api/graphql/mutations/user_callouts/create_spec.rb#L28-36) checks the upper-case feature and dismissal time. |
+| `deleteUserCallout` | The [delete spec](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/spec/requests/api/graphql/mutations/users/callouts/delete_spec.rb#L29-74) requires isolation from another user's dismissal. Missing and unknown features return an explicit null callout and no errors. |
+| `DismissPipelineGraphCallout` | The [pipeline component](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/app/assets/javascripts/ci/pipeline_details/graph/graph_component_wrapper.vue#L33) passes `pipeline_needs_hover_tip` as a top-level variable. Its mutation only selects errors, so a fresh read checks persistence. |
+
+The extension records 12 mutation attempts (`writes`) and 26 reads.
+Together with the 32 previous requests the T03 chain reaches 70 local
+requests.
+The three documents add two distinct mutation roots. Reusing `getUser`
+leaves 978 operation IDs and 937 root IDs without an attempt. The
+`differences` labels identify the new mismatches. The failure count also
+includes all failures from the pinned read report. Exit 1 preserves these
+differences. An invalid receipt, missing fixture or incomplete capture
+blocks the run with exit 2. Schema and document diagnostics remain
+separate. No CE server, browser, subscription or transfer runs in this
+step. The six required legs remain blocked and receive zero votes.
