@@ -58,7 +58,7 @@ class Remote(unittest.TestCase):
             if missing:
                 self.assertFalse((root / "ssh-args").exists())
                 self.assertFalse((root / "benchmark.json").exists())
-                return
+                return None
             args = (root / "ssh-args").read_text().splitlines()
             for value in (str(base / "client"), "StrictHostKeyChecking=yes", "GlobalKnownHostsFile=/dev/null",
                           f"UserKnownHostsFile={base}/known_hosts", "HostKeyAlgorithms=ssh-ed25519", "root@192.0.2.1"):

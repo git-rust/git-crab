@@ -67,6 +67,7 @@ class Cleanup(unittest.TestCase):
                     firewall["instance_count"] -= 1
         else:
             self.assertEqual(item["instance_count"], 0)
+        return None
 
     def check(self, args=("--expired",), status=0):
         self.calls.clear()
