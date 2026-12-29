@@ -11,6 +11,7 @@ import inventory_evidence
 import ledger
 import publication
 import rollback_budgets
+import startup_export
 import swap_report
 
 
@@ -81,6 +82,8 @@ def markdown(summary):
         lines.extend(capacity_export.markdown(summary["capacity"]))
     if "conversion" in summary:
         lines.extend(conversion_export.markdown(summary["conversion"]))
+    if "startup" in summary:
+        lines.extend(startup_export.markdown(summary["startup"]))
     if "inventory" in summary:
         totals = summary["inventory"]["totals"]
         lines.extend(["", "## Source inventory", "",
@@ -158,6 +161,12 @@ def rebuild(args):
         summary.update(version=3, capacity=workload)
     if conversion is not None:
         summary.update(version=5 if "rollback" in diagnostics else 4, conversion=diagnostics)
+    startup = startup_export.rebuild(args)
+    if startup is not None:
+        complete = complete and startup["ready"]
+        summary.update(version=6, startup=startup, supported_subset_current=complete)
+        root["startup.csv"] = startup_export.table(startup)
+        artifacts["startup.csv"] = ledger.digest(root["startup.csv"])
     root.update({"compat_report.md": markdown(summary), "summary.json": ledger.encode(summary)})
     return root, groups, complete
 
@@ -185,6 +194,10 @@ def main(argv=None):
     cli.add_argument("--binary", required=True)
     cli.add_argument("--swap", required=True, type=Path)
     cli.add_argument("--swap-receipt", required=True)
+    cli.add_argument("--startup-ce-source", type=Path, help="local pinned CE source repository")
+    cli.add_argument("--startup-d02", type=Path, help="private D02 catalog directory")
+    cli.add_argument("--startup-d03", type=Path, help="private D03 startup report")
+    cli.add_argument("--startup-receipt", help="independent D02 and D03 five-file digest")
     cli.add_argument("--recovery", type=Path, help="private synthetic D07 record")
     cli.add_argument("--recovery-receipt")
     cli.add_argument("--capacity-plan", type=Path, help="frozen E8 v1 comparison plan")
@@ -200,7 +213,8 @@ def main(argv=None):
     try:
         root, groups, complete = rebuild(args)
         if args.mode == "write":
-            protected = (ledger.ROOT, args.ledger, args.scope, args.previous_ledger, args.previous_scope)
+            protected = (ledger.ROOT, args.ledger, args.scope, args.previous_ledger, args.previous_scope,
+                         args.startup_ce_source, args.startup_d02)
             ledger.require(not any(args.out.resolve().is_relative_to(p.resolve()) for p in protected if p),
                            "private output")
             write(args.out, root)

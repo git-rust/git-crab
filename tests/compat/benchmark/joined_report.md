@@ -59,6 +59,40 @@ review, inventory coverage and the other drivers require their own evidence.
 python3 -B scripts/compat.py run compat.benchmark.test_joined_report --timeout 90
 ```
 
+## Check startup intervals on empty schemas
+
+Supply all four inputs to replay the [D02 and D03 checks](schema_receiver.md)
+against the same GitCrab revision and binary as the HTTP ledger. Use local
+Git repositories with the pinned migration sources and the independently
+retained five-file receipt. This step reads Git objects offline.
+
+```bash
+startup=(--startup-ce-source "$CE_CHECKOUT" --startup-d02 "$D02_DIRECTORY"
+         --startup-d03 "$D03_FILE" --startup-receipt "$APPROVED_RECEIPT")
+check_transfer_evidence write "${startup[@]}"
+check_transfer_evidence verify "${startup[@]}"
+python3 -B scripts/compat.py run compat.benchmark.test_joined_startup --timeout 120
+```
+
+With these inputs, summary version 6 includes `startup`, the verified SQLx
+row count, the driver revision and the digest of `startup.csv`. The table
+keeps the native control and both CE DDL copies separate. Each interval
+starts on a monotonic clock just before launching GitCrab.
+`startup_ns` ends at the observation of a ready receiver or an exited process.
+`empty_list_read_ns` ends after the readiness check and a successful
+`GET /api/v4/projects` returning an empty list. A read may equal the
+observation interval at the clock's resolution. Durations must be positive
+signed 64-bit integers. Missing durations, reads after the observation and
+conflicting exit evidence return 2 even when the file digests agree.
+
+A repeated refusal returns 1 and retains both elapsed intervals. A refused
+receiver has no read time. Neither the native control nor successful reads
+on empty copies establish that populated data survived. Both direct rows in
+`transfer.csv` keep their read, write and downtime cells unverified. These
+trials have separate clocks, add zero behavioral votes and cannot establish
+a shared attempt with DB Swap. The receiver check verifies consistency of
+the retained records. It cannot authenticate their collection.
+
 ## Reconcile a complete source inventory
 
 Add `--inventory` to both commands to require [F01 source tables](scope_table.md)
