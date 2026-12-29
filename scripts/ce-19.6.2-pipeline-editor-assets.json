@@ -1,0 +1,18 @@
+{
+  "/assets/page_bundles/pipeline_editor-29fc943a0002301b10d9af334d51ef1d99a77817eadb3c8d8461dfeb5348577d.css": {
+    "bytes": 417,
+    "sha256": "29fc943a0002301b10d9af334d51ef1d99a77817eadb3c8d8461dfeb5348577d"
+  },
+  "/assets/webpack/empty-devops-md.1ccb3d3d.svg": {
+    "bytes": 1499,
+    "sha256": "38178fd123b8e20f93f4e38a1eb9b03f401ff388e01a3dfa5267bc195d1c5a23"
+  },
+  "/assets/webpack/pages.projects.ci.pipeline_editor.show.f528ba9a.chunk.js": {
+    "bytes": 242739,
+    "sha256": "59cd6f8a27e208ad18c13c65763d58e7fd59a6f1c366d3148a0afacf7dcb6cdf"
+  },
+  "/assets/webpack/rocket-launch-md.49ee2d2e.svg": {
+    "bytes": 2957,
+    "sha256": "55bf176e0033b64a4910bbcdcbf74c2d3f3c0ff3b211d6b796da66ca2f1278f0"
+  }
+}
