@@ -23,10 +23,22 @@ check_binding() (
             map({key:.[1],value:.[0]})|from_entries) |
         .exchange.ce_to_forge.direct.source_sha256=$ce[:64] |
         .exchange.forge_to_ce.direct.source_sha256=$forge[:64]' > A.json
+    # Conversion logs and reader output live alongside the sealed inputs.
+    mkdir reader
+    touch conversion.log partial.json reader/temp.tar
     e8_verify_checkpoint "$PWD" A.json
     cp SHA256SUMS original
     cp direct/SHA256SUMS direct/original
     local file
+    for file in ce/artifact-locks.json ./extra.tar forge-deliveries.json; do
+        [[ ! -e $file ]] || continue
+        touch "$file"
+        if e8_verify_checkpoint "$PWD" A.json 2>/dev/null; then
+            echo "Accepted a new unsealed input $file" >&2
+            exit 1
+        fi
+        mv "$file" reader/
+    done
     shopt -s nullglob
     for file in ./ce.tar ./forge.tar fence/queues direct/ce.sql direct/forge.sql forge-deliveries.json; do
         [[ -f $file ]] || continue

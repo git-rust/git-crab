@@ -504,13 +504,23 @@ e8_hash_checkpoint() (
 # A queue's jobs and scores can stay the same while its Redis counters change.
 # Bind both manifests to round A before trusting any locally recomputed hashes.
 e8_verify_checkpoint() {
-    local dir=$1
-    jq -se --rawfile files "$dir/SHA256SUMS" --rawfile sql "$dir/direct/SHA256SUMS" '
+    local dir=$1 members
+    # An added optional input such as ce/artifact-locks.json would otherwise
+    # be consumed even if neither manifest contained a digest for it.
+    members=$(
+        cd "$dir" || exit 1
+        local -a paths=(./*.tar ce/* fence/{queues,watermark})
+        if [[ -e forge-deliveries.json || -L forge-deliveries.json ]]; then
+            paths+=(forge-deliveries.json)
+        fi
+        jq -cn --args '$ARGS.positional|sort' "${paths[@]}"
+    ) || return 1
+    jq -se --argjson members "$members" --rawfile files "$dir/SHA256SUMS" --rawfile sql "$dir/direct/SHA256SUMS" '
         def matches($raw):
             all(.[]; type=="string" and test("^[0-9a-f]{64}$")) and
             ((to_entries|map(.value+"  "+.key)|sort)==($raw|split("\n")|map(select(length>0))|sort));
         select(length==1) | .[0].exchange as $e |
-        ($e.checkpoint.sha256 | has("./ce.tar") and has("./forge.tar") and has("./ce-registry.tar")
+        ($e.checkpoint.sha256 | keys==$members and has("./ce.tar") and has("./forge.tar") and has("./ce-registry.tar")
             and has("fence/queues") and has("fence/watermark") and matches($files)) and
         ({"ce.sql":$e.ce_to_forge.direct.source_sha256,
           "forge.sql":$e.forge_to_ce.direct.source_sha256} | matches($sql))' "$2" >/dev/null || {
