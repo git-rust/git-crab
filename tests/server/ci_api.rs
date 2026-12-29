@@ -1328,3 +1328,53 @@ excluded:
         }
     });
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn invalid_yaml_persists_failed_automatic_merge_request_pipelines() {
+    project("", |owner, _, p| {
+        let commits = format!("{p}/repository/commits");
+        owner.post(&commits, json!({
+            "branch":"topic", "start_branch":"main", "commit_message":"CI",
+            "actions":[{"action":"create","file_path":".gitlab-ci.yml","content":"invalid: yaml: [content\n"}]
+        }));
+        let mr = owner.post(
+            &format!("{p}/merge_requests"),
+            json!({
+                "source_branch":"topic", "target_branch":"main", "title":"Invalid CI"
+            }),
+        );
+        let list = format!("{p}/merge_requests/{}/pipelines", mr["iid"]);
+        let commit = owner.post(
+            &commits,
+            json!({
+                "branch":"topic","commit_message":"Push",
+                "actions":[{"action":"create","file_path":"sample","content":"updated"}]
+            }),
+        );
+        let rows = super::wait_for(15, "both failed pipelines", || {
+            let rows = owner.get(&format!("{p}/pipelines?sha={}", commit["id"]));
+            (rows.as_array()?.len() == 2).then_some(rows)
+        });
+        for source in ["merge_request_event", "push"] {
+            let pipeline = rows
+                .as_array()
+                .expect("failed pipelines")
+                .iter()
+                .find(|row| row["source"] == source)
+                .expect("source");
+            assert_eq!(pipeline["status"], "failed");
+            assert_eq!(pipeline["sha"], commit["id"]);
+            let detail = owner.get(&format!("{p}/pipelines/{}", pipeline["id"]));
+            assert!(
+                detail["yaml_errors"]
+                    .as_str()
+                    .is_some_and(|message| !message.is_empty())
+            );
+            if source == "merge_request_event" {
+                assert_eq!(owner.get(&list)[0]["id"], pipeline["id"]);
+            }
+        }
+        owner.expect("POST", &list, Some(json!({})), 400);
+    });
+}

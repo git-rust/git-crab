@@ -281,6 +281,7 @@ pub(crate) struct Revision<'a> {
 }
 
 pub(crate) struct MergeRequestPipeline {
+    pub automatic: bool,
     pub id: Uuid,
     pub reference: String,
     pub variables: BTreeMap<&'static str, String>,
@@ -627,8 +628,15 @@ async fn submit(
         }
     }
     Ok(match (source, config) {
-        (_, config @ Configuration::Ready(_))
-        | (PipelineSource::Schedule, config @ Configuration::Invalid(_)) => {
+        (_, config @ Configuration::Ready(_)) => {
+            TriggerResult::Started(insert(db, repo, &revision, config, source, None).await?)
+        }
+        // Automatic requests have no API caller to receive a validation error.
+        // Persist it as the failed pipeline shown on the merge request.
+        (_, config @ Configuration::Invalid(_))
+            if source == PipelineSource::Schedule
+                || merge_request.is_some_and(|mr| mr.automatic) =>
+        {
             TriggerResult::Started(insert(db, repo, &revision, config, source, None).await?)
         }
         (

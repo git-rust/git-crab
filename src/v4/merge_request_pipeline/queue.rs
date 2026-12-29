@@ -80,6 +80,7 @@ pub(crate) async fn enqueue_automatic(
 
 #[derive(sqlx::FromRow)]
 struct Work {
+    user_initiated: bool,
     target_project_id: Uuid,
     parent_fork_run: bool,
     merge_request_id: Uuid,
@@ -93,7 +94,7 @@ async fn run(app: &App, id: Uuid, project: Uuid, actor: String) -> WebResult<()>
     let _policy = pipeline_create::lock_policy(&repo).await?;
     let mut tx = app.db.begin().await.map_err(internal)?;
     let Some(work): Option<Work> = sqlx::query_as(
-        "SELECT q.target_project_id,q.merge_request_id,q.branch,q.sha,q.payload,
+        "SELECT q.target_project_id,q.merge_request_id,q.branch,q.sha,q.payload,q.user_initiated,
             q.target_project_id=q.project_id AND EXISTS(SELECT FROM review_sources f
                 WHERE f.review_id=q.merge_request_id AND f.source_project_id<>q.target_project_id) parent_fork_run
         FROM ci_merge_request_pipeline_requests q WHERE q.id=$1 AND q.finished_at IS NULL
@@ -154,6 +155,7 @@ async fn finish(
         work.target_project_id,
         work.merge_request_id,
         &work.sha,
+        !work.user_initiated,
     )
     .await?
     else {

@@ -173,7 +173,8 @@ pub(super) async fn submit(
             "Cannot create a pipeline for this merge request: no commits to build.",
         ));
     };
-    let Some(merge_request) = load(app, &mut tx, &repo, target_id, row.id, &head).await? else {
+    let Some(merge_request) = load(app, &mut tx, &repo, target_id, row.id, &head, false).await?
+    else {
         return Err(crate::access::WebError(
             StatusCode::METHOD_NOT_ALLOWED,
             "Cannot create a pipeline for this merge request: no commits to build.",
@@ -306,7 +307,7 @@ async fn on_source_revision(
     if !may_create(db, repo, repo.permission, Some(branch)).await? {
         return Ok(());
     }
-    if let Some(merge_request) = load(app, db, repo, target, review, head).await? {
+    if let Some(merge_request) = load(app, db, repo, target, review, head, true).await? {
         let result = launch(
             app,
             db,
@@ -448,6 +449,7 @@ async fn load(
     target: Uuid,
     review: Uuid,
     head: &str,
+    automatic: bool,
 ) -> WebResult<Option<MergeRequestPipeline>> {
     let metadata: Option<Metadata> = sqlx::query_as(concat!(
         "SELECT r.api_id,r.iid,r.title,r.description,r.assignee_name,r.milestone_title,r.labels,
@@ -564,6 +566,7 @@ async fn load(
     }
     Ok(Some(MergeRequestPipeline {
         id: review,
+        automatic,
         reference,
         variables,
     }))
