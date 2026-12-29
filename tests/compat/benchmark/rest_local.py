@@ -20,6 +20,7 @@ import rest_milestones as milestones
 import rest_boards as boards
 import rest_integrations as integrations
 import rest_variables as variables
+import rest_snippet_notes as conversations
 import rest_snippets as snippets
 import rest_schedules as schedules
 import rest_branches as adapter
@@ -253,7 +254,7 @@ def resource_reader(origin, credentials, users, contract):
     project = api(origin, owner, "/projects", dict(name="sample", path="sample", namespace_id=gid,
                   visibility="private", initialize_with_readme=contract in (milestones, schedules), auto_devops_enabled=False, **options))
     ids = dict(group=gid, project=project["id"])
-    if contract is snippets:
+    if contract in (snippets, conversations):
         ids.update({role: users[role] for role in snippets.USERS})
     if contract is schedules:
         ids["owner"] = users["owner"]
@@ -288,9 +289,9 @@ def resource_reader(origin, credentials, users, contract):
 def diagnostic(output, binary, *, tag_pages=False, unsigned=False, file_head=False,
                commit_statuses=False, markdown_uploads=False, group_uploads=False, badge_scope=False, label_scope=False,
                milestone_scope=False, board_scope=False, schedule_scope=False, integration_scope=False,
-               variable_scope=False, snippet_scope=False):
+               variable_scope=False, snippet_scope=False, note_scope=False):
     require(sum((tag_pages, unsigned, file_head, commit_statuses, markdown_uploads, group_uploads, badge_scope,
-                 label_scope, milestone_scope, board_scope, schedule_scope, integration_scope, variable_scope, snippet_scope)) <= 1)
+                 label_scope, milestone_scope, board_scope, schedule_scope, integration_scope, variable_scope, snippet_scope, note_scope)) <= 1)
     reader = files.read if file_head else refs.read if unsigned else tags.read if tag_pages else read
     tag_pages = tag_pages or unsigned
     env = {k: os.environ[k] for k in ("PATH", "LD_LIBRARY_PATH", "PGSHAREDIR") if k in os.environ}
@@ -316,7 +317,7 @@ def diagnostic(output, binary, *, tag_pages=False, unsigned=False, file_head=Fal
                 require(token and token not in credentials.values())
                 smoke.run(binary, "grant-instance-admin", variables.OPERATOR, env=env)
                 credentials["admin"] = token
-            choices = ((snippet_scope, snippets), (variable_scope, variables), (integration_scope, integrations),
+            choices = ((note_scope, conversations), (snippet_scope, snippets), (variable_scope, variables), (integration_scope, integrations),
                        (schedule_scope, schedules),
                        (board_scope, boards), (milestone_scope, milestones), (label_scope, labels), (badge_scope, badges))
             resource = next((module for selected, module in choices if selected), None)
@@ -371,6 +372,7 @@ def main():
     parser.add_argument("--source-sha", required=True)
     parser.add_argument("--binary-sha256", required=True)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--snippet-notes", action="store_true", help="check snippet discussions and awards")
     mode.add_argument("--snippet-files", action="store_true", help="check personal and project snippets")
     mode.add_argument("--ci-variables", action="store_true", help="check scoped CI variable lifecycles")
     mode.add_argument("--task-integrations", action="store_true", help="check task integrations and legacy service aliases")
@@ -394,7 +396,9 @@ def main():
     output = dict(format_version=1, request_plan_sha256=request_plan_sha256(),
                   mode="single_engine", stage="pins", outcome="blocked", routes=list(plan.ROUTES),
                   ce_sha=ledger.CE, paired=False, behavioral_passes=0, blocked_legs=list(ledger.LEGS))
-    if args.snippet_files:
+    if args.snippet_notes:
+        output.update(request_plan_sha256=conversations.digest(), mode=conversations.MODE, routes=list(conversations.ROUTES))
+    elif args.snippet_files:
         output.update(request_plan_sha256=snippets.digest(), mode=snippets.MODE, routes=list(snippets.ROUTES))
     elif args.ci_variables:
         output.update(request_plan_sha256=variables.digest(), mode=variables.MODE, routes=list(variables.ROUTES))
@@ -443,7 +447,9 @@ def main():
             files.check_ce(args.ce_source)
         if args.commit_statuses:
             statuses.check_ce(args.ce_source)
-        if args.snippet_files:
+        if args.snippet_notes:
+            conversations.check_ce(args.ce_source)
+        elif args.snippet_files:
             snippets.check_ce(args.ce_source)
         elif args.ci_variables:
             variables.check_ce(args.ce_source)
@@ -466,7 +472,7 @@ def main():
                    markdown_uploads=args.markdown_uploads, group_uploads=args.group_uploads, badge_scope=args.badges,
                    label_scope=args.labels, milestone_scope=args.milestones, board_scope=args.boards,
                    schedule_scope=args.schedules, integration_scope=args.task_integrations,
-                   variable_scope=args.ci_variables, snippet_scope=args.snippet_files)
+                   variable_scope=args.ci_variables, snippet_scope=args.snippet_files, note_scope=args.snippet_notes)
     except Exception as error:
         # Keep command lines, server logs, URLs and HTTP bodies in the disposable workspace.
         output["fault"] = type(error).__name__
