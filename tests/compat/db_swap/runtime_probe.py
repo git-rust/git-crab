@@ -105,9 +105,12 @@ def verify_workers(summary, origin):
     if not isinstance(summary, dict):
         raise ValueError("missing worker probe")
     if origin == "ce":
-        if (summary.keys() != {"processes", "concurrency", "queues"}
-                or not all(type(n) is int and n > 0 for n in summary.values())
-                or summary["concurrency"] < summary["processes"]):
+        counts = ("processes", "concurrency", "queues")
+        digest = summary.get("assignment_sha256")
+        if (summary.keys() != {*counts, "assignment_sha256"}
+                or not all(type(summary[k]) is int and summary[k] > 0 for k in counts)
+                or summary["concurrency"] < summary["processes"]
+                or not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest) or digest == "0"*64):
             raise ValueError("no usable Sidekiq capacity")
         return
     if (origin != "rust" or summary.keys() != {"sample_age", "lease_age", "heartbeats", "workload"}
@@ -141,7 +144,7 @@ def sidekiq(data):
         raise ValueError("missing Sidekiq registration")
     if not rows:
         return None
-    identities, queues, total = set(), set(), 0
+    identities, queues, assignments = set(), set(), []
     for row in rows:
         if not isinstance(row, dict):
             raise ValueError("invalid Sidekiq process")
@@ -154,8 +157,11 @@ def sidekiq(data):
             raise ValueError("invalid Sidekiq registration")
         identities.add((host, pid))
         queues.update(assigned)
-        total += limit
-    return dict(processes=len(rows), concurrency=total, queues=len(queues))
+        assignments.append((limit, assigned))
+    # Process registration order varies. Sidekiq can use strict priority within a process.
+    encoded = json.dumps(sorted(assignments), separators=(",", ":")).encode()
+    return dict(processes=len(rows), concurrency=sum(limit for limit, _ in assignments), queues=len(queues),
+                assignment_sha256=hashlib.sha256(encoded).hexdigest())
 
 
 def heartbeats(data):

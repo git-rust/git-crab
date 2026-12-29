@@ -98,6 +98,18 @@ are excluded from `runtime_sha256`. Distinct keys cannot establish physical
 separation of the underlying storage.
 
 The `runtime_sha256` comparison excludes the checked cluster identifiers.
+For CE, `runtime.workers.assignment_sha256` must match across completed
+runs. For example, assigning five threads to mail and twenty to imports
+in the first run, then reversing those capacities in the second, changes
+the digest despite equal totals. The probe sorts the list of
+`[concurrency, queues]` pairs by concurrency and then by queue list,
+retaining duplicates. It hashes the compact JSON array with ASCII escapes
+and no trailing newline. Process registration order can vary. Queue order
+within a process is significant because Sidekiq supports strict priority.
+The CE 19.6.2 endpoint omits queue weights and scheduling mode. Equal
+digests cannot establish equal scheduling or job delivery. Older summaries
+with counts alone require fresh captures.
+
 For GitCrab workers, it compares queue names, enabled flags and the
 `workload` summaries after checking both samples against the
 [readiness limits](lab.md#origin-readiness). Transfer limits must agree

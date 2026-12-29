@@ -165,7 +165,11 @@ a GitCrab queue in its starting state can trigger another sample.
 
 * CE must return registered processes from `/api/v4/sidekiq/process_metrics`.
   Require distinct host and PID pairs, positive concurrency, valid busy counts
-  and assigned queues. Keep only process, capacity and distinct queue counts.
+  and assigned queues. Keep process, capacity and distinct queue counts, plus
+  `assignment_sha256` for [repeatability review](lab_isolation.md). The digest
+  covers each process's concurrency and ordered queues. It excludes hostnames,
+  process IDs, start times and current busy counts. No queue names enter the
+  worker summary.
 * GitCrab must be serving with an active lease. Require a sample no more
   than five seconds old, lease age at most 30 seconds at sampling, and a
   successful cycle within the grace period of each queue in
