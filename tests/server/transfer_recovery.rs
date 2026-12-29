@@ -1,4 +1,4 @@
-use super::{GitAccount, Postgres, checked, request, serve, wait_for};
+use super::{GitAccount, Postgres, checked, request, request_with_headers, serve, wait_for};
 use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Write},
@@ -212,6 +212,27 @@ fn interrupted_transfer_rolls_back_and_retries_after_restart() {
         ],
     );
     assert_eq!(status, 200, "{body}");
+    // Inspect the first response before curl follows the old project path.
+    let (status, headers, body) = request_with_headers(
+        &base,
+        "/api/v4/projects/owner%2Fcode?license=true",
+        &["--header", &owner.private],
+        &root.join("redirect.headers"),
+    );
+    assert_eq!(status, 301);
+    let location = format!("{base}{project_path}?license=true");
+    let header = |name: &str| {
+        headers.lines().find_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            key.eq_ignore_ascii_case(name).then(|| value.trim())
+        })
+    };
+    assert_eq!(header("location"), Some(location.as_str()));
+    assert!(header("content-type").is_none());
+    assert_eq!(
+        body,
+        format!("This resource has been moved permanently to {location}")
+    );
     // The old path redirects to the new one, as python-gitlab did.
     let (status, body) = request(
         &base,

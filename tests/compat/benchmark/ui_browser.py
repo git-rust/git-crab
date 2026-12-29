@@ -11,6 +11,8 @@ import sys
 import tempfile
 from urllib.parse import urlsplit
 
+import ui_topic as topic
+
 TESTS = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(TESTS / "visual"), str(TESTS)]
 
@@ -235,7 +237,23 @@ def probe(ctx, base, case, size, locale, out, blocked):
     return row | counts | {"blocked": len(blocked)}
 
 
-def run(out, clients):
+def run_topics(browser, base, clients, out, ids, source):
+    results = []
+    controls = []
+    for client in clients:
+        blocked = set()
+        ctx = capture.context(browser, client["viewport"], True, client["locale"])
+        try:
+            capture.restrict_network(ctx, base, blocked)
+            rows, control = topic.probe(ctx, base, ids, client, blocked, capture, out, source)
+            results.extend(rows)
+            controls.append(control)
+        finally:
+            ctx.close()
+    return dict(observations=results, controls=controls)
+
+
+def run(out, clients, *, topic_source=None):
     for key in list(os.environ):
         if key.startswith(("FORGE_", "GIT_", "PG", "QA_")) and key not in {
             "PGSHAREDIR",
@@ -264,13 +282,34 @@ def run(out, clients):
         root = Path(tmp)
         with smoke.cluster(root, env) as db:
             env["DATABASE_URL"] = db
-            data = create(root, env)
+            if topic_source is None:
+                data = create(root, env)
+            else:
+                token = (
+                    smoke.run(smoke.BINARY, "create-user", topic.OWNER, env=env)
+                    .stdout.decode()
+                    .strip()
+                )
             with (
                 smoke.application(root, env, with_process=True) as (base, proc),
                 sync_playwright() as pw,
             ):
                 if digest(f"/proc/{proc.pid}/exe") != runtime["binary_sha256"]:
                     raise ValueError("unidentified server")
+                if topic_source is not None:
+                    owner = dict(base=base, token=token, no_redirects=True)
+                    ids = topic.seed(
+                        lambda payload: fixture.api(owner, "/projects", "POST", payload)
+                    )
+                    browser = capture.launch(pw, base, True)
+                    try:
+                        runtime["chromium"] = browser.version
+                        return dict(
+                            runtime=runtime,
+                            **run_topics(browser, base, clients, out, ids, topic_source),
+                        )
+                    finally:
+                        browser.close()
                 people, cases = seed(data, base)
                 browser = capture.launch(pw, base, True)
                 runtime["chromium"] = browser.version

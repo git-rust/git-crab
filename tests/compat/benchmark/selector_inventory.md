@@ -36,9 +36,19 @@ source SHA **or** binary digest makes the run historical. Unrelated files are ig
 | `users.json` | Exactly one W01 sidecar, `review.jsonl` or `user-routes.jsonl`. Verify the local plan and profile digests, then join each case and stage. |
 | `content.json`, `reviews.json` | Cross-check the review with case routes and hashed profile. Match each stage or step. |
 | `packages.json`, `releases.json` | Resolve each operation through its contract and compare with review IDs. A record without a release stage needs a single planned step. |
+| `rest.json`, `rest-<label>.json` | [T02 repository reads](rest.md). Check the ten exact IDs, 55 ordered calls before restart and 55 after it. Validate the role, path or numeric ID, step, HTTP status and difference markers for each call. |
 | `wiki.json` | The legacy report omitted driver cleanliness. Only the pinned implementation's saved detail and POST status fields contribute calls. A page count or search duration alone cannot. Keep the Git selector separate. |
 | `projects.json`, `planning.json`, `pipelines.json`, `runner.json`, `effects.json`, `admin.json`, `oci.json` | Match unique step selectors to explicit REST IDs in `requested_routes`. Exclude non-HTTP queue counts and separately record extensions. |
 | `oci-control.json` | The Distribution control carries no REST step bindings. Keep the file digest for provenance. |
+
+T02 version 1 pins the ordered request and assertion plan. Unversioned reports
+are accepted only from the reviewed driver revisions `da682601` and `af47d8ef`
+and indexed as version 0. A missing response invalidates the batch. A received
+response with a failed assertion remains a call marked `local_difference`.
+Report metadata includes the number of such calls and `restart_unchanged`.
+The driver compares full responses, so the restart can differ even when the
+exported markers agree. T02 is optional so earlier indexes without these
+reports keep their original bytes and absent module lists.
 
 Use the same F01 plan when a driver supplies an inventory binding. A different
 revision of the inventory compiler is allowed when it produced identical plan bytes.

@@ -13,6 +13,8 @@ import ledger
 import rest
 import selector_inventory_formats as adapters
 
+# Keep indexes without optional diagnostics reproducible byte for byte.
+OPTIONAL_MODULES = {"rest": "W03"}
 MODULES = {
     "users": "W01",
     "projects": "W02",
@@ -145,10 +147,11 @@ def collect(routes, root, source, binary):
     unknown = []
     controls = []
     extensions = []
+    supported = MODULES | OPTIONAL_MODULES
     for path in sorted(root.glob("*.json")):
         name = path.name
         module = name.split("-")[0].removesuffix(".json")
-        if module not in MODULES:
+        if module not in supported:
             continue
         ledger.require(
             re.fullmatch(r"[a-z0-9]+(?:-[a-zA-Z0-9_.]+)*\.json", name), "invalid module label"
@@ -174,7 +177,7 @@ def collect(routes, root, source, binary):
         info = dict(
             name=name,
             module=module,
-            domain=MODULES[module],
+            domain=supported[module],
             current=current,
             sha256=digest,
             **revision,
@@ -198,6 +201,10 @@ def collect(routes, root, source, binary):
             info.update(
                 implementation_sha256=data["implementation_sha256"], driver_cleanliness="unrecorded"
             )
+        if module == "rest":
+            info.update(format_version=data.get("format_version", 0), request_plan_sha256=adapters.REST_PLAN,
+                        local_differences=sum(row["local_difference"] for row in parsed["steps"]),
+                        restart_unchanged=data["unchanged"])
         reports.append(info)
         for key in sorted(parsed["declared"]):
             by_key[key].append((module, current, "declared"))

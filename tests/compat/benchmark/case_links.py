@@ -65,6 +65,9 @@ def direct(module, data, calls):
                        "changed direct binding")
         if route in SUPPLEMENTAL.get(module, ()):
             continue
+        if module == "projects" and selector in ("null.put", "null.readback"):
+            # CE null semantics remain unconfirmed. The report's review flag is outside the plan pin.
+            continue
         if module == "runner":
             role = runner_actor(role, route)
         if module == "pipelines" and selector.startswith("fire."):
@@ -72,7 +75,10 @@ def direct(module, data, calls):
             role = "trigger-token"
         kind = "write"
         if route.startswith("GET ") or route in ("POST /projects/:id/ci/lint", "POST /runners/verify"):
-            kind = "readback" if selector.startswith("restart.") else "read"
+            readback = (selector.startswith("restart.")
+                        or (module == "projects" and selector.endswith(".readback"))
+                        or (module == "runner" and selector in ("recovered", "recovered-prefix")))
+            kind = "readback" if readback else "read"
         name = f"{domain.lower()}.{selector}"
         profile.append(dict(case_id=name, domain=domain, config=config, data_state=state,
                             client="rest-v4", role=role, driver="contract", legs=list(ledger.LEGS),

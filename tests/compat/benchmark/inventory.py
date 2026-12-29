@@ -8,7 +8,7 @@ import json
 import re
 import subprocess
 import sys
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import Path
 
 import ce_sources as ce
@@ -211,7 +211,7 @@ def review(row, updates, entries):
     if "domain" in updates:
         if not re.fullmatch("W(?:0[1-9]|1[01]|07R|08O)|D0[1-7]", updates["domain"]):
             raise ValueError("invalid reviewed domain")
-        row["routing_hint"] = "reviewed"
+        updates = {**updates, "routing_hint": "reviewed"}
     for key in ("scenario_ids", "clients", "roles", "data_states"):
         if key in updates:
             vals = updates[key]
@@ -266,11 +266,10 @@ def review(row, updates, entries):
     }:
         raise ValueError("non-executable row cannot specify cases")
     if "disposition" in updates:
-        updates = {
-            **updates,
-            "routing_hint": "reviewed",
-            "required_legs": LEGS if state == "required" else [],
-        }
+        updates = {**updates, "required_legs": LEGS if state == "required" else []}
+        # A scenario binding cannot resolve an unclassified owner.
+        if state != "required":
+            updates["routing_hint"] = "reviewed"
     if "flag_review" in updates:
         note = updates["flag_review"]
         flag = row.get("flag", {})
@@ -364,6 +363,8 @@ def freeze(target, rows, revision, inputs):
     dispositions = Counter()
     required = set()
     links = Counter()
+    documents = []
+    operations = defaultdict(list)
     digest = hashlib.sha256()
     seen = set()
     with (target / "inventory.jsonl").open("xb") as stream:
@@ -376,8 +377,18 @@ def freeze(target, rows, revision, inputs):
             dispositions[state] += 1
             if state == "required":
                 required.add(key(row))
+                if row["kind"] == "graphql_operations":
+                    path = row["ce_source"].partition("#")[0]
+                    operations[path].append(row)
             elif state == "linked":
-                links[tuple(row["target"])] += 1
+                if (
+                    row["kind"] in {"ce_frontend", "ce_graphql"}
+                    and row["id"].endswith(".graphql")
+                    and row["target"][0] == "graphql_operations"
+                ):
+                    documents.append(row)
+                else:
+                    links[tuple(row["target"])] += 1
             failures.update(blockers(row))
             if "e8_assignment" in row:
                 assigned[row["kind"]] += 1
@@ -387,6 +398,17 @@ def freeze(target, rows, revision, inputs):
     for target_key, amount in links.items():
         if target_key not in required:
             failures["broken_link"] += amount
+    for source in documents:
+        declared = operations[source["id"]]
+        if (
+            len(declared) != 1
+            or key(declared[0]) != tuple(source["target"])
+            or declared[0]["domain"] != source["domain"]
+            or declared[0].get("document_mentions_client") is not False
+            or not source.get("ce_blob")
+            or declared[0].get("ce_blob") != source["ce_blob"]
+        ):
+            failures["broken_link"] += 1
     if not seen:
         raise ValueError("empty inventory")
     lock = {

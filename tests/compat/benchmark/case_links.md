@@ -59,6 +59,12 @@ include an observed status or returned field in that digest. The index must
 reproduce each selector and method/path in the same order. Only actual calls
 become proposals. Duration, status and response fidelity require further review.
 
+W02 keeps `null.put` and `null.readback` in the pinned plan and selector
+index. Both stay out of proposed cases until CE confirms the effect of a
+null setting. Editing the report's `review` field cannot change this decision.
+The other observed project reads ending in `.readback` check state after a
+write attempt and use the `readback` step kind.
+
 W07 trigger requests use the token in the request body. Their role in the
 profile is `trigger-token`. Pipeline job reads and hook setup issue calls
 remain with their W07R and W04 owners. Receiver, queue and Git events stay
@@ -74,6 +80,11 @@ Runner or job credentials. Check the method and path to distinguish these
 actors from project users. Keep job claims as writes even when a particular
 poll returns no work. The inert fixture exercises the protocol only. It
 provides no evidence of an official Runner executing a job.
+
+The GitCrab restart between assignment and resume occurs before the first
+verification phase. The `recovered` job state and `recovered-prefix` trace
+checks are readbacks across that restart. Neither proves a restored read
+after a transfer.
 
 ### Review older wiki and settings reports
 

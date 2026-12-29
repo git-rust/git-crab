@@ -38,7 +38,7 @@ def row(qid=1, note=None):
 
 def simulate(index, address=smtp.MEMBER):
     handler = smtp.Handler.__new__(smtp.Handler)
-    handler.server = SimpleNamespace(items=Queue(), index=index)
+    handler.server = SimpleNamespace(items=Queue(), index=index, replies=smtp.REPLIES)
     data = (f"ehlo w10.invalid\r\nmail FROM:<{smtp.SENDER}>\r\nrcpt TO:<{address}>\r\ndata\r\n").encode()
     data += raw().replace(b"\n", b"\r\n") + b".\r\n"
     if index == 0:

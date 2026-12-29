@@ -67,7 +67,9 @@ def run(args, scratch):
         bench.rust_run(target, native, env, work, args.samples, admin=admin)
     if driver.check_sources(args, safe, {}) is not None:
         raise ValueError("changed inputs")
+    driver.save(args.out / "runtime.json", target["runtime"])
     result = assess(target, args.samples)
+    result["runtime_sha256"] = driver.digest(args.out / "runtime.json")
     if "performance" in target:
         path = args.out / "samples.json"
         driver.save(path, target["performance"])

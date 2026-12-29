@@ -11,7 +11,7 @@ use std::process::Stdio;
 
 use crate::{
     App,
-    access::{WebResult, internal},
+    access::{Permission, WebError, WebResult, internal},
     projects::git,
     repository::{LIST_LIMIT, Repo, clean_path},
     v4::{bad_request, compare::object_view, refs::write},
@@ -169,7 +169,16 @@ pub(in crate::v4) async fn change(
         file_path: path.clone(),
         file: edit.file,
     }];
-    publish(&app, &headers, &id, edit.commit, actions, None).await?;
+    publish(
+        &app,
+        &headers,
+        &id,
+        edit.commit,
+        actions,
+        None,
+        method == Method::POST,
+    )
+    .await?;
     if method == Method::DELETE {
         return Ok(StatusCode::NO_CONTENT.into_response());
     }
@@ -187,7 +196,7 @@ pub(in crate::v4) async fn batch(
     Path(id): Path<String>,
     crate::v4::input::NestedInput(input): crate::v4::input::NestedInput<Batch>,
 ) -> WebResult<Response> {
-    let (repo, sha) = publish_batch(&app, &headers, &id, input).await?;
+    let (repo, sha) = publish_actions(&app, &headers, &id, input, true).await?;
     commit_response(repo, sha, StatusCode::CREATED).await
 }
 
@@ -229,7 +238,7 @@ pub(in crate::v4) async fn submodule(
             execute_filemode: None,
         },
     }];
-    let (repo, sha) = publish(&app, &headers, &id, edit, actions, None).await?;
+    let (repo, sha) = publish(&app, &headers, &id, edit, actions, None, false).await?;
     commit_response(repo, sha, StatusCode::OK).await
 }
 
@@ -247,10 +256,29 @@ pub(in crate::v4) async fn publish_batch(
     id: &str,
     input: Batch,
 ) -> WebResult<(Repo, String)> {
+    publish_actions(app, headers, id, input, false).await
+}
+
+async fn publish_actions(
+    app: &App,
+    headers: &HeaderMap,
+    id: &str,
+    input: Batch,
+    api_create: bool,
+) -> WebResult<(Repo, String)> {
     if input.actions.is_empty() || input.actions.len() > 128 {
         return Err(bad_request("Expected 1 to 128 file actions"));
     }
-    publish(app, headers, id, input.commit, input.actions, None).await
+    publish(
+        app,
+        headers,
+        id,
+        input.commit,
+        input.actions,
+        None,
+        api_create,
+    )
+    .await
 }
 
 async fn publish(
@@ -260,8 +288,27 @@ async fn publish(
     edit: CommitInput,
     actions: Vec<Action>,
     expected_head: Option<&str>,
+    api_create: bool,
 ) -> WebResult<(Repo, String)> {
-    let (_, repo, token) = write::writable(app, headers, id).await?;
+    // A public reader need not be a member. Only refine the initial denial
+    // for the two creation endpoints, never a missing branch or file.
+    let (_, repo, token) = match write::writable(app, headers, id).await {
+        Err(error) if api_create && error.0 == StatusCode::NOT_FOUND => {
+            if let Ok((project, repo)) =
+                crate::v4::readable_repository_for_route(app, headers, id, false).await
+                && project.visibility == "public"
+                && project.code_visible()
+                && repo.permission < Permission::Write
+            {
+                return Err(WebError(
+                    StatusCode::FORBIDDEN,
+                    "403 Forbidden - You are not allowed to push into this branch",
+                ));
+            }
+            return Err(error);
+        }
+        result => result?,
+    };
     validate_commit(
         &edit.commit_message,
         edit.author_name.as_deref(),
@@ -607,6 +654,15 @@ async fn publish_change(
             execute_filemode: None,
         },
     };
-    publish(app, headers, project, edit, vec![action], expected_head).await?;
+    publish(
+        app,
+        headers,
+        project,
+        edit,
+        vec![action],
+        expected_head,
+        false,
+    )
+    .await?;
     Ok(())
 }

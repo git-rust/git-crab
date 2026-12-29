@@ -2,6 +2,7 @@
 
 import http.client
 from pathlib import Path
+import socket
 import tempfile
 
 import ledger
@@ -66,6 +67,18 @@ class Client:
         finally:
             connection.close()
 
+    def disconnect_transfer(self, pid, namespace):
+        ledger.require(d.positive(pid) and d.positive(namespace), "numeric transfer IDs required")
+        port = client.endpoint(self.origin)
+        headers = {"PRIVATE-TOKEN": self.tokens["owner"], "Content-Type": "application/json"}
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
+        try:
+            conn.request("PUT", f"/api/v4/projects/{pid}/transfer", ledger.encode({"namespace": namespace}), headers)
+            # Wait until the server starts responding, then abandon the unread HTTP response.
+            ledger.require(conn.sock.recv(1, socket.MSG_PEEK) == b"H", "missing response start")
+        finally:
+            conn.close()
+
     def push(self):
         path = self.root / "repo"
         path.mkdir()
@@ -99,7 +112,54 @@ class Client:
         ledger.hexadecimal(commit, 40)
         return start, commit
 
-    def clone(self, path, image=None):
+    def fetch_lfs(self, repo, env, path, wrong_lfs):
+        git = local.git_ops
+        ledger.require(
+            path in (*d.PATHS, d.FORK) and (not wrong_lfs or path == d.FORK),
+            "unknown LFS repository",
+        )
+        remote = git._local(repo, env, "remote", "get-url", "origin").decode().strip()
+        ledger.require(remote == git._remote(self.base, path), "unexpected clone origin")
+        target = git._remote(self.base, d.FINAL if wrong_lfs else path) + "/info/lfs"
+        # The negative control changes one fetch without rewriting the clone's origin.
+        config = ("-c", "lfs.url=" + target) if wrong_lfs else ()
+        settings = git._local(repo, env, *config, "lfs", "env").decode().splitlines()
+        endpoints = [
+            line.split()[0].removeprefix("Endpoint=")
+            for line in settings
+            if line.startswith("Endpoint=")
+        ]
+        ledger.require(endpoints == [target], "unexpected LFS endpoint")
+        selected = endpoints[0].removeprefix(self.base + "/").removesuffix(".git/info/lfs")
+
+        oid = ledger.digest(d.BLOB)
+        obj = repo / ".git" / "lfs" / "objects" / oid[:2] / oid[2:4] / oid
+        ledger.require(not obj.exists() and not obj.is_symlink(), "warm LFS object")
+        helper = (
+            '!f() { if [ "$1" = get ]; then printf "username=%s\\npassword=%s\\n" '
+            '"$LFS_USER" "$LFS_TOKEN"; fi; }; f'
+        )
+        credentials = dict(
+            GIT_CONFIG_COUNT="1",
+            GIT_CONFIG_KEY_0=f"credential.{self.base}.helper",
+            GIT_CONFIG_VALUE_0=helper,
+            LFS_USER=local.OWNER,
+            LFS_TOKEN=self.tokens["owner"],
+            GIT_ALLOW_PROTOCOL="http",
+        )
+        client.endpoint(self.origin)
+        fetch = git._git(repo, env | credentials, *config, "lfs", "fetch", "origin", "HEAD")
+        result = dict(
+            repository=selected, fetch=fetch.returncode, fsck=None, size=None, sha256=None
+        )
+        if fetch.returncode == 0 and not obj.is_symlink() and obj.is_file():
+            result["size"] = obj.stat().st_size
+            if result["size"] == len(d.BLOB):
+                result["sha256"] = ledger.digest(obj.read_bytes())
+            result["fsck"] = git._git(repo, env, "lfs", "fsck", "--objects", "HEAD").returncode
+        return result
+
+    def clone(self, path, image=None, *, lfs_head=None, wrong_lfs=False):
         ledger.require(
             path in (*d.PATHS, d.FORK) and (image is None or d.upload_path(image)),
             "unknown repository",
@@ -128,8 +188,11 @@ class Client:
 
             if image:
                 return dict(sha256=ledger.digest(read("show", "HEAD:" + image)), path=image)
-            return dict(
+            snapshot = dict(
                 head=read("rev-parse", "HEAD").decode("ascii").strip(),
                 content_sha256=ledger.digest(read("show", "HEAD:proof.txt")),
                 pointer=read("show", "HEAD:proof.bin") == d.POINTER,
             )
+            if lfs_head is not None and snapshot["head"] == lfs_head and snapshot["pointer"]:
+                snapshot["lfs"] = self.fetch_lfs(root / "copy", env, path, wrong_lfs)
+            return snapshot

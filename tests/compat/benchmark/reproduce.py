@@ -76,7 +76,8 @@ def inspect(spec, scope, rules, label):
 def normalize(summary):
     """Verify each run-bound reference locally before removing it from the cross-run projection."""
     data = ledger.decode(ledger.encode(summary))
-    del data["receipt"], data["lock_sha256"]
+    # compare() requires distinct verified run IDs but identical environment fields.
+    del data["receipt"], data["lock_sha256"], data["provenance"]["run_id"]
     series = data["performance"]
     if isinstance(series, dict):
         del series["receipt"], series["lock"]

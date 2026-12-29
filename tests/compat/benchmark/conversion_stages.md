@@ -1,0 +1,266 @@
+# Read direct and converted evidence side by side
+
+Use this offline diagnostic after [conversion preflight](conversion_readiness.md).
+It does not invoke a converter, modify a checkpoint, or grant permission to start
+either replay. Use the original private results from the [direct DB Swap](swap_report.md)
+and an E8 raw input from the same GitCrab release build. Retain the SHA-256
+of each file independently at capture. Each driver must retain its own CE
+image pin, checkpoint and fixture. A common revision does not imply a common run.
+
+```bash
+python3 -B tests/compat/benchmark/conversion_stages.py \
+  --source "$SOURCE_SHA" --binary "$BINARY_SHA256" \
+  --swap "$SWAP_RESULTS" "$SWAP_RECEIPT" \
+  --e8 "$E8_INPUT" "$E8_RECEIPT" --out "$NEW_PRIVATE_FILE"
+python3 -B scripts/compat.py run compat.benchmark.test_conversion_stages --timeout 90
+```
+
+For E8 use the original `results/input.json` after round A or the
+`results/final.json` from the [resumed workflow](../../../tools/e8/resume.sh).
+Use the latter only if the run reached that stage. An A-only capture has no
+converted B and the initial subset is insufficient. Supply the executable
+digest and clean source commit independently of both reports.
+
+| Record | Source and meaning |
+| --- | --- |
+| `direct_b` | GitCrab startup and diagnostics on CE data from DB Swap |
+| `direct_c` | Rails readiness, mandatory probes and replay gates from DB Swap |
+| `migration_only` | The two independent E8 restore diagnostics on SQL copies |
+| `converted_forward` | CE to GitCrab converter flags, store checks, origin and inherited reads |
+| `converted_reverse` | GitCrab to CE converter flags, store checks, origin and inherited reads |
+| `converted_round_b` | Whether the resumed E8 state retained both transferred origins |
+
+The two direct rows retain their own selector totals and first failed checks.
+A native startup refusal and a successful native startup both leave conversion
+observations unchanged. A successful E8 migration diagnostic cannot establish
+a Rails boot. E8 rejects conflicting direct and converted success claims on
+the same copy. Within each conversion, missing checks are named by the fixed
+store and read lists from [the E8 evaluator](../../../examples/e8.rs).
+Both SQL digests, the driver, executable and fenced attempt must agree with
+their respective originals. Only private receipts and hashed or fixed fields
+belong in this diagnostic.
+
+Exit 0 means both inherited origins were observed in a completed converted
+round with the required records. Exit 1 means missing, incomplete or blocked
+conversion or replay evidence. Exit 2 rejects a changed receipt, mixed inputs
+or invalid output destination. Use the full E8 evaluator and independent
+object reconciliation for any stronger claim. This projection does not
+verify private identity maps, authenticate the recorder, or prove that
+every replayed operation succeeded. It awards no compatibility votes.
+
+The existing [paired launcher](../../../tools/e8/paired.sh) still requires
+specific historical migration refusals. This reader is independent of that
+launch precondition. Do not edit captured failures or startup records to
+make the launcher proceed.
+
+## Check a private round A clone before conversion
+
+Retain the attempt ID and driver commit independently at capture, alongside
+the original digest of round A. With the writer fence held, use a disposable
+private copy on local Linux storage. Keep it outside the checkout. Run this
+read-only check before passing any inputs to a converter.
+
+```bash
+python3 -B tests/compat/benchmark/conversion_copies.py \
+  --source "$SOURCE_SHA" --binary "$BINARY_SHA256" --driver "$DRIVER_SHA" \
+  --attempt "$ATTEMPT_ID" --e8 "$ROUND_A_INPUT" "$ROUND_A_SHA256" \
+  --checkpoint "$CHECKPOINT_COPY"
+python3 -B scripts/compat.py run compat.benchmark.test_conversion_copies --timeout 90
+```
+
+Exit 0 requires the two distinct SQL dumps and both local checksum lists
+to agree with the original E8 input. The verifier streams the three storage
+archives and checks the two fence files and CE exports, including protected
+branches for the four projects in the repository index. An optional artifact
+lock export must agree with the original inventory. Either native migration
+outcome is allowed. A changed byte, swapped SQL dumps, a missing export, a
+resumed input or a different attempt returns 2. Rebuilding a local checksum
+list cannot replace the original receipt.
+
+Check the four repository paths against the decimal project IDs and the
+hashed layout in CE 19.6.2 `app/models/storage/hashed.rb:22-39`. For each
+`ce/branches-ID`, validate the exact JSON lines from
+`scripts/export-project-protected-branches.sql`. Require the four branch
+protections counted in `tools/e8/forward-core.sh:36-37`. The fixed round A
+profile has three protected main branches, one of them accompanied by
+`feature-02`, and one empty export. Push and merge each require a single
+Maintainer level, with no exceptions, force push, code owner approvals or
+custom unprotect rules. Reject duplicate rule IDs and incorrectly scoped
+level records even if the file checksums were regenerated. The ID sets for
+push and merge are separate because the source uses separate tables.
+
+Reconcile the four active human accounts from the checkpoint export with
+the direct project members and effective grants from
+`tools/e8/exchange.sh` (`e8_access_snapshot`). Use the same username suffixes
+as `tools/e8/reverse/identities.sh`. The checkpoint export omits verified
+email values. CE 19.6.2 creates a direct Owner membership on each personal
+project in `app/services/projects/create_service.rb:190-197`. The Git and
+registry fixtures in `tools/e7` also grant Developer and Reporter on both
+projects. Check the four project IDs in `rounds.A.state.ce.projects`
+against the repository index. Git owns the protected `feature-02`,
+CI and registry have a protected main branch each and UI has no branch rule.
+The outsider retains no grant after revocation. Require eight permanent,
+active direct grants and the same eight grants in the effective export,
+ordered by numeric project ID and username in the C locale. Report counts
+only. Empty exports, unknown or duplicate principals, pending requests and
+stale authorizations block publication of the clone.
+
+Check the two JSON lines in `ce/issues` against the CE round A UI read,
+work item IID, origin marker and deleted IID. Both issues must belong to
+the fixture owner in the UI project and share a namespace. Only the work
+item can have events. Require 44 alternating closes and reopens by the
+owner, with increasing source IDs and times before marker creation.
+Gaps between IDs are valid. Reject conflicting commit, merge request or
+automatic closure records. Recomputing both checksums after substituting
+one event's author must still block the clone.
+
+The [E8 export](../../../tools/e8/exchange.sh) applies `AT TIME ZONE 'UTC'`
+to issue creation and update times. Event creation times already have a
+time zone in CE 19.6.2 `db/structure.sql:31400-31413`. Require offsets
+and compare instants at PostgreSQL precision. The full rows can exceed
+the 16 KiB index limit, so only `ce/issues` has a 64 KiB limit.
+
+Run `python3 -B scripts/compat.py run compat.benchmark.test_conversion_issues --timeout 90`
+for offline controls. The copy report includes only the counts
+`ui_issues` and `issue_state_events` for this check. These checks cover
+the source export. They cannot establish that it came from the SQL dump
+or that the converter restored permissions and history. Recheck the
+target independently.
+
+For the fixed round A fixture, verify both clients' LFS receipts using
+the same seed and payload length as the capacity check. Require the
+`ce/lfs` export to contain the one expected OID and size. Check the actual
+65,536 bytes in each uncompressed storage tar, at the CE uploader path
+and under exactly one GitCrab repository's `forge-lfs` directory. Missing,
+duplicate, indirect, truncated and corrupt objects block the copy even if
+the outer digests have been updated. The two successful byte checks are
+reported as `lfs_origins_verified` and `lfs_bytes_per_origin`.
+
+This check is specific to the one-object fixture. It leaves the Git pointer
+and database-to-repository UUID mapping for the converter's project checks.
+It does not authorize extraction of other archive members. A historical
+input without both round A LFS receipts needs a fresh capture.
+
+The check never unpacks a tar, loads a dump, starts a converter or changes the
+paired launcher. It checks bytes at read time only. Keep the source fenced
+and the checked copy isolated from other writers. A match cannot establish
+that the capture was trustworthy, that the copy is an independent installation,
+or that any converted object survived replay.
+
+### Make a separate copy of the pinned inputs
+
+For a new clone, point `--checkpoint` at the fenced round A capture and add
+`--clone-into` with a **new** directory under a private parent you own
+(mode 0700). Reserve space for another copy of both dumps, all three archives
+and the covered exports. The destination must be outside the checkout and
+the source tree, with no symlink components.
+
+```bash
+umask 077
+pins=(--source "$SOURCE_SHA" --binary "$BINARY_SHA256" --driver "$DRIVER_SHA"
+      --attempt "$ATTEMPT_ID" --e8 "$ROUND_A_INPUT" "$ROUND_A_SHA256")
+tool=tests/compat/benchmark/conversion_copies.py
+python3 -B "$tool" "${pins[@]}" --checkpoint "$FENCED_CAPTURE" --clone-into "$PRIVATE/clone"
+python3 -B "$tool" "${pins[@]}" --checkpoint "$PRIVATE/clone/inputs"
+python3 -B scripts/compat.py run compat.benchmark.test_conversion_clone --timeout 90
+```
+
+Require both commands to succeed and `clone_verified` to be true in the
+first response. The copy uses fresh regular files and includes both
+checksum lists. It omits unrelated files, logs and working directories.
+The tool checks the staged bytes and the original again before publishing
+`inputs` with mode 0400 on its files. A retry needs a fresh destination.
+Keep the directory private even after a failed or interrupted command.
+Only a verified `inputs` directory can serve as the copy of the pinned
+data. The original manifest, lab isolation, independent credentials,
+schema eligibility and converter checks are still required separately.
+
+### Check the round A account and SSH key import
+
+The copy check now requires the three regular account keys created by
+`tools/e7/git.sh` and exported by `e8_access_snapshot`. It verifies the
+developer, reporter and outsider against the four exported accounts.
+Each public key must have the title and comment for that run and role,
+the Ed25519 wire format and a distinct SHA-256 fingerprint matching the
+export. Reject expired or expiring keys, alternate usage, ineligible
+accounts, extra keys and keys for round B. An outsider can have a key
+without a grant on any project. Only counts appear in the result.
+
+For a separate native import diagnostic, use the pins above and a trusted
+build stored outside the capture. Check its digest independently before use.
+Set `TMPDIR` to a short private path outside the source tree with room for
+a new copy of the inputs, the executable and a fresh PostgreSQL 17 cluster.
+The candidate commit and migrations must be available in the checkout.
+
+```bash
+umask 077
+python3 -B tests/compat/benchmark/conversion_keys.py "${pins[@]}" \
+  --checkpoint "$FENCED_CAPTURE" --executable "$FORGE_BIN"
+python3 -B scripts/compat.py run compat.benchmark.test_conversion_keys --timeout 90
+```
+
+This command makes and verifies its own temporary clone, checks a private
+copy of the executable and initializes a native database on a private Unix
+socket. It checks the SQLx history before importing the four accounts.
+It invokes `import-ssh-keys` twice, reading the target independently after
+each call. It compares all source account and key IDs, usernames, public
+material without comments, titles, fingerprints, account eligibility and
+usage. Target key IDs must stay unchanged on retry.
+
+The probe rechecks the private cluster and deletes just the imported key
+with the lowest source ID there. It checks that the source instance, key ID,
+owner and fingerprint remain mapped to a null target. It checks the export,
+then imports the original three keys a third time. The removed key must
+stay absent. Both other keys, their target IDs and all account mappings must
+remain intact before and after this replay. Finally it checks the source and
+clone again. It never reads client private keys or starts SSH. This tests
+import behavior after a database deletion. It does not exercise the key
+removal API or prove authentication was revoked.
+
+Exit 0 means this subset matched. Exit 2 means the inputs, lab or readback
+failed verification. No dump is loaded, no project is converted and no
+authentication is attempted. The full forward and reverse legs, application
+restart and converted round B remain independent.
+
+### Rehearse project and membership import on generated Git histories
+
+Add `--project-grants` to the `conversion_keys.py` command above. Keep
+the same verified checkpoint, executable, identity and SQLx pins. The
+diagnostic consumes the account importer's mapping only after comparing
+all four source IDs and names. It generates four bare Git repositories
+with distinct content inside its private cluster directory. It never
+unpacks the archived repositories. For each project it uses the cloned
+branch rules and original API ID, requires a dry-run snapshot digest
+before import and verifies the target against that digest at the end.
+
+Run the membership importer twice per project, matching
+`tools/e8/forward-core.sh`. After each round the diagnostic checks these records.
+
+* Four project ID mappings, owners and local project names.
+* Four non-owner membership receipts with source IDs, access level,
+  user mapping and original creation instant at PostgreSQL precision.
+* Eight effective grants including the four personal namespace owners.
+  Neither an extra outsider grant nor a missing Reporter is acceptable.
+
+Before importing memberships, then after each of the two passes, map
+each preserved API ID to its native UUID. Read its bare repository from
+the disposable cluster's own repository directory. Check Git object
+integrity, symbolic HEAD, the complete branch set and parent links.
+Each generated history has a root on `main` and a child on `feature-02`.
+Verify both README byte strings independently and compare both commit
+IDs with the generated source and the first readback. A different
+message with the same trees must still fail. This covers eight
+synthetic commits across four repositories. Never unpack a captured
+archive for this rehearsal.
+
+The synthetic membership export uses a UTC offset. CE 19.6.2 stores
+`members.created_at` without a time zone and the E8 query in
+`tools/e8/exchange.sh` applies `AT TIME ZONE 'UTC'`. A missing offset or
+a timestamp requiring rounding blocks this diagnostic.
+
+The output includes only counts and verification flags for this step.
+It leaves `archive_history_verified` and `conversion_verified` false.
+The original Git history, repository path remapping, web access, queued
+work, reverse conversion and converted replay still require separate
+checks. Run the offline controls with
+`python3 -B scripts/compat.py run compat.benchmark.test_conversion_grants --timeout 90`.

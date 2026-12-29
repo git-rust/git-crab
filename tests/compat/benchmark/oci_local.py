@@ -18,6 +18,7 @@ import sys
 import tarfile
 import tempfile
 import time
+from typing import NamedTuple
 from urllib.parse import quote, urlencode
 
 import clients
@@ -41,6 +42,15 @@ LOOPBACK = "127.0.0.1"
 ROLES = ("owner", "developer", "reporter", "revoked", "outsider")
 
 
+class Target(NamedTuple):
+    repository: str
+    writer: str
+    reader: str
+
+
+DEFAULT = Target(REPO, "developer", "reporter")
+
+
 class CopyFailed(Exception):
     """The Skopeo process completed with a non-zero status."""
 
@@ -50,11 +60,10 @@ def verify(path, expected):
         snapshot.require(hashlib.file_digest(stream, "sha256").hexdigest() == expected, "wrong executable")
 
 
-def image(revision):
+def image(revision, text=b"W08O shared inert data\n"):
     buf = BytesIO()
     with tarfile.open(fileobj=buf, mode="w", format=tarfile.USTAR_FORMAT) as tar:
         item = tarfile.TarInfo("payload.txt")
-        text = b"W08O shared inert data\n"
         item.size = len(text)
         tar.addfile(item, BytesIO(text))
     layer = gzip.compress(buf.getvalue(), mtime=0)
@@ -105,8 +114,8 @@ def exchange(origin, path, *, headers=None, method="GET", statuses=(200,)):
         client.close()
 
 
-def grant(origin, users, actor):
-    query = urlencode(dict(service="container_registry", scope=f"repository:{REPO}:pull,push,delete"))
+def grant(origin, users, actor, target=DEFAULT):
+    query = urlencode(dict(service="container_registry", scope=f"repository:{target.repository}:pull,push,delete"))
     basic = rest_local.smoke.auth(actor, users[actor])
     _, headers, content = exchange(origin, "/jwt/auth?"+query, headers={"Authorization": basic})
     response = ledger.decode(content)
@@ -134,16 +143,17 @@ def bootstrap(app, users):
     return pid
 
 
-def copy(tool, registry, users, ref, files, home, *, push):
+def copy(tool, registry, users, ref, files, home, *, push, target=DEFAULT):
     """Pin the source policy to one inert directory or the exact loopback repository."""
     snapshot.require(all(re.fullmatch(r"(?:[a-f0-9]{64}\.)?manifest\.json|[a-f0-9]{64}", name)
                          for name in files), "unexpected fixture entry")
     snapshot.require(re.fullmatch(r":[a-z]+|@sha256:[0-9a-f]{64}", ref), "invalid reference")
+    snapshot.require(re.fullmatch(r"[a-z0-9_-]+(?:/[a-z0-9_-]+)+", target.repository), "invalid registry path")
     host = LOOPBACK+":"+str(rest_client.endpoint(registry))
     with tempfile.TemporaryDirectory(dir=home, prefix="copy-") as directory:
         root = Path(directory)
         data = root/"image"
-        role, side = ("developer", "dest") if push else ("reporter", "src")
+        role, side = (target.writer, "dest") if push else (target.reader, "src")
         auth = base64.b64encode((role+":"+users[role]).encode()).decode()
         authfile = root/"auth.json"
         authfile.write_bytes(ledger.encode({"auths": {host: {"auth": auth}}}))
@@ -152,9 +162,9 @@ def copy(tool, registry, users, ref, files, home, *, push):
         (root/"registries.conf").write_bytes(b"")
         policy = root/"policy.json"
         transport = {"dir": {str(data): [{"type": "insecureAcceptAnything"}]}} if push else {
-            "docker": {host+"/"+REPO: [{"type": "insecureAcceptAnything"}]}}
+            "docker": {host+"/"+target.repository: [{"type": "insecureAcceptAnything"}]}}
         policy.write_bytes(ledger.encode({"default": [{"type": "reject"}], "transports": transport}))
-        local, remote = "dir:"+str(data), "docker://"+host+"/"+REPO+ref
+        local, remote = "dir:"+str(data), "docker://"+host+"/"+target.repository+ref
         if push:
             data.mkdir()
             (data/"version").write_bytes(b"Directory Transport Version: 1.1\n")
@@ -220,14 +230,18 @@ def serve(root, env, app, port, executable, storage=None):
         raise snapshot.CheckpointError("registry unavailable")
 
 
-def configure(root, env, port):
+def configure_issuer(root, env, port):
     key, cert = root/"issuer.key", root/"issuer.crt"
     snapshot.invoke(env, "openssl", "req", "-x509", "-newkey", "rsa:2048", "-sha256", "-noenc",
                     "-subj", "/CN="+ISSUER, "-days", "1", "-keyout", key, "-out", cert)
     origin = f"http://{LOOPBACK}:{port}"
     env.update(FORGE_REGISTRY_KEY_FILE=str(key), FORGE_REGISTRY_CERT_FILE=str(cert),
-               FORGE_REGISTRY_ISSUER=ISSUER, FORGE_REGISTRY_API_URL=origin, FORGE_REGISTRY_PUBLIC_URL=origin,
-               FORGE_GRAVATAR_ENABLED="false", DATABASE_URL="postgresql://lab_admin@localhost/postgres?host="
+               FORGE_REGISTRY_ISSUER=ISSUER, FORGE_REGISTRY_API_URL=origin, FORGE_REGISTRY_PUBLIC_URL=origin)
+
+
+def configure(root, env, port):
+    configure_issuer(root, env, port)
+    env.update(FORGE_GRAVATAR_ENABLED="false", DATABASE_URL="postgresql://lab_admin@localhost/postgres?host="
                +quote(env["PGHOST"], safe="")+"&sslmode=disable")
 
 
@@ -249,44 +263,45 @@ def tags(registry, headers, expected):
     return "observed_two_pages"
 
 
-def metadata(app, users, pid, expected):
+def metadata(app, users, pid, expected, target=DEFAULT):
     api = f"/projects/{pid}/registry/repositories"
-    rows = rest_local.api(app, users["reporter"], api)
-    snapshot.require(len(rows) == 1 and rows[0]["path"] == REPO and type(rows[0]["id"]) is int
+    rows = rest_local.api(app, users[target.reader], api)
+    snapshot.require(len(rows) == 1 and rows[0]["path"] == target.repository and type(rows[0]["id"]) is int
                      and rows[0]["id"] > 0,
                      "wrong registry repository")
     path = api+"/"+str(rows[0]["id"])+"/tags"
-    listed = rest_local.api(app, users["reporter"], path)
+    listed = rest_local.api(app, users[target.reader], path)
     snapshot.require(sorted(row["name"] for row in listed) == sorted(expected), "REST tags differ")
     for index, name in enumerate(sorted(expected), 1):
-        page = rest_client.exchange(app, users["reporter"], "/api/v4"+path+f"?per_page=1&page={index}")
+        page = rest_client.exchange(app, users[target.reader], "/api/v4"+path+f"?per_page=1&page={index}")
         snapshot.require(page["status"] == 200 and [row["name"] for row in page["body"]] == [name]
                          and page["headers"]["x-total"] == str(len(expected))
                          and page["headers"]["x-page"] == str(index), "REST pagination drift")
     for name, digest in expected.items():
-        row = rest_local.api(app, users["reporter"], path+"/"+name)
+        row = rest_local.api(app, users[target.reader], path+"/"+name)
         snapshot.require(row["name"] == name and row["digest"] == digest, "stale REST digest")
     return path
 
 
-def manifest(registry, headers, tag, files):
+def manifest(registry, headers, tag, files, target=DEFAULT):
+    image_path = "/v2/" + target.repository
     observed = {}
     raw = files["manifest.json"]
     if tag == "multi":
         digest = checkpoint.digest(raw)
         for ref in (tag, digest):
-            _, fields, data = exchange(registry, IMAGE+"/manifests/"+ref, headers={**headers, "Accept": INDEX})
+            _, fields, data = exchange(registry, image_path+"/manifests/"+ref, headers={**headers, "Accept": INDEX})
             snapshot.require(fields["Docker-Content-Digest"] == digest and fields["Content-Type"] == INDEX
                              and data == raw, "index bytes differ")
         return digest
     digest = checkpoint.digest(raw)
     for ref in (tag, digest):
-        _, fields, data = exchange(registry, IMAGE+"/manifests/"+ref, headers=headers)
+        _, fields, data = exchange(registry, image_path+"/manifests/"+ref, headers=headers)
         snapshot.require(fields["Docker-Content-Digest"] == digest and fields["Content-Type"] == checkpoint.MANIFEST
                          and data == raw, "wrong manifest")
         observed["manifest.json"] = data
     for name in files.keys()-{"manifest.json"}:
-        target = IMAGE+"/blobs/sha256:"+name
+        target = image_path+"/blobs/sha256:"+name
         _, fields, data = exchange(registry, target, headers=headers)
         snapshot.require(fields["Docker-Content-Digest"] == "sha256:"+name, "wrong blob digest")
         observed[name] = data
@@ -417,14 +432,18 @@ def plan():
                          "interrupted_upload", "cached_pull_after_outage", "tls", "performance"])
 
 
-def run(args, result):
-    ledger.hexadecimal(args.source_sha, 40)
-    ledger.hexadecimal(args.binary_sha256)
+def verify_tools(args):
     for attr, pin in (("binary", args.binary_sha256), ("distribution", DIST), ("skopeo", SKOPEO)):
         path = getattr(args, attr).resolve(strict=True)
         snapshot.require(path.is_file() and os.access(path, os.X_OK), "not an executable")
         verify(path, pin)
         setattr(args, attr, path)
+
+
+def run(args, result):
+    ledger.hexadecimal(args.source_sha, 40)
+    ledger.hexadecimal(args.binary_sha256)
+    verify_tools(args)
     result.update(source_sha_declared=args.source_sha, binary_sha256=args.binary_sha256)
     result["stage"] = "scratch"
     snapshot.require(shutil.disk_usage(tempfile.gettempdir()).free >= 655*1024**2, "insufficient scratch")

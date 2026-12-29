@@ -340,6 +340,46 @@ fn every_listed_wiki_page_opens_when_its_slug_matches_a_route() {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn rendered_wiki_links_visible_issues_without_rewriting_raw_markdown() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let postgres = Postgres::start(root);
+    let (_app, base) = serve(postgres.forge(), root);
+    let owner = GitAccount::create(&postgres, root, &base, "owner");
+    let member = GitAccount::create(&postgres, root, &base, "member");
+    let api = Api::new(&base, &owner);
+    let developer = Api::new(&base, &member);
+    let project = api.post(
+        "/api/v4/projects",
+        json!({"name":"manual","visibility":"private"}),
+    );
+    let path = format!("/api/v4/projects/{}", project["id"]);
+    api.post(
+        &format!("{path}/members"),
+        json!({"user_id":developer.get("/api/v4/user")["id"],"access_level":30}),
+    );
+    let issue = developer.post(&format!("{path}/issues"), json!({"title":"Wiki reference"}));
+    assert_eq!(issue["iid"], 1);
+    let pages = format!("{path}/wikis");
+    let raw = "#1 and `#1` and #999";
+    let page = developer.post(
+        &pages,
+        json!({"title":"page_with_ref","content":raw,"format":"markdown"}),
+    );
+    let detail = format!("{pages}/{}", page["slug"].as_str().unwrap());
+    let rendered = developer.get(&format!("{detail}?render_html=true"));
+    let html = rendered["content"].as_str().unwrap();
+    let href = between(html, r#"<a href=""#, "\"");
+    assert!(href.ends_with("/owner/manual/-/work_items/1"));
+    assert!(html.contains(">#1</a>"));
+    assert_eq!(html.matches("<a ").count(), 1);
+    assert!(html.contains("<code>#1</code>"));
+    assert!(html.contains("#999"));
+    assert_eq!(developer.get(&detail)["content"], raw);
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn attachments_and_page_actions_keep_their_own_addresses() {
     let temp = tempfile::Builder::new()
         .prefix("forge-wiki-uploads-")

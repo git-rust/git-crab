@@ -1,0 +1,13 @@
+{
+  "profile": "graphql-metadata-v1",
+  "operation": "graphql.metadata",
+  "role": "owner",
+  "request": "POST /api/graphql",
+  "expect": "200, JSON, no errors and the T03 owner metadata projection",
+  "fixture": {"authenticated": true, "operation": "T03_Query_metadata", "variables": {}},
+  "cache": "warm services, fresh connection",
+  "clients": 1, "warmup": 8, "timed": 80,
+  "tools": ["python"],
+  "sources": ["tests/compat/benchmark/graphql_reads.py"],
+  "missing_adapter": "paired timed T03 reads over the same transport"
+}

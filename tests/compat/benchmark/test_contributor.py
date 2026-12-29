@@ -93,7 +93,7 @@ class Transport(unittest.TestCase):
     def test_unexpected_ci_is_not_success(self):
         with patch.object(local.snapshot, "invoke", return_value=b"1|0\n"):
             with self.assertRaisesRegex(c.Handoff, "unexpected_ci"):
-                local.no_jobs({})
+                local.check_jobs({})
 
 
 class Completeness(unittest.TestCase):
