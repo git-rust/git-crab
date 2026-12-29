@@ -1352,8 +1352,9 @@ fn invalid_yaml_persists_failed_automatic_merge_request_pipelines() {
                 "actions":[{"action":"create","file_path":"sample","content":"updated"}]
             }),
         );
+        let sha = commit["id"].as_str().expect("commit SHA");
         let rows = super::wait_for(15, "both failed pipelines", || {
-            let rows = owner.get(&format!("{p}/pipelines?sha={}", commit["id"]));
+            let rows = owner.get(&format!("{p}/pipelines?sha={sha}"));
             (rows.as_array()?.len() == 2).then_some(rows)
         });
         for source in ["merge_request_event", "push"] {
