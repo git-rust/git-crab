@@ -129,3 +129,140 @@ class Overlap(unittest.TestCase):
         self.actor._exchange = Mock(return_value=(404, dict(message="hidden", commit=dict(id="1"*40))))
         with self.assertRaises(fixtures.FixtureError):
             grants.branch(self.actor, "main")
+
+
+class BranchWrites(unittest.TestCase):
+    def setUp(self):
+        self.graph = fixtures.plan(35)
+        self.access = {side: deepcopy(self.graph["roles"]) for side in fixtures.SIDES}
+        self.actor = SimpleNamespace(ids=dict(projects=dict(personal=12)), project="/projects/11",
+                                     commits=["1"*40, "2"*40, "3"*40], _exchange=Mock(side_effect=self.exchange))
+        self.branch = None
+        self.create, self.delete = 201, 204
+        self.apply_create = self.apply_delete = True
+        self.in_fork = False
+        self.substitute = {}
+
+    def exchange(self, role, method, path, body=None):
+        denied = dict(message="private denial")
+        if method == "GET":
+            self.assertEqual(role, "owner")
+            if path.startswith("/projects/12/") and not self.in_fork:
+                return 404, denied
+            return (200, self.branch) if self.branch else (404, denied)
+        self.assertTrue(path.startswith("/projects/11/repository/branches"))
+        if method == "POST":
+            self.assertEqual(body["ref"], self.actor.commits[0])
+            self.assertIsNone(self.branch)
+            row = dict(name=body["branch"], commit=dict(id=body["ref"]), protected=False)
+            if role == "owner" or self.apply_create:
+                self.branch = row
+            if role == "owner":
+                return 201, row
+            return self.create, (row if self.create == 201 else denied) | self.substitute
+        self.assertEqual(method, "DELETE")
+        self.assertTrue(path.endswith("/"+self.branch["name"]))
+        if role == "owner" or self.apply_delete:
+            self.branch = None
+        return (204, None) if role == "owner" or self.delete == 204 else (self.delete, denied)
+
+    def test_allowed_and_denied_writes_leave_no_temporary_branch(self):
+        for phase in grants.PHASES:
+            row = grants.expected(phase, writes=True)
+            self.create, self.delete = row["create"], row["delete"]
+            self.apply_create = self.create == 201
+            self.apply_delete = self.delete == 204
+            actual = grants.write_probe(self.actor, phase)
+            self.assertEqual(actual, {k: row[k] for k in ("create", "after_create", "delete", "after_delete")})
+            self.assertIsNone(self.branch)
+        calls = self.actor._exchange.call_args_list
+        for method in ("POST", "DELETE"):
+            self.assertEqual(len([c for c in calls if c.args[:2] == ("outsider", method)]), 10)
+
+    def test_owner_checks_persistence_independently_of_success_responses(self):
+        self.apply_create = self.apply_delete = False
+        observed = grants.write_probe(self.actor, "promoted")
+        self.assertEqual(observed, dict(create=201, after_create=404, delete=204, after_delete=200))
+        self.assertIsNone(self.branch)
+
+    def test_denial_with_a_side_effect_cannot_match(self):
+        self.create = self.delete = 403
+        observed = grants.write_probe(self.actor, "direct_fallback")
+        self.assertEqual(observed, dict(create=403, after_create=200, delete=403, after_delete=404))
+
+    def test_preexisting_branch_blocks_before_any_mutation(self):
+        self.branch = dict(name="unexpected", commit=dict(id="1"*40), protected=False)
+        with self.assertRaises(fixtures.FixtureError):
+            grants.write_probe(self.actor, "direct")
+        self.assertTrue(all(c.args[1] == "GET" for c in self.actor._exchange.call_args_list))
+
+    def test_branch_must_not_appear_on_fork(self):
+        self.in_fork = True
+        with self.assertRaises(fixtures.FixtureError):
+            grants.write_probe(self.actor, "promoted")
+
+    def test_wrong_tip_protection_or_leaked_error_body_blocks(self):
+        for self.create, self.substitute in ((201, dict(commit=dict(id="3"*40))), (201, dict(protected=True)),
+                                             (201, dict(name="other")), (404, dict(commit=dict(id="1"*40)))):
+            self.branch = None
+            with self.assertRaises(fixtures.FixtureError):
+                grants.write_probe(self.actor, "promoted")
+
+    def matrix(self):
+        return {s: {k: grants.expected(k, writes=True) for k in grants.PHASES} for s in fixtures.SIDES}
+
+    def test_reporter_forbidden_after_downgrade_and_revoked_actor_hidden(self):
+        phases = list(self.matrix()["reference"].values())
+        self.assertEqual([r["create"] for r in phases], [404, 403, 201, 403, 201, 201, 201, 404, 201, 404])
+        self.assertEqual([r["delete"] for r in phases], [404, 403, 204, 403, 204, 204, 204, 404, 204, 404])
+        self.assertEqual(grants.differences(self.matrix(), writes=True), [])
+
+    def test_can_push_and_http_codes_do_not_mask_wrong_state(self):
+        rows = self.matrix()
+        rows["reference"]["team_fallback"]["after_create"] = 404
+        rows["candidate"]["cascade"]["after_delete"] = 404
+        delta = grants.differences(rows, writes=True)
+        self.assertEqual([(r["side"], r["phase"], r["probe"]) for r in delta],
+                         [("reference", "team_fallback", "after_create"), ("candidate", "cascade", "after_delete")])
+
+    def test_read_only_and_write_cycles_are_not_interchangeable(self):
+        with self.assertRaises(ValueError):
+            grants.differences(self.matrix())
+        rows = {s: {k: grants.expected(k) for k in grants.PHASES} for s in fixtures.SIDES}
+        with self.assertRaises(ValueError):
+            grants.differences(rows, writes=True)
+        with self.assertRaises(ValueError):
+            local.report(self.graph, self.access, "a"*64, branch=True)
+
+    def test_partial_or_malformed_status_records_are_invalid(self):
+        for key, value in (("after_create", 403), ("after_delete", True), ("create", 201.0), ("delete", "404")):
+            rows = self.matrix()
+            rows["reference"]["promoted"][key] = value
+            with self.assertRaises(ValueError):
+                grants.differences(rows, writes=True)
+        del rows["reference"]["promoted"][key]
+        with self.assertRaises(ValueError):
+            grants.differences(rows, writes=True)
+
+    def test_offline_replay_preserves_admin_and_mutation_differences(self):
+        rows = self.matrix()
+        for side in fixtures.SIDES:
+            self.access[side]["admin"].update(private=404, personal=404)
+        rows["candidate"]["stronger_team"]["delete"] = 403
+        result = local.report(self.graph, self.access, "a"*64, overlap=rows, branch=True)
+        self.assertEqual((result["format_version"], result["paired"], result["behavioral_passes"]), (9, False, 0))
+        self.assertEqual(len(result["differences"]), 5)
+        path = Path(self.enterContext(tempfile.TemporaryDirectory()))/"writes.json"
+        args = SimpleNamespace(profile="small", seed=35, shard=0, binary_sha256="a"*64, verify=path,
+                               admin_cycle=False, share_cycle=False, expiry_cycle=False, bot_cycle=False,
+                               branch_cycle=True)
+
+        def replay():
+            path.write_bytes(ledger.encode(result))
+            args.sha256 = ledger.digest(path.read_bytes())
+            return local.verify(args)
+
+        self.assertEqual(replay(), result)
+        result["differences"].pop()
+        with self.assertRaises(ValueError):
+            replay()

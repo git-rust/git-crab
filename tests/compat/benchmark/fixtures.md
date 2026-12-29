@@ -570,3 +570,57 @@ The protected default branch requires Maintainer. These are branch API
 observations. No push is attempted. A missing grant blocks setup and a
 different effective permission remains a difference in the report.
 No paired CE result follows from this local run.
+
+## Verify REST branch changes under overlapping grants
+
+Use `--branch-cycle` for format 9. It includes all ten phases and reads
+of format 8 plus two branch mutations per phase and installation. This
+diagnostic needs the same disposable local installations. Keep the report
+private and pin its checksum independently before replay.
+
+```sh
+umask 077
+work=$(mktemp -d) || exit 2
+rc=0
+python3 -B tests/compat/benchmark/fixtures_local.py --branch-cycle \
+  --binary "$BIN" --binary-sha256 "$DIGEST" --profile small --seed 35 \
+  > "$work/branches.json" || rc=$?
+test "$rc" -le 1 && test -s "$work/branches.json" || exit 2
+sha256sum "$work/branches.json"
+```
+
+Set `RECEIPT` to the SHA-256 retained at capture. Replay the same
+profile against the recorded executable digest.
+
+```sh
+python3 -B tests/compat/benchmark/fixtures_local.py --branch-cycle \
+  --verify "$work/branches.json" --sha256 "$RECEIPT" \
+  --binary-sha256 "$DIGEST" --profile small --seed 35
+```
+
+Each `overlap_cycle[side][phase]` row records the actor's POST and DELETE
+statuses alongside the owner's independent GET after each request.
+
+| Effective access | `create` | `after_create` | `delete` | `after_delete` |
+| --- | ---: | ---: | ---: | ---: |
+| No grant | 404 | 404 | 404 | 200 |
+| Reporter | 403 | 404 | 403 | 200 |
+| Developer or Maintainer | 201 | 200 | 204 | 404 |
+
+The probe starts with a unique, absent branch name for the phase. It
+targets the first commit in the private project. When creation leaves no
+branch, the owner creates it and checks the tip before the deletion
+attempt. A 404 on DELETE must refer to an existing branch hidden from
+the actor. The owner checks that any remaining ref is unprotected and
+still points to the chosen commit, then removes it and verifies absence.
+The personal fork must never gain this ref. See CE 19.6.2
+`lib/api/branches.rb:230-265` and `lib/api/helpers.rb:470-472`.
+
+Exit 1 retains differences, including the base administrator results
+and any change hidden behind a denied response. Exit 2 rejects incomplete
+controls or an inconsistent replay. Format 8 cannot substitute for these
+writes. This checks REST operations on disposable unprotected refs. Git
+transport, protected writes and paired CE behavior require separate runs.
+
+Run the offline controls with
+`python3 -B scripts/compat.py run compat.benchmark.test_fixtures_overlap --timeout 90`.
