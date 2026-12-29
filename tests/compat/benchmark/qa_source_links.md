@@ -40,3 +40,27 @@ directory as `--previous`. Check that only the proposed `ce_qa_file` IDs
 changed, no rows were excluded, and the profile bytes are identical. The
 compiler still exits 1 while blockers remain. Run [native discovery](rspec.md)
 separately for runtime selection.
+
+## Resolve dynamic singletons from the full native catalog
+
+For a separate review, supply `--gem-cache "$GEM_CACHE"` to both commands
+above with a fresh output directory. Follow the [offline QA module
+setup](rspec.md#full-qa-registration-using-a-limited-set-of-modules).
+This option builds the checked gems and repeats native RSpec registration
+each time. The ordinary Ruby syntax review remains available without the
+cache. An incomplete native run blocks the requested review with exit 2.
+
+Native discovery resolves declarations that the syntax review cannot
+assign safely, including specs using shared contexts. The collector
+requires all 368 IDs and their original definition and inclusion locations.
+A row can be linked only when exactly one ID originates in that spec.
+The source anchor records the definition and inclusion chain separately.
+For the Web IDE upload case this preserves the example at line 15 and
+the inclusion at line 46. Six npm examples with a common definition
+remain associated with their respective multi-example files.
+
+On the draft with 112 source links this proposes 19 additional links.
+The other 81 files with multiple IDs and 26 without example IDs do not
+receive a target. Review the proposed owner and source for each link before
+recompiling. The links do not remove an example, assign a behavioral
+scenario or grant credit for any leg.

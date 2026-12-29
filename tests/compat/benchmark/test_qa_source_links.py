@@ -22,6 +22,11 @@ def target():
                 disposition="required", required_legs=list(ledger.LEGS))
 
 
+def native():
+    return dict(id=KEY, family="api", selection="ready", result="not_run", required_legs=list(ledger.LEGS),
+                definition=PATH+"#L9", definition_blob=BLOB, declaration_blob=BLOB, included=[], inclusion_blobs=[])
+
+
 def example():
     title = ["string_literal", ["string_content", ["@tstring_content", "a title", [7, 8]]]]
     return ["method_add_block", ["command", ["@ident", "it", [7, 4]], ["args_add_block", [title], False]],
@@ -99,6 +104,51 @@ class SourceLinks(unittest.TestCase):
             links.parse({PATH: source()}, [(PATH, b"unrelated")])
         with self.assertRaises(ValueError):
             links.parse({PATH: source()}, [])
+
+
+    def test_native_example_can_resolve_a_dynamic_singleton(self):
+        item = native()
+        locations = links.native_locations([item], {KEY: target()}, {PATH: source()})
+        patches, anchors, _ = links.propose({PATH: source()}, {KEY: target()}, set(), {}, native=locations)
+        self.assertEqual(patches[0]["target"], ["qa", KEY])
+        self.assertEqual(anchors[0]["line"], 9)
+        self.assertEqual(anchors[0]["definition"], PATH+"#L9")
+        self.assertEqual(anchors[0]["included"], [])
+
+    def test_native_uses_inclusion_instead_of_context_line(self):
+        context = "qa/qa/specs/features/shared_contexts/common.rb"
+        item = dict(native(), definition=context+"#L28", definition_blob="b"*40,
+                    included=[PATH+"#L6"], inclusion_blobs=[BLOB])
+        sources = {PATH: source(), context: dict(source(), id=context, ce_blob="b"*40)}
+        locations = links.native_locations([item], {KEY: target()}, sources)
+        patches, anchors, skipped = links.propose(sources, {KEY: target()}, set(), {}, native=locations)
+        self.assertEqual(len(patches), 1)
+        self.assertEqual(anchors[0]["line"], 6)
+        self.assertEqual(anchors[0]["definition"], context+"#L28")
+        self.assertEqual(skipped["no_declaration"], 1)
+
+    def test_reject_incomplete_or_substituted_native_inputs(self):
+        item = native()
+        for change in (dict(selection="filtered"), dict(result="pass"), dict(declaration_blob="b"*40),
+                       dict(definition_blob="b"*40), dict(definition=PATH+"#L0"), dict(definition="other#L1"),
+                       dict(family="browser_ui"), dict(required_legs=[]), dict(included=[PATH+"#L4"]),
+                       dict(included=[PATH+"#L4"], inclusion_blobs=["b"*40])):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                links.native_locations([dict(item, **change)], {KEY: target()}, {PATH: source()})
+        for rows in ([], [item, item], [dict(item, id="unknown")]):
+            with self.assertRaises(ValueError):
+                links.native_locations(rows, {KEY: target()}, {PATH: source()})
+
+    def test_native_never_replaces_reviews_or_collapses_siblings(self):
+        locations = links.native_locations([native()], {KEY: target()}, {PATH: source()})
+        for changes in (dict(domain="W03"), dict(disposition="support"), dict(routing_hint="reviewed")):
+            self.assertFalse(links.propose({PATH: source() | changes}, {KEY: target()}, set(), {},
+                                           native=locations)[0])
+        sibling = KEY[:-2]+"2]"
+        rows = [native(), dict(native(), id=sibling)]
+        qa = {KEY: target(), sibling: dict(target(), id=sibling)}
+        locations = links.native_locations(rows, qa, {PATH: source()})
+        self.assertFalse(links.propose({PATH: source()}, qa, set(), {}, native=locations)[0])
 
 
 if __name__ == "__main__":

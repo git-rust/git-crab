@@ -1,12 +1,15 @@
-"""Draft F01 links for single-example QA files using pinned IDs and the Ruby syntax tree."""
+"""Draft F01 links for single-example QA files using pinned Ruby sources or native RSpec."""
 
 from collections import Counter, defaultdict
 import os
+from pathlib import Path
+import re
 
 import ce_sources
 import inventory
 import ledger
 import rspec
+import rspec_modules
 import ruby_sources
 import ui_bindings
 
@@ -67,7 +70,32 @@ def anchor(tree):
     return next(find(tree[1], 0), None)
 
 
-def propose(sources, qa, reviewed, trees):
+def native_locations(examples, qa, sources):
+    """Match the definition and inclusion chain to independent CE file anchors."""
+    locations = {}
+    for item in examples:
+        key = item["id"]
+        ledger.require(key in qa and key not in locations and item["family"] == rspec.source_family(key)
+                       and item["declaration_blob"] == qa[key]["ce_blob"]
+                       and item["selection"] == "ready" and item["result"] == "not_run"
+                       and item["required_legs"] == list(ledger.LEGS), "wrong native declaration")
+        path = "qa/" + key[2:].split("[")[0]
+        lines = []
+        sites = [item["definition"], *item["included"]]
+        blobs = [item["definition_blob"], *item["inclusion_blobs"]]
+        for site, blob in zip(sites, blobs, strict=True):
+            owner, _, line = site.rpartition("#L")
+            ledger.require(owner in sources and sources[owner]["ce_blob"] == blob
+                           and re.fullmatch("[1-9][0-9]*", line), "wrong native source")
+            if owner == path:
+                lines.append(int(line))
+        ledger.require(lines, "no declaration in source")
+        locations[key] = dict(line=lines[-1], definition=item["definition"], included=item["included"])
+    ledger.require(locations.keys() == qa.keys(), "partial native discovery")
+    return locations
+
+
+def propose(sources, qa, reviewed, trees, *, native=None):
     groups = defaultdict(list)
     for key, row in qa.items():
         rspec.source_family(key)
@@ -92,14 +120,18 @@ def propose(sources, qa, reviewed, trees):
                 or (not generic and domain != source["domain"])):
             skipped["reserved"] += 1
             continue
-        location = anchor(trees[path])
-        if not location or key.split("[")[1] != ":".join(["1"] * location[1]) + "]":
-            skipped["unresolved"] += 1
-            continue
+        if native is None:
+            location = anchor(trees[path])
+            if not location or key.split("[")[1] != ":".join(["1"] * location[1]) + "]":
+                skipped["unresolved"] += 1
+                continue
+            site = dict(line=location[0])
+        else:
+            site = native[key]
         patch = ui_bindings.proposal(source, disposition="linked", domain=domain, target=["qa", key])
         patches.append(patch)
-        anchors.append(dict(patch, ce_blob=source["ce_blob"], line=location[0], previous_domain=source["domain"],
-                            family=rspec.source_family(key), source_only=True))
+        anchors.append(dict(patch, ce_blob=source["ce_blob"], previous_domain=source["domain"],
+                            family=rspec.source_family(key), source_only=True, **site))
     return patches, anchors, skipped
 
 
@@ -108,13 +140,25 @@ def run(args):
     original, qa = rspec.read_plan(args.scope)
     ledger.require(original == lock, "scope changed during replay")
     sources = rows["ce_qa_file"]
-    entries = {p: row["ce_blob"] for p, row in sources.items()}
-    trees = parse(sources, ce_sources.blobs(args.ce_source, entries))
-    patches, anchors, skipped = propose(sources, qa, reviewed, trees)
+    native, trees, metadata = None, {}, {}
+    if args.gem_cache is None:
+        entries = {p: row["ce_blob"] for p, row in sources.items()}
+        trees = parse(sources, ce_sources.blobs(args.ce_source, entries))
+    else:
+        ledger.require(not args.out.resolve().is_relative_to(args.gem_cache.resolve()), "private output required")
+        report = rspec_modules.collect(args.ce_source, args.gem_cache, qa, "all")
+        native = native_locations(report["examples"], qa, sources)
+        metadata = dict(native_catalog=report["catalog_sha256"], source_manifest=report["source_manifest_sha256"],
+                        native_count=len(native), ruby=report["ruby"], packages=report["packages"])
+    patches, anchors, skipped = propose(sources, qa, reviewed, trees, native=native)
     return ruby_sources.publish(args, lock, prior, reviews, patches, anchors, skipped,
-                                sources=len(sources), declarations=len(qa), examples_executed=0)
+                                sources=len(sources), declarations=len(qa), examples_executed=0, **metadata)
+
+
+def options(parser):
+    parser.add_argument("--gem-cache", type=Path, help="rebuild native T01 registration from offline gems")
 
 
 if __name__ == "__main__":
     os.umask(0o077)
-    ruby_sources.main(__doc__, run)
+    ruby_sources.main(__doc__, run, options=options)
