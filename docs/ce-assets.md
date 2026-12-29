@@ -21,9 +21,16 @@ to hide the project shortcuts. The commit, branch and tag counts stay visible.
 Writers can create the first Wiki page from **Add Wiki**. A README links to the Wiki when
 the viewer can read its home page. GitCrab shows Auto DevOps and Kubernetes as unavailable.
 
+Press **F** on a file page to focus the file tree filter. Use the arrow keys to select a result
+and press **Enter** to open it. To turn off the shortcut, clear **Enable keyboard shortcuts**
+in **Preferences** and save your changes.
+
 The branches page links to open merge requests from the same project. Under **More actions**,
 **Delete merged branches** asks you to type `delete`. It keeps the default branch, protected
 branches and branches used by open merge requests.
+
+Project writers can edit the assignee, labels and milestone from the merge request sidebar.
+These changes use the same permission checks as the merge request edit form.
 
 **Code → Repository graph** displays up to 650 commits. Choose **Display up to revision**
 to show history up to the commit date of a branch, tag or revision. The project overview still links to forks.

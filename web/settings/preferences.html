@@ -22,16 +22,15 @@ Choose what content you see by default on your homepage, groups, and projects.
 </div>
 </section>
 <section class="settings-section js-search-settings-section js-preferences-form" id="keyboard-shortcuts">
-<div class="settings-sticky-header">
+<div class="settings-sticky-header gl-mb-4">
 <h2 class="gl-mb-0 gl-heading-2">Keyboard shortcuts</h2>
 </div>
 <div class="gl-mt-3" data-testid="settings-section-body">
 <div class="form-group">
 <div class="gl-form-checkbox custom-control custom-checkbox">
 <input name="user[keyboard_shortcuts_enabled]" type="hidden" value="0" autocomplete="off" />
-<input class="custom-control-input" type="checkbox" value="1" {keyboard} name="user[keyboard_shortcuts_enabled]" id="user_keyboard_shortcuts_enabled" aria-describedby="keyboard-shortcuts-help" />
-<label class="custom-control-label" for="user_keyboard_shortcuts_enabled"><span>Enable keyboard shortcuts</span></label>
-<p class="help-text gl-mb-0" id="keyboard-shortcuts-help"><a target="_blank" rel="noopener noreferrer" href="/help/user/shortcuts.md">List of keyboard shortcuts</a></p>
+<input class="custom-control-input" type="checkbox" value="1" {keyboard} name="user[keyboard_shortcuts_enabled]" id="user_keyboard_shortcuts_enabled" />
+<label class="custom-control-label" for="user_keyboard_shortcuts_enabled"><span>Enable keyboard shortcuts</span><p class="help-text" data-testid="pajamas-component-help-text"><a target="_blank" rel="noopener noreferrer" href="/help/user/shortcuts.md">List of keyboard shortcuts</a></p></label>
 </div>
 </div>
 </div>
