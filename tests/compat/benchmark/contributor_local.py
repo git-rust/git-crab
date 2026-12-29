@@ -134,7 +134,7 @@ def validate(root, journey, remote, invoke, step):
     journey.result["verified"].append(step)
 
 
-def exercise(root, env, binary, result, *, observer=None):
+def exercise(root, env, binary, result, *, observer=None, lifecycle=None):
     tokens = {actor: snapshot.invoke(env, str(binary), "create-user", name).decode().strip()
               for actor, name in c.NAMES.items()}
     if not all(tokens.values()) or len(set(tokens.values())) != 2:
@@ -144,7 +144,11 @@ def exercise(root, env, binary, result, *, observer=None):
     local = git._environment(root)
     previous, ports = None, (0, 0)
     repo = root/"contributor"
-    for phase in ("initial", "restart", "revoked"):
+    phases = ["initial", "restart", "revoked"]
+    if lifecycle is not None:
+        ledger.require(ci is not None and observer is not None, "artifact lifecycle requires a publication job")
+        phases.append("retained")
+    for phase in phases:
         result["stage"] = phase
         with t05.serve(binary, root, env, ports) as (proc, ports, _):
             if previous is not None and (previous.pid == proc.pid or previous.poll() is None):
@@ -163,6 +167,14 @@ def exercise(root, env, binary, result, *, observer=None):
             def invoke(*args, **kwargs):
                 return transport(root, proc, remote, tokens, result, *args, **kwargs)
 
+            def observe_artifact(checkpoint):
+                lifecycle.observe(checkpoint, ci, result["publication"], journey.routes, origin,
+                                  protocol.transport(origin, tokens, proc))
+
+            if phase == "retained":
+                observe_artifact("restarted")
+                check_jobs(env, enabled=True)
+                continue
             journey.phase(phase, request)
             if phase == "initial":
                 journey.setup()
@@ -224,6 +236,8 @@ def exercise(root, env, binary, result, *, observer=None):
                     validate(root, journey, remote, invoke, "reloaded")
                     if ci:
                         ci.verify("reloaded", origin, tokens, proc)
+                    if lifecycle is not None:
+                        observe_artifact("member")
                     if observer is not None:
                         observer("reloaded", journey, origin, tokens, proc, root)
                 journey.deny(revoke=phase == "restart")
@@ -233,6 +247,8 @@ def exercise(root, env, binary, result, *, observer=None):
                     ci.verify("after_"+phase, origin, tokens, proc)
                 if observer is not None:
                     observer("after_"+phase, journey, origin, tokens, proc, root)
+                if phase == "revoked" and lifecycle is not None:
+                    observe_artifact("revoked")
             check_jobs(env, enabled=bool(ci))
             if ci:
                 result["ci"]["checked"].append(phase)

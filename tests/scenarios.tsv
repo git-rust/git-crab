@@ -163,6 +163,8 @@ compat.benchmark.test_contributor_graphql	tests/compat/benchmark/test_contributo
 compat.benchmark.contributor_browser	tests/compat/benchmark/contributor_browser.py	helper	0	benchmark-effects	fixture	python	compat.benchmark.test_contributor_browser	-
 compat.benchmark.test_contributor_browser	tests/compat/benchmark/test_contributor_browser.py	pr	12	benchmark-effects	fixture	python	-	-
 compat.benchmark.contributor_access	tests/compat/benchmark/contributor_access.py	helper	0	benchmark-effects	fixture	python	compat.benchmark.contributor_hook	-
+compat.benchmark.contributor_artifacts	tests/compat/benchmark/contributor_artifacts.py	helper	0	benchmark-effects	fixture	python	compat.benchmark.contributor_hook	-
+compat.benchmark.test_contributor_artifacts	tests/compat/benchmark/test_contributor_artifacts.py	pr	12	benchmark-effects	fixture	python	-	-
 compat.benchmark.contributor_ci	tests/compat/benchmark/contributor_ci.py	helper	0	benchmark-effects	fixture	python	compat.benchmark.contributor_hook	-
 compat.benchmark.contributor_oci	tests/compat/benchmark/contributor_oci.py	helper	0	benchmark-effects	fixture	python	compat.benchmark.contributor_hook	-
 compat.benchmark.test_contributor_ci	tests/compat/benchmark/test_contributor_ci.py	pr	13	benchmark-effects	fixture	python	-	-
