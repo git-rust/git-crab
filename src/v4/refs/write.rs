@@ -34,10 +34,10 @@ pub(in crate::v4) struct NewBranch {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::v4) struct NewTag {
-    pub(super) tag_name: String,
+    pub(in crate::v4) tag_name: String,
     #[serde(rename = "ref")]
-    pub(super) source: String,
-    pub(super) message: Option<String>,
+    pub(in crate::v4) source: String,
+    pub(in crate::v4) message: Option<String>,
 }
 
 pub(in crate::v4) async fn writable(

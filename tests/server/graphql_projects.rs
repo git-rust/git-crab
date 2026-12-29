@@ -893,3 +893,51 @@ fn root_connections_accept_ce_filters_and_limit_user_and_topic_results() {
     let counts = gql(r#"{users(usernames:["listowner"]){nodes{n:groupCount projectCount}}}"#);
     assert!(counts.get("errors").is_some(), "{counts}");
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn tag_mutations_validate_skip_and_use_the_repository_write_policy() {
+    use super::deploy_keys::{api, auth_for};
+    let root = tempfile::tempdir().expect("tempdir");
+    let db = Postgres::start(root.path());
+    let owner = auth_for(&db, "tagowner");
+    let peer = auth_for(&db, "tagpeer");
+    let (_app, base) = serve(db.forge(), root.path());
+    let project = api(
+        &base,
+        "/api/v4/projects",
+        &owner,
+        "POST",
+        Some(json!({"name":"tags","visibility":"private","initialize_with_readme":true})),
+        201,
+    );
+    let route = format!("/api/v4/projects/{}/repository/tags/release", project["id"]);
+    let run = |actor, op: &str, skip: bool| {
+        let mut input = json!({"name":"release","projectPath":"tagowner/tags"});
+        if op == "Create" {
+            input["ref"] = json!("main");
+        }
+        let query = format!(
+            "mutation($i:Tag{op}Input!){{__typename tag{op}(input:$i) @skip(if:{skip}){{errors}}}}"
+        );
+        let response = api(
+            &base,
+            "/api/graphql",
+            actor,
+            "POST",
+            Some(json!({"query":query,"variables":{"i":input}})),
+            200,
+        );
+        assert!(response.get("errors").is_none(), "{response}");
+        assert_eq!(response["data"]["__typename"], "Mutation");
+        response["data"][format!("tag{op}")]["errors"].clone()
+    };
+    for op in ["Create", "Delete"] {
+        assert!(run(&owner, op, true).is_null());
+    }
+    assert_eq!(run(&owner, "Create", false), json!([]));
+    assert_ne!(run(&peer, "Delete", false), json!([]));
+    api(&base, &route, &owner, "GET", None, 200);
+    assert_eq!(run(&owner, "Delete", false), json!([]));
+    api(&base, &route, &owner, "GET", None, 404);
+}

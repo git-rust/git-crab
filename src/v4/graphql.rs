@@ -64,6 +64,7 @@ mod release_create;
 mod release_update;
 mod releases;
 mod repository;
+mod tags;
 pub(super) use repository::blob_language;
 mod schedule_table;
 mod sidebar;
@@ -3130,6 +3131,22 @@ struct Mutation;
 
 #[Object]
 impl Mutation {
+    async fn tag_create(
+        &self,
+        ctx: &Context<'_>,
+        input: tags::TagCreateInput,
+    ) -> Result<tags::TagCreatePayload> {
+        tags::create(ctx, input).await
+    }
+
+    async fn tag_delete(
+        &self,
+        ctx: &Context<'_>,
+        input: tags::TagDeleteInput,
+    ) -> Result<tags::TagDeletePayload> {
+        tags::delete(ctx, input).await
+    }
+
     async fn destroy_packages(
         &self,
         ctx: &Context<'_>,
