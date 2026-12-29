@@ -34,6 +34,7 @@ impl Commands {
 struct Defaults {
     image: Option<super::image::Config>,
     services: Option<Vec<super::image::Config>>,
+    retry: Option<u8>,
     before_script: Option<Commands>,
     after_script: Option<Commands>,
     tags: Option<Vec<String>>,
@@ -184,6 +185,7 @@ impl LegacyRef {
 struct JobConfig {
     image: Option<super::image::Config>,
     services: Option<Vec<super::image::Config>>,
+    retry: Option<u8>,
     #[serde(default)]
     when: When,
     #[serde(default, deserialize_with = "delayed::deserialize")]
@@ -495,6 +497,7 @@ pub(super) struct Job {
     pub bridge_forward: TriggerForward,
     pub image: Option<super::image::Image>,
     pub services: Vec<super::image::Image>,
+    pub retry: u8,
     pub manual: bool,
     pub delayed_seconds: Option<f64>,
     pub run_when: &'static str,
@@ -578,6 +581,10 @@ pub(super) async fn compile(
     stages.insert(0, ".pre".into());
     stages.push(".post".into());
     let mut defaults: Defaults = extract(&mut root, "default")?.unwrap_or_default();
+    ensure!(
+        defaults.retry.unwrap_or_default() <= 2,
+        "retry must be between 0 and 2"
+    );
     let legacy_image = extract::<super::image::Config>(&mut root, "image")?;
     ensure!(
         legacy_image.is_none() || defaults.image.is_none(),
@@ -748,6 +755,7 @@ pub(super) async fn compile(
             ensure!(
                 job.image.is_none()
                     && job.services.is_none()
+                    && job.retry.is_none()
                     && job.before_script.is_none()
                     && job.after_script.is_none()
                     && job.cache.is_none()
@@ -978,6 +986,15 @@ pub(super) async fn compile(
             .map(super::image::Config::resolve)
             .transpose()?
             .or_else(|| default_image.clone().filter(|_| inherits("image")));
+        let retry = job
+            .retry
+            .or_else(|| {
+                defaults
+                    .retry
+                    .filter(|_| bridge_target.is_none() && inherits("retry"))
+            })
+            .unwrap_or_default();
+        ensure!(retry <= 2, "job {name} retry must be between 0 and 2");
         let services = match job.services {
             Some(config) => super::image::services(config)?,
             None if bridge_target.is_none() && inherits("services") => default_services.clone(),
@@ -1060,6 +1077,7 @@ pub(super) async fn compile(
             bridge_forward,
             image,
             services,
+            retry,
             manual: rule_error.is_none() && manual,
             delayed_seconds,
             run_when,

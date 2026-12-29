@@ -564,9 +564,13 @@ async fn update(
             allow_failure=allow_failure OR coalesce($2='failed' AND $4=ANY(allow_failure_exit_codes),false)
             WHERE id=$1")
             .bind(id).bind(target).bind(reason).bind(input.exit_code).execute(&mut *tx).await.map_err(internal)?;
-        crate::ci::advance(&mut tx, pipeline)
-            .await
-            .map_err(internal)?;
+        if target != "failed"
+            || !super::pipeline_retry::retry_failure(&app, &mut tx, pipeline, id).await?
+        {
+            crate::ci::advance(&mut tx, pipeline)
+                .await
+                .map_err(internal)?;
+        }
         if target == "success" {
             if app.pages.is_some() {
                 super::pages::enqueue(&mut tx, id).await?;

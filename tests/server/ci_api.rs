@@ -1200,3 +1200,63 @@ fn lint_accepts_and_preserves_service_images() {
         assert_eq!(lint_option(owner, p, "services: ['']")["valid"], false);
     });
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn lint_accepts_and_preserves_a_bounded_retry_count() {
+    project("", |owner, _, p| {
+        assert!(valid_lint_job(owner, p, "").get("retry").is_none());
+        for count in 0..=2 {
+            let job = valid_lint_job(owner, p, &format!("retry: {count}"));
+            assert_eq!(job["retry"], count);
+        }
+        for invalid in ["retry: -1", "retry: 3", "retry: true"] {
+            assert_eq!(lint_option(owner, p, invalid)["valid"], false);
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn failing_runner_jobs_exhaust_retries_without_losing_services() {
+    let config = r#"check:
+  script: exit 1
+  services: ["redis:7"]
+  retry: 2
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "api"'
+"#;
+    project(config, |owner, _, p| {
+        let url = pipeline(owner, p);
+        let runner = owner.post(
+            "/api/v4/user/runners",
+            json!({
+                "runner_type":"project_type","project_id":owner.get(p)["id"],"run_untagged":true
+            }),
+        );
+        let claim = || json!({"token":runner["token"],"system_id":"s_retry_test"});
+        let path = "/api/v4/jobs/request";
+        let mut previous = 0;
+        for _ in 0..3 {
+            let job = owner.post(path, claim());
+            let id = job["id"].as_i64().expect("assigned job ID");
+            assert!(id > previous);
+            previous = id;
+            assert_eq!(job["services"], json!([{"name":"redis:7"}]));
+            let report =
+                json!({"token":job["token"],"state":"failed","failure_reason":"script_failure"});
+            for _ in 0..2 {
+                owner.expect(
+                    "PUT",
+                    &format!("/api/v4/jobs/{id}"),
+                    Some(report.clone()),
+                    200,
+                );
+            }
+        }
+        owner.expect("POST", path, Some(claim()), 204);
+        assert_eq!(owner.get(&url)["status"], "failed");
+        let jobs = owner.get(&format!("{url}/jobs?include_retried=true"));
+        assert_eq!(jobs.as_array().expect("attempts").len(), 3);
+    });
+}
