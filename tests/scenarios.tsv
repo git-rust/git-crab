@@ -384,6 +384,7 @@ compat.benchmark.rest_feature_audiences	tests/compat/benchmark/rest_feature_audi
 compat.benchmark.rest_registry_rules	tests/compat/benchmark/rest_registry_rules.py	helper	0	benchmark-rest	fixture	python	compat.benchmark.test_rest_registry_rules	-
 compat.benchmark.rest_integrations	tests/compat/benchmark/rest_integrations.py	helper	0	benchmark-rest	fixture	python	compat.benchmark.test_rest_integrations	-
 compat.benchmark.rest_variables	tests/compat/benchmark/rest_variables.py	helper	0	benchmark-rest	fixture	python	compat.benchmark.test_rest_variables	-
+compat.benchmark.rest_issuable_awards	tests/compat/benchmark/rest_issuable_awards.py	helper	0	benchmark-rest	fixture	python	compat.benchmark.test_rest_issuable_awards	-
 compat.benchmark.rest_snippet_notes	tests/compat/benchmark/rest_snippet_notes.py	helper	0	benchmark-rest	fixture	python	compat.benchmark.test_rest_snippet_notes	-
 compat.benchmark.rest_templates	tests/compat/benchmark/rest_templates.py	helper	0	benchmark-rest	fixture	python	compat.benchmark.test_rest_templates	-
 compat.benchmark.rest_work_items	tests/compat/benchmark/rest_work_items.py	helper	0	benchmark-rest	fixture	python	compat.benchmark.test_rest_work_items	-
@@ -396,6 +397,7 @@ compat.benchmark.test_rest_feature_audiences	tests/compat/benchmark/test_rest_fe
 compat.benchmark.test_rest_registry_rules	tests/compat/benchmark/test_rest_registry_rules.py	pr	12	benchmark-rest	fixture	python	-	-
 compat.benchmark.test_rest_integrations	tests/compat/benchmark/test_rest_integrations.py	pr	17	benchmark-rest	fixture	python	-	-
 compat.benchmark.test_rest_variables	tests/compat/benchmark/test_rest_variables.py	pr	16	benchmark-rest	fixture	python	-	-
+compat.benchmark.test_rest_issuable_awards	tests/compat/benchmark/test_rest_issuable_awards.py	pr	14	benchmark-rest	fixture	python	-	-
 compat.benchmark.test_rest_snippet_notes	tests/compat/benchmark/test_rest_snippet_notes.py	pr	17	benchmark-rest	fixture	python	-	-
 compat.benchmark.test_rest_templates	tests/compat/benchmark/test_rest_templates.py	pr	16	benchmark-rest	fixture	python	-	-
 compat.benchmark.test_rest_work_items	tests/compat/benchmark/test_rest_work_items.py	pr	14	benchmark-rest	fixture	python	-	-
