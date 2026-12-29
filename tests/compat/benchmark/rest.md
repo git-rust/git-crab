@@ -219,3 +219,36 @@ page beyond the bounded offset. See also `app/finders/tags_finder.rb`
 and `lib/gitlab/pagination/gitaly_keyset_pager.rb`. The extra path
 and filter combinations are source-derived expectations pending a CE
 run. No list request earns paired credit or covers the W03 tag detail.
+
+### Bind the tag list capture to an F01 draft
+
+Run this separately from the ten-route empty-repository slice. Retain the
+original SHA-256 of the private `--tag-pages` report and the clean driver
+commit independently. Provide an unapproved F01 inventory with its prior
+reviews and profile. The exact tag list route must still be unbound. The
+output must be a fresh private directory outside both checkouts.
+
+```bash
+set -eu
+b=tests/compat/benchmark
+args=(--scope "$SCOPE" --scope-receipt "$SCOPE_SHA256" --ce-source "$CE_SRC"
+      --profile "$PROFILE" --profile-receipt "$PROFILE_SHA256" --reviews "$REVIEWS"
+      --capture "$TAG_REPORT" --receipt "$TAG_SHA256" --driver-sha "$DRIVER_SHA"
+      --source-sha "$BUILD_SHA" --binary-sha256 "$BINARY_SHA256" --out "$DRAFT")
+python3 -B "$b/rest_tag_bindings.py" write "${args[@]}"
+python3 -B "$b/rest_tag_bindings.py" verify "${args[@]}"
+python3 -B scripts/compat.py run compat.benchmark.test_rest_tag_bindings --timeout 90
+```
+
+Both commands check two ordered batches of 24 calls. Inspect `selectors.jsonl`
+for the zero-based request index in the named batch and the status and differences
+for each call. The six cases separate numeric and escaped project addressing
+for Reporter, outsider and anonymous sessions. A single failure survives the
+roll-up. A changed raw response can also make the restart unstable even if
+the projected rows match. The digest binds the existing report. The adapter
+cannot reconstruct discarded response bodies or authenticate the recorder.
+
+Exit 0 confirms the draft matches the capture, including any differences.
+Exit 2 rejects an inconsistent capture, pin or package. Recompile the resulting
+`reviews.jsonl` against the [prior inventory](inventory.md) and check the diff.
+Only the tag list ID should change. None of the six legs earns behavioral credit.
