@@ -22,7 +22,7 @@ def receipt(root, interrupted=False):
     return ledger.digest(manifest.encode())
 
 
-class Isolation(fixture.Laboratory):
+class Captures(fixture.Laboratory):
     def setUp(self):
         super().setUp()
         lab.free_port.side_effect = [12003, 12004, 12005, 12006]
@@ -57,9 +57,9 @@ class Isolation(fixture.Laboratory):
     def provision(self, command, env, timeout):
         try:
             outcome = self.child(command, env, timeout)
-        except KeyboardInterrupt:
+        except lab.Terminated:
             self.assertTrue(self.interrupt)
-            return 143, False
+            return driver.Supervision(143, "SIGTERM", True)
         root = Path(env["SWAP_LAB_JOURNAL"]).parent
         if root == self.out:
             return outcome
@@ -70,7 +70,7 @@ class Isolation(fixture.Laboratory):
         raw["runs"]["B"] = dict(phase="replay", started=False, errors=["startup failed"])
         (out / "results.json").write_bytes(ledger.encode(raw))
         self.assertFalse(compare.report(raw, out)["passed"])
-        return 1, False
+        return driver.Supervision(1)
 
     def audit(self, code=2):
         output = io.StringIO()
@@ -101,6 +101,8 @@ class Isolation(fixture.Laboratory):
             path.write_bytes(raw)
             self.args_cli[self.hashes[index]] = original
 
+
+class Isolation(Captures):
     def test_receipts_survive_subsequent_runs_and_preserve_b_and_c(self):
         before = list(self.docker.call_args_list)
         result = self.audit(0)
@@ -275,6 +277,18 @@ class Isolation(fixture.Laboratory):
                                 ("available_memory", driver.MIN_MEMORY)):
             self.alter(2, "preflight.json", lambda row: row["facts"].update({name: threshold-1}))
         self.alter(1, "preflight.json", lambda row: row.update(blockers=["private-engine-error"]))
+
+    def test_reissued_receipt_cannot_turn_an_ordinary_stop_into_an_interruption(self):
+        self.alter(2, "status.json", lambda row: row.update(exit=130))
+        self.alter(2, "journal.jsonl", lambda rows: rows.pop(2))
+        self.alter(2, "status.json", lambda row: row.pop("shutdown"))
+        event = dict(event="interrupted", cid="b"*64, signal="SIGTERM")
+        self.alter(0, "journal.jsonl", lambda rows: rows.insert(-1, event))
+        for change in (dict(trigger="SIGINT"), dict(terminate_requested=False),
+                       dict(terminate_requested=1), dict(child_exit=-15), dict(child_exit=0)):
+            self.alter(2, "status.json", lambda row: row["shutdown"].update(change))
+        for change in (dict(cid="b"*64), dict(signal="SIGINT"), dict(event="ready")):
+            self.alter(2, "journal.jsonl", lambda rows: rows[2].update(change))
 
     def test_fake_interruption_or_forced_cleanup_is_inconclusive(self):
         for change in (dict(exit=124), dict(container="stopped"), dict(blockers=["interrupted"]),

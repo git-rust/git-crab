@@ -2,6 +2,7 @@
 """Plan, check or supervise a new disposable direct DB Swap run on Linux."""
 import argparse
 import contextlib
+from dataclasses import dataclass
 import hashlib
 import json
 import os
@@ -336,7 +337,7 @@ def preflight(args, env):
 def ownership(raw, cid):
     """Match the creator file to both independent inspections and the original allocation."""
     rows = [ledger.decode(line) for line in raw.splitlines()]
-    ledger.require(len(rows) in (3, 4), "incomplete lifecycle")
+    ledger.require(len(rows) in (3, 4, 5), "incomplete lifecycle")
     allocation = rows[0]
     ledger.fields(allocation, ("event", "label", "http", "ssh"))
     ledger.hexadecimal(allocation["label"], 24)
@@ -345,13 +346,16 @@ def ownership(raw, cid):
                    "invalid loopback ports")
     owner = dict(cid=cid, label=allocation["label"], http=ports[0], ssh=ports[1],
                  image=lab.DIGEST, auto_remove=True)
-    ready = len(rows) == 4
+    ready = rows[2].get("event") == "ready"
+    interrupted = rows[-2].get("event") == "interrupted"
     expected = [dict(allocation, event="allocation"), dict(owner, event="owned")]
     if ready:
         expected.append(dict(event="ready", cid=cid))
+    if interrupted:
+        expected.append(dict(event="interrupted", cid=cid, signal="SIGTERM"))
     expected.append(dict(owner, event="stopped"))
     ledger.require(ledger.encode(rows) == ledger.encode(expected), "mismatched container lifecycle")
-    return owner, "stopped" if ready else "stopped_before_ready"
+    return owner, "stopped" if ready else "stopped_before_ready", interrupted
 
 
 def journal(out):
@@ -360,9 +364,17 @@ def journal(out):
 
 def journal_status(out):
     try:
-        return journal(out)[1]
+        return journal(out)[1:]
     except ERRORS:
-        return "unverified"
+        return "unverified", False
+
+
+@dataclass(frozen=True)
+class Supervision:
+    child_exit: int
+    trigger: str | None = None
+    terminate_requested: bool = False
+    forced: bool = False
 
 
 def supervise(command, env, timeout):
@@ -377,21 +389,19 @@ def supervise(command, env, timeout):
         while not pending and time.monotonic() < deadline:
             try:
                 code = proc.wait(timeout=0.25)
-                return (128 + pending[0], False) if pending else (code, False)
+                return Supervision(code, signal.Signals(pending[0]).name if pending else None)
             except subprocess.TimeoutExpired:
                 continue
         # The child has a SIGTERM handler. Give docker run + inspect + stop their bounded grace.
-        code = 128 + pending[0] if pending else 124
+        trigger = signal.Signals(pending[0]).name if pending else "deadline"
         proc.terminate()
         try:
-            proc.wait(timeout=1600)
-            return code, False
+            return Supervision(proc.wait(timeout=1600), trigger, terminate_requested=True)
         except subprocess.TimeoutExpired:
             # Only the unreaped session leader and its own process group. Never look up PIDs by name.
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(proc.pid, signal.SIGKILL)
-            proc.wait(timeout=30)
-            return code, True
+            return Supervision(proc.wait(timeout=30), trigger, terminate_requested=True, forced=True)
 
 
 def evidence(args, scratch, clients):
@@ -464,11 +474,12 @@ def execute(args, scratch):
         command = [sys.executable, "-B", str(SWAP / "bench.py"), "--out", str(args.out / "db_swap"),
                    "--samples", str(args.samples)]
         try:
-            code, forced = supervise(command, env, args.timeout)
+            child = supervise(command, env, args.timeout)
         except ERRORS:
-            code, forced = 2, True
-        status["container"] = journal_status(args.out)
-        if forced:
+            child = Supervision(2, forced=True)
+        code = child.child_exit
+        status["container"], acknowledged = journal_status(args.out)
+        if child.forced:
             status["blockers"].append("child_cleanup_unverified")
         if status["container"] != "stopped":
             status["blockers"].append("container_" + status["container"])
@@ -484,10 +495,18 @@ def execute(args, scratch):
                 status["blockers"].append("inconsistent_exit")
         except ERRORS:
             status["blockers"].append("incomplete_evidence")
-        if code in (124, 130, 143):
-            status["blockers"].append("deadline" if code == 124 else "interrupted")
-            status["exit"] = code
-        elif code not in (0, 1):
+        if child.trigger is not None:
+            status["shutdown"] = dict(trigger=child.trigger, terminate_requested=child.terminate_requested,
+                                      child_exit=code)
+            if child.trigger == "deadline":
+                status["blockers"].append("deadline")
+                status["exit"] = 124
+            else:
+                if not (child.terminate_requested and acknowledged and code == 128 + signal.SIGTERM):
+                    status["blockers"].append("interruption_unverified")
+                status["blockers"].append("interrupted")
+                status["exit"] = 128 + signal.Signals[child.trigger]
+        elif code not in (0, 1) or acknowledged:
             status["blockers"].append("child_error")
         elif not status["blockers"]:
             status["exit"] = code

@@ -106,7 +106,9 @@ def check(args):
         raw = capture(source, interrupted, identities)
         facts = preflight(args, raw)
         metadata.add(ledger.digest(ledger.encode(facts)))
-        owner, stop = driver.ownership(raw["journal.jsonl"], driver.lab.creator_id(raw["journal.jsonl.cid"]))
+        cid = driver.lab.creator_id(raw["journal.jsonl.cid"])
+        owner, stop, acknowledged = driver.ownership(raw["journal.jsonl"], cid)
+        ledger.require(acknowledged is interrupted, "wrong interruption acknowledgement")
         labels.add(owner["label"])
         cids.add(owner["cid"])
         ports.update((owner["http"], owner["ssh"]))
@@ -115,7 +117,9 @@ def check(args):
             code = status["exit"]
             ledger.require(type(code) is int and code in (130, 143), "expected a signal")
             interruption = dict(exit=code, container="stopped_before_ready")
-            expected = dict(interruption, legs={},
+            trigger = "SIGINT" if code == 130 else "SIGTERM"
+            shutdown = dict(trigger=trigger, terminate_requested=True, child_exit=143)
+            expected = dict(interruption, legs={}, shutdown=shutdown,
                             blockers=["container_stopped_before_ready", "incomplete_evidence", "interrupted"])
         else:
             expected, runtime, worker_digest = completed(args, raw, owner, facts, clusters)
