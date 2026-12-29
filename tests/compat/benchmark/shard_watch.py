@@ -99,9 +99,13 @@ def schedule(out, run, scope, profile, bindings, parallel, trusted):
 
 
 def tickets(out, plan, trusted):
+    issued = {}
     for i, wave in enumerate(plan["waves"], 1):
-        expected = ticket(trusted, i, wave)
-        ledger.require(ledger.read_file(out, f"wave-{i}.json") == ledger.encode(expected), "changed wave ticket")
+        name = f"wave-{i}.json"
+        expected = ledger.encode(ticket(trusted, i, wave))
+        ledger.require(ledger.read_file(out, name) == expected, "changed wave ticket")
+        issued[name] = ledger.digest(expected)
+    return issued
 
 
 def deliveries(folder, plan, trusted):
@@ -134,6 +138,18 @@ def check_ledger(directory, run, profile, batches):
     ledger.require({p.name for p in directory.iterdir()} == members, "unexpected ledger member")
 
 
+def confirm_ledger(directory, receipt, run, scope, profile, batches):
+    measured = ledger.verify(directory, receipt)
+    ledger.require(ledger.encode(measured[:3]) == ledger.encode([run, scope, profile]), "different ledger inputs")
+    check_ledger(directory, run, profile, batches)
+
+
+def confirm_spool(out, issued, accepted, names):
+    # The ledger may take longer than the worker handoff. Reopen every input without cached stamps.
+    barrier(out / "incoming", issued, accepted, {})
+    ledger.require({p.name for p in out.iterdir()} == names, "changed spool contents")
+
+
 def verify(out, run, scope, profile, bindings, *, parallel, trusted, status_sha256):
     """Reopen a stopped collector's private spool using a separately saved status pin."""
     plan = schedule(out, run, scope, profile, bindings, parallel, trusted)
@@ -145,15 +161,14 @@ def verify(out, run, scope, profile, bindings, *, parallel, trusted, status_sha2
     raw = ledger.read_file(out, "status.json")
     ledger.require(ledger.digest(raw) == status_sha256, "different collector status")
     receipt = ledger.decode(raw)["receipt"]
-    tickets(out, plan, trusted)
+    issued = tickets(out, plan, trusted)
     missing, batches, hashes = deliveries(out / "incoming", plan, trusted)
     expected = dict(state="collected", schedule_sha256=trusted, wave=count, pending=[], deliveries=hashes,
                     receipt=receipt, release=False, behavioral_passes=0)
     ledger.require(not missing and raw == ledger.encode(expected), "inconsistent collection status")
-    directory = out / "ledger"
-    measured = ledger.verify(directory, receipt)
-    ledger.require(ledger.encode(measured[:3]) == ledger.encode([run, scope, profile]), "different ledger inputs")
-    check_ledger(directory, run, profile, batches)
+    confirm_ledger(out / "ledger", receipt, run, scope, profile, batches)
+    confirm_spool(out, issued, hashes, names)
+    ledger.require(ledger.read_file(out, "status.json") == raw, "changed collector status")
     return expected
 
 
@@ -191,7 +206,14 @@ def collect(out, run, scope, profile, bindings, *, parallel, trusted):
         tickets(out, plan, trusted)
         missing, batches, hashes = deliveries(folder, plan, trusted)
         ledger.require(not missing and hashes == status["deliveries"], "changed delivery")
-        receipt = ledger.seal(out / "ledger", run, scope, profile, ingest.collect(run, profile, batches))
+        with tempfile.TemporaryDirectory(dir=out) as name:
+            stage = Path(name)
+            directory = stage / "ledger"
+            receipt = ledger.seal(directory, run, scope, profile, ingest.collect(run, profile, batches))
+            confirm_ledger(directory, receipt, run, scope, profile, batches)
+            confirm_spool(out, issued, hashes, issued.keys() | {"incoming", stage.name})
+            ledger.require(not stage.is_symlink(), "indirect staging directory")
+            directory.rename(out / "ledger")
         status.update(state="collected", receipt=receipt)
     except TimeoutError:
         status["state"] = "timeout"

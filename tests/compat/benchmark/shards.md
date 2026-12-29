@@ -134,8 +134,22 @@ device, inode, size and nanosecond modification and change times. These
 checks cannot prevent concurrent writes. After the last wave the
 collector reads every input again without that cache before sealing the
 private ledger. Final reconciliation and ledger writing follow the
-delivery deadline. Save the printed receipt independently and verify
-the ledger before comparison.
+delivery deadline.
+
+The collector writes the ledger to a temporary directory on the same
+filesystem. It reopens that ledger, checks every primary observation and
+compares the run, scope, profile and event order with the delivered
+batches. A valid F02 receipt for reordered attempts still fails this
+check. Before moving the ledger into place it checks the spool contents
+and rehashes each ticket and delivery without cached timestamps. A
+failure or interruption during this readback discards the staged ledger.
+The incoming files, tickets and original accepted hashes remain available
+for diagnosis. A delivery changed after acceptance can therefore have
+an accepted hash and still invalidate the run.
+
+Save the printed receipt independently and verify the ledger before
+comparison. Require the complete collector status as well as the ledger.
+The final rename and status write are separate filesystem operations.
 
 Exit 0 means collection finished, including when every observation is
 blocked. Exit 2 indicates invalid inputs, timeout or a failed check.
@@ -172,9 +186,12 @@ Use the saved pin. Deriving it from the directory under review would lose
 the independent check. Exit 0 with `verified=true` requires every ticket in
 order, an exact delivery set, a matching status and a verified ledger.
 Each original observation and attempt must match the corresponding ledger
-record. A changed ticket, missing shard, replacement ledger, stale status
-or extra file blocks verification. No worker starts and no file is written
-in this mode. Initial collection prints `verified=false`.
+record. After reading the ledger, the verifier checks the spool contents,
+tickets, deliveries and pinned status again. A changed ticket, missing
+shard, replacement ledger, stale status or extra file blocks verification.
+Stop writers before this check. Files can still change after their last
+read. No worker starts and no file is written in this mode. Initial
+collection prints `verified=false`.
 
 The check establishes consistency of the retained files. It cannot prove
 remote job timing, protected execution, artifact retention or a positive
