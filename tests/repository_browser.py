@@ -224,6 +224,26 @@ def exercise(root):
             expect(page.get_by_test_id("history-button")).to_have_attribute(
                 "href", urlsplit(url).path + "/-/commits/" + encoded_ref + "?ref_type=heads"
             )
+            network = f"{url}/-/network/{encoded_ref}"
+            full = requests.get(network + ".json", params={"ref_type": "heads"}, timeout=5)
+            full.raise_for_status()
+            nodes = {item["id"]: item for item in full.json()["commits"]}
+            assert [parent[0] for parent in nodes[merged]["parents"]] == [tip, side]
+            assert nodes[tip]["space"] != nodes[side]["space"]
+            assert nodes[tip]["author"]["name"] == "File Owner"
+            for kind, revision in (("heads", tip), ("tags", old)):
+                date = git("show", "-s", "--format=%ct", revision)
+                expected = git("rev-list", "--topo-order", "--branches", "--tags", f"--until=@{date}").splitlines()
+                history = requests.get(network, params={"format": "json", "ref_type": kind, "filter_ref": 1}, timeout=5)
+                history.raise_for_status()
+                assert [item["id"] for item in history.json()["commits"]] == expected
+            page.goto(network + "?ref_type=heads")
+            figure = page.get_by_role("figure")
+            expect(figure.get_by_role("link", name="Merge binary fixture", exact=False)).to_be_visible()
+            search = page.get_by_placeholder("Enter a Git revision")
+            search.fill(old[:9])
+            search.press("Enter")
+            expect(figure).to_have_attribute("data-commit-id", old)
             page.goto(url)
             sidebar = page.get_by_test_id("project-page-sidebar")
             expect(sidebar.get_by_role("link", name="README", exact=True)).to_have_attribute(
@@ -412,8 +432,9 @@ def exercise(root):
             assert requests.get(private.web_url, auth=("visitor", tokens["visitor"]), timeout=5).status_code == 404
             assert requests.get(private_blob, auth=("owner", tokens["owner"]), timeout=5).status_code == 200
             for suffix in ("", ".json"):
-                private_graph = private.web_url + "/-/graphs/main" + suffix
-                assert requests.get(private_graph, auth=("visitor", tokens["visitor"]), timeout=5).status_code == 404
+                for route in ("graphs", "network"):
+                    private_graph = f"{private.web_url}/-/{route}/main{suffix}"
+                    assert requests.get(private_graph, auth=("visitor", tokens["visitor"]), timeout=5).status_code == 404
             private_files = private.web_url + "/-/files/main.json"
             assert requests.get(private_files, timeout=5).status_code == 404
             assert requests.get(private_files, auth=("visitor", tokens["visitor"]), timeout=5).status_code == 404

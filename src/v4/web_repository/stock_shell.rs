@@ -16,6 +16,8 @@ use serde_json::{Value, json};
 use url::Url;
 
 const ASSET_TAGS: &str = include_str!("stock_blob_assets.html");
+pub(crate) const NO_AVATAR: &str =
+    "/assets/no_avatar-849f9c04a3a0d0cea2424ae97b27447dc64a7dbfae83c036c45b403392f0e8ba.png";
 pub(in crate::v4) const SPRITE_ICONS: &str =
     "/assets/icons-c33971e20f30a791de3ca935bad7098d65eac64b537ff98fed28c2589f917fd9.svg";
 pub(super) const ILLUSTRATIONS: &str =
@@ -528,6 +530,18 @@ async fn project(
                 &format!("{path}/-/tags"),
                 active,
             ),
+            item(
+                "graphs",
+                text("Repository graph", "Граф репозитория"),
+                &format!("{path}/-/network/{reference}{query}"),
+                active,
+            ),
+            item(
+                "compare",
+                text("Compare revisions", "Сравнение ревизий"),
+                &format!("{path}/-/compare"),
+                active,
+            ),
         ]
     } else {
         Vec::new()
@@ -673,20 +687,6 @@ async fn project(
             &format!("{path}/-/snippets"),
             active,
         ));
-        code.push(item(
-            "forks",
-            text("Forks", "Форки"),
-            &format!("{path}/-/forks"),
-            active,
-        ));
-        if repository_visible {
-            code.push(item(
-                "compare",
-                text("Compare revisions", "Сравнение ревизий"),
-                &format!("{path}/-/compare"),
-                active,
-            ));
-        }
     }
     let mut deploy = Vec::new();
     if project.code_visible() {

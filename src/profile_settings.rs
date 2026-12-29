@@ -830,8 +830,7 @@ async fn page(
         avatar_url = if account.has_avatar {
             format!("/api/v4/users/{}/avatar", account.api_id)
         } else {
-            "/assets/no_avatar-849f9c04a3a0d0cea2424ae97b27447dc64a7dbfae83c036c45b403392f0e8ba.png"
-                .to_owned()
+            crate::v4::web_repository::stock_shell::NO_AVATAR.to_owned()
         },
         avatar_description = if account.has_avatar {
             "You can change your avatar here"

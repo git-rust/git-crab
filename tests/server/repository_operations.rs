@@ -104,6 +104,57 @@ fn feature(p: &Project<'_>) -> String {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn repository_graph_uses_visible_refs_and_follows_the_selected_revision() {
+    fixture(|p, root| {
+        let tip = feature(p);
+        let get = |user: &NamedTempFile, path: &str| {
+            super::request(
+                p.base,
+                &format!("/owner/repository-ops/-/{path}"),
+                &["-H", &format!("@{}", user.path().display())],
+            )
+        };
+        for path in ["network/main", "network/main.json", "graphs/main.json"] {
+            assert_eq!(get(p.other, path).0, 404);
+        }
+        let (status, page) = get(p.owner, "network/feature");
+        assert_eq!(status, 200);
+        assert!(page.contains("pages.projects.network.show"));
+        assert!(page.contains(&format!("data-commit-id=\"{tip}\"")));
+        let read = |path| {
+            let (status, body) = get(p.owner, path);
+            assert_eq!(status, 200);
+            serde_json::from_str::<Value>(&body).expect("graph data")
+        };
+        let graph = read("network/main.json");
+        assert_eq!(graph["commits"][0]["id"], tip);
+        assert_eq!(graph["commits"][0]["parents"][0][0], root);
+        assert_eq!(graph["commits"][1]["refs"], "main");
+        assert_eq!(graph["days"].as_array().map(Vec::len), Some(2));
+        let subset = read("network/feature?extended_sha1=main&filter_ref=1&format=json");
+        let commits = subset["commits"].as_array().expect("commits before cutoff");
+        assert_eq!(commits.last().expect("main included")["id"], root);
+        assert_eq!(
+            commits.len(),
+            if graph["commits"][0]["date"] == graph["commits"][1]["date"] {
+                2
+            } else {
+                1
+            }
+        );
+        assert_eq!(
+            read("graphs/feature.json").as_array().map(Vec::len),
+            Some(2)
+        );
+        assert_eq!(
+            get(p.owner, "network/main.json?extended_sha1=missing").0,
+            404
+        );
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn changelog_preview_matches_committed_range() {
     use base64::{Engine, engine::general_purpose::STANDARD};
     fixture(|p, a| {

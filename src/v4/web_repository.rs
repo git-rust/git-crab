@@ -30,6 +30,7 @@ pub(crate) mod stock_environment;
 pub(crate) mod stock_job;
 pub(crate) mod stock_lists;
 pub(crate) mod stock_merge_request;
+mod stock_network;
 mod stock_overview;
 pub(crate) mod stock_pipeline;
 pub(crate) mod stock_shell;
@@ -580,8 +581,11 @@ pub(crate) async fn browse(
     if unborn && kind == "new" {
         refs.push(format!("refs/heads/{}", info.default_branch));
     }
-    let (tail, format) = if kind == "graphs"
+    let graph = matches!(kind, "graphs" | "network");
+    let (tail, format) = if graph
+        && format.is_none()
         && let Some(name) = tail.strip_suffix(".json")
+        && !matches!(extract(tail, &refs, ref_type.as_deref()), Some((_, "")))
     {
         (name, Some(std::borrow::Cow::Borrowed("json")))
     } else {
@@ -589,19 +593,17 @@ pub(crate) async fn browse(
     };
     let (reference, path) =
         extract(tail.trim_end_matches('/'), &refs, ref_type.as_deref()).ok_or_else(missing)?;
-    if kind == "graphs" {
+    if graph {
         if !path.is_empty() {
             return Err(missing());
         }
-        return stock_contributors::show(
-            app,
-            &info,
-            &repo,
-            reference,
-            crate::sessions::page_locale(headers),
-            format.as_deref(),
-        )
-        .await;
+        let lang = crate::sessions::page_locale(headers);
+        if kind == "network" {
+            return stock_network::show(app, &info, &repo, reference, lang, format.as_deref(), uri)
+                .await;
+        }
+        return stock_contributors::show(app, &info, &repo, reference, lang, format.as_deref())
+            .await;
     }
     if kind == "raw" {
         return raw_from_repo(app, repo, headers, path, reference, true).await;

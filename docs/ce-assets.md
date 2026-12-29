@@ -21,8 +21,14 @@ to hide the project shortcuts. The commit, branch and tag counts stay visible.
 Writers can create the first Wiki page from **Add Wiki**. A README links to the Wiki when
 the viewer can read its home page. GitCrab shows Auto DevOps and Kubernetes as unavailable.
 
-The branches page links to open merge requests from the same project. **Analyze → Contributor
-analytics** groups the most recent 6,000 non-merge commits on the selected ref by author and date.
+The branches page links to open merge requests from the same project. Under **More actions**,
+**Delete merged branches** asks you to type `delete`. It keeps the default branch, protected
+branches and branches used by open merge requests.
+
+**Code → Repository graph** displays up to 650 commits. Choose **Display up to revision**
+to show history up to the commit date of a branch, tag or revision. The project overview still links to forks.
+**Analyze → Contributor analytics** groups the most recent 6,000 non-merge commits on the
+selected ref by author and date.
 
 ### Pipeline editor
 
