@@ -730,6 +730,44 @@ with HTTP 200. Only the local process compares response bytes across
 restart. The review package contains projections. All six paired legs
 remain blocked until both engines and the transfer cases run.
 
+## Branch and tag mutations and protections (W03)
+
+Use `--protections` with `rest_local.py` and `rest_tag_bindings.py`.
+Run `python3 -B scripts/compat.py run compat.benchmark.test_rest_protections --timeout 90`
+for offline checks. The 16 routes cover branch and tag creation and
+deletion, merged branch cleanup, both legacy protection methods and nine
+protected branch and tag operations. The private project has an owner,
+Maintainer and Reporter. Check outsider and anonymous requests as well.
+Use numeric and encoded project identifiers and nested names. Create
+branches and lightweight tags with identical names on different commits.
+
+After each repository mutation, including rejected requests, verify the
+exact names and object IDs of all heads and tags with `git ls-remote`.
+For each accepted cleanup, start with known merged ancestors. Allow at
+most 40 reads within ten seconds, passing the remaining time to Git.
+Only the selected obsolete branches may disappear. A moved tip, a
+reappearing ref, a missing protected ancestor or deletion of another
+name at the default tip is a `refs` failure even on HTTP 202. The second
+cleanup gets a fresh obsolete branch. The final seven refs must survive
+restart. The driver never contacts a remote outside its local fixture.
+
+Check the protected rule and access IDs, per-role permission levels,
+descriptions and force-push setting. Cross-check legacy updates through
+the rule endpoint. The pinned APIs do not promise a sort order for
+protected refs. Compare the full set before checking the single-item
+pages against its order, including filtered and empty pages. The tag
+creation example in `doc/api/tags.md` documents a null message on
+lightweight tags. For readback use the empty Gitaly message checked in
+[the Git content suite](git_content.md). The shared tag schema permits
+both values. Recheck the distinction on live CE.
+
+The schedule contains 149 initial requests and 51 repeated reads from a
+fresh process. Fifteen additional GETs per phase verify the branch or
+tag behind each surviving and removed protection. A mismatched response
+is an `alternate` difference for that role. The package records verdicts
+without raw refs or response bodies. Local evidence leaves all six paired
+legs blocked.
+
 ## Commit, issue and merge request discussions (W03, W04 and W05)
 
 Use `--discussions` with both `rest_local.py` and `rest_tag_bindings.py`.

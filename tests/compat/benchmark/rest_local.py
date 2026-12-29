@@ -24,6 +24,7 @@ import rest_snippet_notes as conversations
 import rest_templates as templates
 import rest_work_items as items
 import rest_deployment_windows as delivery
+import rest_protections as protections
 import rest_discussions as threads
 import rest_issuable_awards as reactions
 import rest_issuable_time as times
@@ -245,13 +246,24 @@ def group_reader(origin, credentials, users):
     return read_groups
 
 
-def resource_reader(origin, credentials, users, contract, *, template_catalog=None):
+def protected_refs(origin, token, source, timeout):
+    client.endpoint(origin)
+    env = git_ops._environment(source) | git_ops._auth(OWNER, token)
+    result = subprocess.run(
+        ["git", "-c", "http.followRedirects=false", "ls-remote", "--refs", "--heads", "--tags",
+         git_ops._remote(origin.base, protections.PATH)],
+        cwd=source, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
+    require(result.returncode == 0)
+    return result.stdout.decode("ascii")
+
+
+def resource_reader(origin, credentials, users, contract, *, template_catalog=None, source=None):
     owner = credentials["owner"]
     group = api(origin, owner, "/groups", dict(name=contract.GROUP, path=contract.GROUP, visibility="private"))
     gid = group["id"]
     levels = {users["owner"]: 50, users["reporter"]: 20}
     api(origin, owner, f"/groups/{gid}/members", dict(user_id=users["reporter"], access_level=20))
-    if contract in (audiences, delivery):
+    if contract in (audiences, delivery, protections):
         api(origin, owner, f"/groups/{gid}/members", dict(user_id=users["maintainer"], access_level=40))
         levels[users["maintainer"]] = 40
     if contract is audiences:
@@ -268,7 +280,7 @@ def resource_reader(origin, credentials, users, contract, *, template_catalog=No
     options = dict(builds_access_level="disabled", default_branch="main") if contract is milestones else {}
     if contract in (schedules, delivery):
         options = dict(default_branch="main")
-    if contract is times:
+    if contract in (times, protections):
         options = dict(default_branch="main", builds_access_level="disabled")
     project = api(origin, owner, "/projects", dict(name="sample", path="sample", namespace_id=gid,
                   visibility="private", initialize_with_readme=contract in (milestones, schedules, times, delivery), auto_devops_enabled=False, **options))
@@ -285,6 +297,8 @@ def resource_reader(origin, credentials, users, contract, *, template_catalog=No
         ids["owner"] = users["owner"]
     require(all(type(value) is int and value > 0 for value in ids.values()))
     handles = dict(catalog=template_catalog) if contract is templates else {}
+    if contract is protections:
+        protections.seed(api, origin, owner, ids, handles)
 
     def check(app):
         if contract is variables:
@@ -304,7 +318,10 @@ def resource_reader(origin, credentials, users, contract, *, template_catalog=No
 
     def read_resources(app, tokens, commit, pid):
         check(app)
-        result = contract.read(app, tokens, commit, pid, ids=ids, handles=handles)
+        kwargs = dict(ids=ids, handles=handles)
+        if contract is protections:
+            kwargs.update(read_refs=partial(protected_refs, app, owner, source))
+        result = contract.read(app, tokens, commit, pid, **kwargs)
         check(app)
         return result
 
@@ -315,10 +332,10 @@ def diagnostic(output, binary, *, tag_pages=False, unsigned=False, file_head=Fal
                commit_statuses=False, markdown_uploads=False, group_uploads=False, badge_scope=False, label_scope=False,
                milestone_scope=False, board_scope=False, schedule_scope=False, integration_scope=False,
                variable_scope=False, snippet_scope=False, note_scope=False, template_catalog=None, work_scope=False, validation_scope=False,
-               rule_scope=False, audience_scope=False, time_scope=False, delivery_scope=False, award_scope=False, thread_scope=False):
+               rule_scope=False, audience_scope=False, time_scope=False, delivery_scope=False, award_scope=False, thread_scope=False, protection_scope=False):
     require(sum((tag_pages, unsigned, file_head, commit_statuses, markdown_uploads, group_uploads, badge_scope,
                  label_scope, milestone_scope, board_scope, schedule_scope, integration_scope, variable_scope, snippet_scope,
-                 note_scope, template_catalog is not None, work_scope, validation_scope, rule_scope, audience_scope, time_scope, delivery_scope, award_scope, thread_scope)) <= 1)
+                 note_scope, template_catalog is not None, work_scope, validation_scope, rule_scope, audience_scope, time_scope, delivery_scope, award_scope, thread_scope, protection_scope)) <= 1)
     reader = files.read if file_head else refs.read if unsigned else tags.read if tag_pages else read
     tag_pages = tag_pages or unsigned
     env = {k: os.environ[k] for k in ("PATH", "LD_LIBRARY_PATH", "PGSHAREDIR") if k in os.environ}
@@ -353,7 +370,7 @@ def diagnostic(output, binary, *, tag_pages=False, unsigned=False, file_head=Fal
                 credentials["admin"] = token
             choices = ((delivery_scope, delivery), (time_scope, times), (audience_scope, audiences), (rule_scope, rules), (validation_scope, validation), (work_scope, items), (template_catalog is not None, templates),
                        (note_scope, conversations), (snippet_scope, snippets), (variable_scope, variables), (integration_scope, integrations),
-                       (schedule_scope, schedules), (award_scope, reactions), (thread_scope, threads),
+                       (schedule_scope, schedules), (award_scope, reactions), (thread_scope, threads), (protection_scope, protections),
                        (board_scope, boards), (milestone_scope, milestones), (label_scope, labels), (badge_scope, badges))
             resource = next((module for selected, module in choices if selected), None)
             if resource in (labels, milestones, boards, templates, times, delivery):
@@ -368,7 +385,7 @@ def diagnostic(output, binary, *, tag_pages=False, unsigned=False, file_head=Fal
                 output["stage"] = "seed"
                 fixture = seed(origin, credentials, source, file_head=file_head)
                 if resource is not None:
-                    reader = resource_reader(origin, credentials, fixture[0], resource, template_catalog=template_catalog)
+                    reader = resource_reader(origin, credentials, fixture[0], resource, template_catalog=template_catalog, source=source)
                 if group_uploads:
                     reader = group_reader(origin, credentials, fixture[0])
                 if markdown_uploads:
@@ -408,6 +425,7 @@ def main():
     parser.add_argument("--binary-sha256", required=True)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--deployment-windows", action="store_true", help="check deployments and freeze periods")
+    mode.add_argument("--protections", action="store_true", help="check branch and tag writes and protections")
     mode.add_argument("--discussions", action="store_true", help="check commit, issue and merge request threads")
     mode.add_argument("--issuable-awards", action="store_true", help="check issue and merge request notes and reactions")
     mode.add_argument("--issuable-time", action="store_true", help="check issue and merge request time tracking")
@@ -442,6 +460,8 @@ def main():
                   ce_sha=ledger.CE, paired=False, behavioral_passes=0, blocked_legs=list(ledger.LEGS))
     if args.deployment_windows:
         output.update(request_plan_sha256=delivery.digest(), mode=delivery.MODE, routes=list(delivery.ROUTES))
+    elif args.protections:
+        output.update(request_plan_sha256=protections.digest(), mode=protections.MODE, routes=list(protections.ROUTES))
     elif args.discussions:
         output.update(request_plan_sha256=threads.digest(), mode=threads.MODE, routes=list(threads.ROUTES))
     elif args.issuable_awards:
@@ -512,6 +532,8 @@ def main():
         template_catalog = None
         if args.deployment_windows:
             delivery.check_ce(args.ce_source)
+        elif args.protections:
+            protections.check_ce(args.ce_source)
         elif args.discussions:
             threads.check_ce(args.ce_source)
         elif args.issuable_awards:
@@ -557,7 +579,7 @@ def main():
                    template_catalog=template_catalog, work_scope=args.work_items, validation_scope=args.integration_validation,
                    rule_scope=args.registry_rules, audience_scope=args.feature_audiences, time_scope=args.issuable_time,
                    delivery_scope=args.deployment_windows, award_scope=args.issuable_awards,
-                   thread_scope=args.discussions)
+                   thread_scope=args.discussions, protection_scope=args.protections)
     except Exception as error:
         # Keep command lines, server logs, URLs and HTTP bodies in the disposable workspace.
         output["fault"] = type(error).__name__
