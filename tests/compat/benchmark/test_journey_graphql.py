@@ -107,6 +107,19 @@ class Wire(unittest.TestCase):
         del mr["preparedAt"]
         self.assertEqual(q.review_stats(journey, project), ["W05.preparedAt"])
 
+    def test_config_is_a_separate_changed_file_only_for_the_coordinator_run(self):
+        mr = dict(id="gid://gitlab/MergeRequest/92", preparedAt="2026-12-28T13:32:51.273Z", commitCount=1)
+        project = dict(id="gid://gitlab/Project/9", mergeRequest=mr)
+        j = fixture()
+        j.result["ci"] = {}
+        for lfs, count in ((False, 2), (True, 4)):
+            j.result["with_lfs"] = lfs
+            with self.subTest(lfs=lfs):
+                mr["diffStatsSummary"] = dict(fileCount=count)
+                self.assertEqual(q.review_stats(j, project), [])
+                mr["diffStatsSummary"] = dict(fileCount=count-1)
+                self.assertEqual(q.review_stats(j, project), ["W05.stats"])
+
     def test_closed_listener(self):
         for origin in (
             "https://example.invalid",

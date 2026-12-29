@@ -72,7 +72,7 @@ def preflight(args, raw):
     return facts
 
 
-def completed(args, raw, owner, facts, clusters):
+def completed(args, raw, owner, facts, clusters, repositories):
     results = ledger.decode(raw["db_swap/results.json"])
     ledger.require(results["origin_label"] == owner["label"], "unrelated workload")
     runtime = {}
@@ -85,6 +85,9 @@ def completed(args, raw, owner, facts, clusters):
         legs, passed = driver.review(args, Path(directory), results, ledger.decode(raw["db_swap/diff.json"]),
                                      ledger.digest(raw["db_swap/compat_report.md"]), facts["clients"])
     ledger.require(all(legs[k]["startup"] != "blocked" for k in ("B", "C")), "missing exchange leg")
+    key = runtime["rust"].pop("repository_host_key_sha256")
+    ledger.require(key not in repositories, "reused native repository host key")
+    repositories.add(key)
     for item in runtime.values():
         cluster = item["postgres"].pop("cluster_sha256")
         ledger.require(cluster not in clusters, "reused origin database")
@@ -102,7 +105,7 @@ def check(args):
     ledger.hexadecimal(args.binary_sha256)
     ledger.require(args.samples >= 4 and args.samples % 4 == 0, "invalid samples")
     identities, labels, cids, ports, metadata, runtimes = (set() for _ in range(6))
-    runs, worker_digests, clusters = [], [], set()
+    runs, worker_digests, clusters, repositories = [], [], set(), set()
     for source, interrupted in ((args.first, False), (args.second, False), (args.interrupted, True)):
         raw = capture(source, interrupted, identities)
         facts = preflight(args, raw)
@@ -123,7 +126,7 @@ def check(args):
             expected = dict(interruption, legs={}, shutdown=shutdown,
                             blockers=["container_stopped_before_ready", "incomplete_evidence", "interrupted"])
         else:
-            expected, runtime, worker_digest = completed(args, raw, owner, facts, clusters)
+            expected, runtime, worker_digest = completed(args, raw, owner, facts, clusters, repositories)
             runtimes.add(runtime)
             worker_digests.append(worker_digest)
             runs.append(expected)

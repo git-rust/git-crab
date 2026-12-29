@@ -16,6 +16,7 @@ import contributor as c
 import contributor_access as member
 import contributor_browser as visual
 import contributor_ci as protocol
+import contributor_graphql as graphql
 import contributor_local as local
 import contributor_mail as notice
 import contributor_oci as registry
@@ -305,6 +306,10 @@ def run(args, result):
     result.update(source_sha_declared=args.source_sha, binary_sha256=args.binary_sha256,
                   driver_sha=driver, driver_dirty=bool(dirty), review_sources=review_anchors,
                   client=matrix["tools"]["git"], verified=[], no_ci=[])
+    documents = None
+    if getattr(args, "graphql_scope", None) is not None:
+        result["stage"] = "graphql_sources"
+        documents = graphql.prepare(args.graphql_scope, args.scope_receipt, args.ce_source, args.fault, result)
     browser_lock = None
     if getattr(args, "browser_scope", None) is not None:
         result["stage"] = "ui_sources"
@@ -341,6 +346,8 @@ def run(args, result):
             if browser_lock is not None:
                 scan = visual.browser.observer(binary, result["browser"])
                 visit = visual.combine(scan, observer, result)
+            if documents is not None:
+                visit = graphql.combine(documents, visit, result)
             if getattr(args, "member_reads", False):
                 result["member_reads"] = []
                 visit = member.combine(visit)
@@ -352,11 +359,15 @@ def run(args, result):
         observer.receipts(3)
     if browser_lock is not None:
         visual.validate(result, browser_lock)
+    if documents is not None:
+        graphql.validate(result)
     complete(result)
+    if documents is not None:
+        graphql.wire.apply_outcome(result)
     if browser_lock is not None:
         result["remaining"].remove("UI")
         result["remaining"].append("other_UI_states_roles_and_clients")
-        if result["browser"]["different"]:
+        if result["browser"]["different"] and result["outcome"] == "local_match":
             result.update(outcome="difference", failure=dict(owner="T04", step=result["browser"]["different"][0]))
 
 
@@ -370,19 +381,28 @@ def main():
     parser.add_argument("--member-reads", action="store_true", help="check contributor LFS reads from empty stores")
     parser.add_argument("--publication", action="store_true", help="bind the event to a released package file")
     parser.add_argument("--mail", action="store_true", help="check a local mention before and after revocation")
+    parser.add_argument("--graphql-scope", type=Path, help="use a private F01 scope for GraphQL reads")
     parser.add_argument("--browser-scope", type=Path, help="use a private F01 scope for Chromium reads")
     parser.add_argument("--scope-receipt", help="independently recorded SHA-256 of scope.lock.json")
     parser.add_argument("--protocol-ci", action="store_true", help="check a synthetic coordinator handoff")
     parser.add_argument("--distribution", type=Path)
     parser.add_argument("--skopeo", type=Path)
-    parser.add_argument("--fault", choices=("none", "wrong-issue", "wrong-file", "wrong-mail", "wrong-oci", "wrong-ci"),
+    parser.add_argument("--fault", choices=("none", "wrong-issue", "wrong-file", "wrong-mail", "wrong-oci", "wrong-ci",
+                                            "wrong-graphql"),
                         default="none")
     args = parser.parse_args()
     try:
         oci = registry.requested(args.distribution, args.skopeo, args.publication, args.fault)
     except ValueError as exc:
         parser.error(str(exc))
-    if ((args.browser_scope is None) != (args.scope_receipt is None)
+    if args.fault == "wrong-graphql" and args.graphql_scope is None:
+        parser.error("use --graphql-scope with --fault wrong-graphql")
+    if args.graphql_scope is not None and (
+        not args.publication or not args.scope_receipt or args.out.resolve().is_relative_to(args.graphql_scope.resolve())
+        or args.browser_scope is not None and args.browser_scope.resolve() != args.graphql_scope.resolve()
+    ):
+        parser.error("use --graphql-scope with --publication, a common scope, its receipt and external output")
+    if (args.graphql_scope is None and (args.browser_scope is None) != (args.scope_receipt is None)
             or args.browser_scope is not None and (not args.publication or args.out.resolve().is_relative_to(
                 args.browser_scope.resolve()))):
         parser.error("use --browser-scope with --scope-receipt, --publication and output outside the scope")
@@ -400,7 +420,9 @@ def main():
         parser.error("use an isolated process and fresh output outside both source trees")
     os.umask(0o077)
     signal.signal(signal.SIGTERM, local.interrupt)
-    result = start(args.fault, publication=args.publication, mail=args.mail, oci=oci, ci=args.protocol_ci)
+    # The GraphQL control changes one query variable only. All other clients use the original issue.
+    callback_fault = "none" if args.fault == "wrong-graphql" else args.fault
+    result = start(callback_fault, publication=args.publication, mail=args.mail, oci=oci, ci=args.protocol_ci)
     with args.out.open("xb") as output:
         try:
             run(args, result)

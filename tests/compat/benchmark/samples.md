@@ -16,6 +16,7 @@ From the repository root run
 
 ```sh
 python3 -B scripts/compat.py run compat.benchmark.test_samples
+python3 -B scripts/compat.py run compat.benchmark.test_lab_driver --timeout 90
 cd tests/compat/benchmark
 python3 -B - <<'PY'
 from test_samples import Series
@@ -56,6 +57,29 @@ window and a summary that disagrees with the raw series. Check
 `summary["all_successful"]` separately. A verified summary can describe a
 failed trial. Verifying arithmetic does not authenticate the input, validate
 the underlying transfer or approve a performance budget.
+
+For a complete DB Swap leg, review the enclosing record as well.
+
+```python
+from samples import verify_run
+
+result = verify_run(data["runs"]["B"], target="B", count=100)
+```
+
+The [lab supervisor](lab.md) and its offline isolation review apply this
+check to all four legs. Each series must match its target, phase and planned
+count. Review reconstructs `perf.success`, the ordered `latency_ms` values
+and every mixed metric. For the eight-call example the mixed rate is
+1,000 payloads/s, while the wall rate is about 666.67 successful GETs/s.
+Changing either rate and regenerating the diff and Markdown still fails
+review. A valid HTTP 200 payload for the wrong fixture can contribute to
+the mixed rate while failing the semantic check.
+
+An unmeasured leg can return `None` only without a measurement claim.
+A failed startup or an explicit skip leaves the other legs reviewable.
+A completed trial with a recorded failure returns its recomputed summary
+with `all_successful` false. Neither outcome qualifies for a passing run.
+Older reports containing only aggregates need a fresh capture.
 
 ## Time, outcomes and units
 

@@ -200,6 +200,17 @@ that identity before creating workload tokens. Both digests are checked again
 before fencing writers. A changed or shared cluster blocks the exchange.
 Phases B and C reuse the exchanged stores and make no new origin claims.
 
+For the native seed, create the private repository directory exclusively
+before launching GitCrab. An existing directory blocks startup even if it
+looks empty. GitCrab persists its SSH host key there (`src/ssh.rs`). Before
+creating workload tokens and after running the workload, verify the original
+directory identity and match the public key from `ssh-keygen -y` against
+the single SSH listener fingerprint in that process's startup log.
+Keep only its SHA-256 digest in `runs.rust.runtime.repository_host_key_sha256`.
+The isolation check rejects a repeated digest across fresh runs.
+This identifies reuse of the host key. A replaced key can conceal shared
+storage, and the startup log alone cannot authenticate a later connection.
+
 The native server version number must also match the preflight
 `postgres --version` output down to the minor release. For example,
 17.12 yields 170012. This is checked before creating native workload
@@ -243,8 +254,10 @@ GITCRAB_SCHEMA_TEST=1 python3 -B tests/compat/benchmark/test_schema_pg.py
 * `db_swap/` holds private raw evidence, the diff and `compat_report.md`. The driver regenerates
   both reports in scratch space and checks them against the captured files before accepting a result.
   JSON object order and whitespace may vary. Duplicate keys, non-finite numbers and changes in
-  the types of totals or verdicts invalidate evidence. A successful profile requires integer
-  sample and failure counts for each run, with exactly the planned sample count and zero failures.
+  the types of totals or verdicts invalidate evidence. The driver also [replays the raw
+  samples](samples.md#recompute-privately) behind each measured leg, even when a different
+  leg failed to start. A passing run requires the planned count, successful warm-up
+  and timed requests, and all five PSS readings on each target.
   An ambiguous journal entry leaves container cleanup unverified.
 
 Exit 0 indicates a successful preflight or a passing direct profile, depending on the command.

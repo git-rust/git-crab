@@ -94,11 +94,13 @@ def review_stats(j, project):
     mr = project["mergeRequest"]
     if not isinstance(mr, dict) or not reviews.valid_time(mr.get("preparedAt")):
         return ["W05.preparedAt"]
+    # Guide plus the LFS pointer and tracking rule, and the optional CI configuration.
+    file_count = (3 if j.result["with_lfs"] else 1) + int("ci" in j.result)
     expected = dict(
         id=gid("MergeRequest", j.mr["id"]),
         preparedAt=mr["preparedAt"],
         commitCount=1,
-        diffStatsSummary=dict(fileCount=3 if j.result["with_lfs"] else 1),
+        diffStatsSummary=dict(fileCount=file_count),
     )
     errors = []
     if project["id"] != gid("Project", j.values["id"]):

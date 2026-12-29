@@ -189,3 +189,29 @@ attachment. They add no separate REST or performance results. They cover
 only this disposable project and the pinned client. Run
 `python3 -B scripts/compat.py run compat.benchmark.test_contributor_access --timeout 90`
 for the offline controls.
+
+## Read the published contribution through GraphQL
+
+Add `--graphql-scope "$scope" --scope-receipt "$receipt" --publication`
+to the callback command. Use the same private F01 directory and independent
+receipt as Chromium when combining both clients. Run the
+[standalone GraphQL checks](journey_graphql.md) separately for comparison.
+
+At each checkpoint the two users make the same six GraphQL requests
+before the callback can stop the process. The driver checks the REST
+project, target, unrelated issue, review, discussion, notes and topic,
+then verifies the requests and compares the responses. After removal the
+contributor still has a viewer identity but the project must be null.
+The guide counts as one changed file. LFS adds a pointer and its tracking
+rule. The coordinator adds the CI configuration.
+
+Repeat with a new output path and `--fault wrong-graphql`. The developer
+requests the unrelated issue once after reload. Expect exit 1 and
+`W04` at `reloaded.developer.R00Project` with 23 of 24 matching GraphQL
+reads. The callback and any browser visits still target the original
+issue. Their observations stay separate. A missing phase or mismatched
+scope blocks the run. There are no additional component votes, Apollo
+state checks or paired results.
+
+Run `python3 -B scripts/compat.py run compat.benchmark.test_contributor_graphql --timeout 90`
+and `python3 -B scripts/compat.py run compat.benchmark.test_journey_graphql --timeout 90`.
