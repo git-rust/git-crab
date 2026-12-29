@@ -1,4 +1,5 @@
 """Offline R00 controls for binding a webhook to its contribution."""
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from uuid import UUID
@@ -33,6 +34,65 @@ def entry(number, code):
 
 
 class ContributorCallbacks(unittest.TestCase):
+    def published(self):
+        item = hook.start("none", publication=True)
+        digest = ledger.digest(b"merged")
+        item.update(with_lfs=True, commits=dict(merged="a"*40), attachment_sha256=digest,
+                    publication=dict(merge_sha="a"*40, sha256=digest,
+                                     linked_sha256=dict.fromkeys(hook.publish.PHASES, digest)))
+        item["hooks"]["delivered"] = dict.fromkeys(hook.PHASES, digest)
+        return item
+
+    def test_release_digest_survives_all_checkpoint_labels(self):
+        item = self.published()
+        hook.linked(ledger.decode(ledger.encode(item)))
+        self.assertEqual(item["mode"], "composed_publication_hook")
+        self.assertFalse(item["paired"])
+        self.assertEqual(item["component_votes"], 0)
+        self.assertEqual(item["behavioral_passes"], 0)
+
+    def test_changed_file_at_each_delivery_is_a_handoff_failure(self):
+        for phase in hook.PHASES:
+            item = self.published()
+            item["hooks"]["delivered"][phase] = ledger.digest(b"base")
+            with self.subTest(phase=phase), self.assertRaisesRegex(c.Handoff, "event_to_package"):
+                hook.linked(item)
+
+    def test_missing_delivery_and_changed_lfs_or_revision(self):
+        item = self.published()
+        item["publication"]["merge_sha"] = "b"*40
+        with self.assertRaisesRegex(c.Handoff, "published_revision"):
+            hook.linked(item)
+        item = self.published()
+        item["attachment_sha256"] = ledger.digest(b"other")
+        with self.assertRaisesRegex(c.Handoff, "published_attachment"):
+            hook.linked(item)
+        item = self.published()
+        del item["hooks"]["delivered"]["after_restart"]
+        with self.assertRaisesRegex(c.Handoff, "missing_delivery"):
+            hook.linked(item)
+
+    def test_wrong_file_is_a_real_baseline_not_a_fake_digest(self):
+        artifact = SimpleNamespace(merged="a"*40, files={hook.publish.BINARY: b"merged", hook.publish.BASELINE: b"base"})
+        for fault, raw in (("none", b"merged"), ("wrong-file", b"base")):
+            marker = hook.marker(artifact.merged, artifact, fault)
+            self.assertEqual(marker, MARKER + " package " + ledger.digest(raw))
+            item = receipt(1, description=marker)
+            item["body"]["changes"]["description"]["current"] = marker
+            hook.event([item], 1, ISSUE, 7, ACTOR, marker)
+            with self.assertRaisesRegex(c.Handoff, "event_to_issue"):
+                hook.event([item], 1, ISSUE, 7, ACTOR, MARKER)
+        with self.assertRaisesRegex(c.Handoff, "published_revision"):
+            hook.marker("b"*40, artifact, "none")
+
+    def test_wrong_file_requires_publication(self):
+        with self.assertRaises(ValueError):
+            hook.start("wrong-file")
+        result = hook.start("wrong-file", publication=True)
+        self.assertEqual(result["hooks"]["fault"], "wrong-file")
+        self.assertEqual(result["fault"], "none")
+        self.assertEqual(hook.marker("a"*40, None, "none"), MARKER)
+
     def test_inventory(self):
         self.assertLessEqual(set(hook.ROUTES.values()), set(inventory.catalogs({})[0]["rest"]))
 

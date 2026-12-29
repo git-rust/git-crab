@@ -14,6 +14,7 @@ import ce_sources
 import clients
 import contributor as c
 import contributor_local as local
+import contributor_publish as publish
 import effects
 import effects_local
 import effects_receiver as receiver
@@ -61,17 +62,43 @@ def history(rows, first, statuses, durable):
     return ids
 
 
-def start(fault):
-    if fault not in ("none", "wrong-issue"):
+def start(fault, *, publication=False):
+    if fault not in ("none", "wrong-issue") and not (publication and fault == "wrong-file"):
         raise ValueError("unapproved callback control")
     result = c.start("none")
     result.update(mode="composed_contributor_hook", outcome="blocked",
                   hooks=dict(fault=fault, steps=[], verified=[], requested_routes=[], checkpoints=[]))
+    if publication:
+        result["mode"] = "composed_publication_hook"
+        result["hooks"]["delivered"] = {}
     return result
 
 
+def marker(merged, publication, fault):
+    text = "Merged commit " + merged
+    if publication is None:
+        return text
+    c.check(publication.merged == merged, "W09", "published_revision")
+    filename = publish.BASELINE if fault == "wrong-file" else publish.BINARY
+    return text + " package " + ledger.digest(publication.files[filename])
+
+
+def linked(result):
+    publication = result["publication"]
+    c.check(publication["merge_sha"] == result["commits"]["merged"], "W09", "published_revision")
+    if result["with_lfs"]:
+        c.check(publication["sha256"] == result["attachment_sha256"], "W08", "published_attachment")
+    delivered = result["hooks"]["delivered"]
+    c.check(set(delivered) == set(PHASES), "W10", "missing_delivery")
+    for label, phase in publish.Observer.labels.items():
+        c.check(delivered[label] == publication["linked_sha256"][phase], "W10", "event_to_package")
+
+
 def summarize(result):
-    for section in (result, result["hooks"]):
+    sections = [result, result["hooks"]]
+    if "publication" in result:
+        sections.append(result["publication"])
+    for section in sections:
         section["requested_routes"] = sorted({row["route"] for row in section["steps"]})
 
 
@@ -79,6 +106,7 @@ class Observer:
     def __init__(self, report, sink, counts):
         self.report, self.sink, self.counts = report, sink, counts
         self.durable = []
+        self.publisher = publish.Observer("none") if "delivered" in report else None
 
     def request(self, kind, *, name=None, actor=c.OWNER, data=None, status=200, **ids):
         method, path = ROUTES[kind].split()
@@ -106,7 +134,8 @@ class Observer:
     def capture(self, journey):
         self.issue = journey.issue.copy()
         self.pid, self.developer = journey.values["id"], journey.actors[c.DEV]
-        self.marker = "Merged commit " + journey.merged
+        self.marker = marker(journey.merged, self.publisher.publication if self.publisher else None,
+                             self.report["fault"])
         self.queue((0, 0))
         opts = dict(url=self.sink.url, token=self.sink.token, issues_events=True, push_events=False)
         row = self.request("create", data=opts, status=201)
@@ -140,6 +169,11 @@ class Observer:
         rows = self.request("history")
         attempts = 1 if initial else 3
         first = self.receipts(attempts)
+        if self.publisher:
+            # event() already verified the entire marker against the delivered body and change.
+            value = first["body"]["object_attributes"]["description"].rsplit(" ", 1)[-1]
+            ledger.hexadecimal(value)
+            self.report["delivered"][label] = value
         statuses = [] if initial else ["200", "503"]
         self.durable = history(rows, first, statuses, self.durable)
         self.report["checkpoints"].append(dict(phase=label, attempts=attempts, pending=expected[0],
@@ -149,13 +183,18 @@ class Observer:
     def __call__(self, label, journey, origin, tokens, proc, root):
         c.check(self.report["verified"] + [label] == list(PHASES[:len(self.report["verified"])+1]),
                 "W10", "phase_order")
+        if self.publisher:
+            # Verify the release first. The callback stops this process on the first phase.
+            self.publisher(label, journey, origin, tokens, proc, root)
         self.api = c.Journey(self.report, journey.routes)
         self.api.phase("hook." + label, journey.request)
         self.api.values = journey.values.copy()
         if label == "merged":
             self.capture(journey)
         else:
-            c.check((journey.issue, journey.values["id"], journey.actors[c.DEV], "Merged commit " + journey.merged)
+            current = marker(journey.merged, self.publisher.publication if self.publisher else None,
+                             self.report["fault"])
+            c.check((journey.issue, journey.values["id"], journey.actors[c.DEV], current)
                     == (self.issue, self.pid, self.developer, self.marker), "W10", "changed_target")
             self.api.values["hook_id"] = self.hook
             if label == "reloaded":
@@ -176,7 +215,14 @@ def complete(result):
     selectors = [f"hook.{phase}.{action}" for phase in PHASES for action in ACTIONS[phase]]
     c.check([row["selector"] for row in hooks["steps"]] ==
             [f"{key}.{i}" for i, key in enumerate(selectors, 1)], "W10", "callback_sequence")
-    c.check(hooks["verified"] == list(PHASES) and hooks["fault"] == "none", "W10", "missing_checkpoint")
+    c.check(hooks["verified"] == list(PHASES), "W10", "missing_checkpoint")
+    if result["mode"] == "composed_publication_hook":
+        publish.complete(result["publication"])
+        linked(result)
+        result["remaining"].remove("release")
+        result["remaining"].remove("packages")
+        result["remaining"].extend(["other_package_formats", "release_policy", "restored_publication"])
+    c.check(hooks["fault"] == "none", "W10", "unexpected_control_success")
     c.finish(result)
     result["remaining"].remove("webhook")
     result["remaining"].append("other_webhooks")
@@ -184,6 +230,8 @@ def complete(result):
 
 def run(args, result):
     result["hooks"]["sources"] = anchors(args.ce_source)
+    if args.publication:
+        result["publication_sources"] = publish.anchors(args.ce_source)
     ledger.hexadecimal(args.source_sha, 40)
     ledger.hexadecimal(args.binary_sha256)
     binary = args.binary.resolve(strict=True)
@@ -247,15 +295,18 @@ def main():
     parser.add_argument("--source-sha", required=True)
     parser.add_argument("--binary-sha256", required=True)
     parser.add_argument("--lfs", action="store_true", help="Include an inert attachment via the pinned git-lfs.")
-    parser.add_argument("--fault", choices=("none", "wrong-issue"), default="none")
+    parser.add_argument("--publication", action="store_true", help="bind the event to a released package file")
+    parser.add_argument("--fault", choices=("none", "wrong-issue", "wrong-file"), default="none")
     args = parser.parse_args()
+    if args.fault == "wrong-file" and not args.publication:
+        parser.error("use --publication with --fault wrong-file")
     if (args.out.resolve().is_relative_to(ledger.ROOT) or args.out.resolve().is_relative_to(args.ce_source.resolve())
             or args.out.exists() or args.out.is_symlink()
             or any(name in os.environ for name in ("BASE_URL", "DATABASE_URL", "FORGE_REPOS"))):
         parser.error("use an isolated process and fresh output outside both source trees")
     os.umask(0o077)
     signal.signal(signal.SIGTERM, local.interrupt)
-    result = start(args.fault)
+    result = start(args.fault, publication=args.publication)
     with args.out.open("xb") as output:
         try:
             run(args, result)
