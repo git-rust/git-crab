@@ -127,13 +127,15 @@ def publish(args, lock, prior, reviews, patches, anchors, skipped, **metadata):
     return summary
 
 
-def main(description, run):
+def main(description, run, *, options=None):
     cli = argparse.ArgumentParser(description=description, allow_abbrev=False)
     cli.add_argument("mode", choices=("write", "verify"))
     for name in ("ce-source", "scope", "reviews", "profile", "e8", "out"):
         cli.add_argument("--" + name, type=Path, required=True)
     cli.add_argument("--scope-receipt", required=True)
     cli.add_argument("--profile-receipt", required=True)
+    if options is not None:
+        options(cli)
     args = cli.parse_args()
     os.environ.update(GIT_NO_REPLACE_OBJECTS="1", GIT_NO_LAZY_FETCH="1")
     try:
