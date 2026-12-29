@@ -144,7 +144,7 @@ class Sources(TestCase):
                 return b""
             if args[0] == "ruby":
                 return b"3.4.5"
-            self.fail("unexpected dependency or archive access")
+            raise AssertionError("unexpected dependency or archive access")
 
         with patch.object(rspec, "command", command), self.assertRaisesRegex(ValueError, "Ruby drift"):
             rspec.discover(Path("."), {})
