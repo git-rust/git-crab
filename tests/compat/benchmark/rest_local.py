@@ -23,6 +23,7 @@ import rest_variables as variables
 import rest_snippet_notes as conversations
 import rest_templates as templates
 import rest_work_items as items
+import rest_feature_audiences as audiences
 import rest_registry_rules as rules
 import rest_integration_validation as validation
 import rest_snippets as snippets
@@ -246,6 +247,13 @@ def resource_reader(origin, credentials, users, contract, *, template_catalog=No
     gid = group["id"]
     levels = {users["owner"]: 50, users["reporter"]: 20}
     api(origin, owner, f"/groups/{gid}/members", dict(user_id=users["reporter"], access_level=20))
+    if contract is audiences:
+        api(origin, owner, f"/groups/{gid}/members", dict(user_id=users["maintainer"], access_level=40))
+        levels[users["maintainer"]] = 40
+        # Advance global list IDs in another project before exercising project-local IIDs.
+        other = api(origin, owner, "/projects", dict(name="separate", path="separate", namespace_id=gid,
+                    visibility="private", auto_devops_enabled=False))
+        api(origin, owner, f"/projects/{other['id']}/feature_flags_user_lists", dict(name="Separate", user_xids="x"))
     if contract in (labels, milestones, boards, templates):
         guest = api(origin, credentials["guest"], "/user")
         require(guest["username"] == contract.GUEST and not guest.get("is_admin") and type(guest["id"]) is int
@@ -294,10 +302,10 @@ def diagnostic(output, binary, *, tag_pages=False, unsigned=False, file_head=Fal
                commit_statuses=False, markdown_uploads=False, group_uploads=False, badge_scope=False, label_scope=False,
                milestone_scope=False, board_scope=False, schedule_scope=False, integration_scope=False,
                variable_scope=False, snippet_scope=False, note_scope=False, template_catalog=None, work_scope=False, validation_scope=False,
-               rule_scope=False):
+               rule_scope=False, audience_scope=False):
     require(sum((tag_pages, unsigned, file_head, commit_statuses, markdown_uploads, group_uploads, badge_scope,
                  label_scope, milestone_scope, board_scope, schedule_scope, integration_scope, variable_scope, snippet_scope,
-                 note_scope, template_catalog is not None, work_scope, validation_scope, rule_scope)) <= 1)
+                 note_scope, template_catalog is not None, work_scope, validation_scope, rule_scope, audience_scope)) <= 1)
     reader = files.read if file_head else refs.read if unsigned else tags.read if tag_pages else read
     tag_pages = tag_pages or unsigned
     env = {k: os.environ[k] for k in ("PATH", "LD_LIBRARY_PATH", "PGSHAREDIR") if k in os.environ}
@@ -330,7 +338,7 @@ def diagnostic(output, binary, *, tag_pages=False, unsigned=False, file_head=Fal
                 require(token and token not in credentials.values())
                 smoke.run(binary, "grant-instance-admin", variables.OPERATOR, env=env)
                 credentials["admin"] = token
-            choices = ((rule_scope, rules), (validation_scope, validation), (work_scope, items), (template_catalog is not None, templates),
+            choices = ((audience_scope, audiences), (rule_scope, rules), (validation_scope, validation), (work_scope, items), (template_catalog is not None, templates),
                        (note_scope, conversations), (snippet_scope, snippets), (variable_scope, variables), (integration_scope, integrations),
                        (schedule_scope, schedules),
                        (board_scope, boards), (milestone_scope, milestones), (label_scope, labels), (badge_scope, badges))
@@ -386,6 +394,7 @@ def main():
     parser.add_argument("--source-sha", required=True)
     parser.add_argument("--binary-sha256", required=True)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--feature-audiences", action="store_true", help="check feature flag audiences and settings")
     mode.add_argument("--registry-rules", action="store_true", help="check package and registry protection rules")
     mode.add_argument("--integration-validation", action="store_true", help="probe rejected integration writes")
     mode.add_argument("--work-items", action="store_true", help="check the default CE work item flag and live lists")
@@ -414,7 +423,9 @@ def main():
     output = dict(format_version=1, request_plan_sha256=request_plan_sha256(),
                   mode="single_engine", stage="pins", outcome="blocked", routes=list(plan.ROUTES),
                   ce_sha=ledger.CE, paired=False, behavioral_passes=0, blocked_legs=list(ledger.LEGS))
-    if args.registry_rules:
+    if args.feature_audiences:
+        output.update(request_plan_sha256=audiences.digest(), mode=audiences.MODE, routes=list(audiences.ROUTES))
+    elif args.registry_rules:
         output.update(request_plan_sha256=rules.digest(), mode=rules.MODE, routes=list(rules.ROUTES))
     elif args.integration_validation:
         output.update(request_plan_sha256=validation.digest(), mode=validation.MODE, routes=list(validation.ROUTES))
@@ -474,7 +485,9 @@ def main():
         if args.commit_statuses:
             statuses.check_ce(args.ce_source)
         template_catalog = None
-        if args.registry_rules:
+        if args.feature_audiences:
+            audiences.check_ce(args.ce_source)
+        elif args.registry_rules:
             rules.check_ce(args.ce_source)
         elif args.integration_validation:
             validation.check_ce(args.ce_source)
@@ -509,7 +522,7 @@ def main():
                    schedule_scope=args.schedules, integration_scope=args.task_integrations,
                    variable_scope=args.ci_variables, snippet_scope=args.snippet_files, note_scope=args.snippet_notes,
                    template_catalog=template_catalog, work_scope=args.work_items, validation_scope=args.integration_validation,
-                   rule_scope=args.registry_rules)
+                   rule_scope=args.registry_rules, audience_scope=args.feature_audiences)
     except Exception as error:
         # Keep command lines, server logs, URLs and HTTP bodies in the disposable workspace.
         output["fault"] = type(error).__name__

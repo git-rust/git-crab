@@ -795,3 +795,33 @@ requests. The 372 role and route cases preserve the default flag state.
 Keep missing operations, other response differences and the six blocked
 legs visible. No enabled-mode coverage or paired pass follows from this
 single-engine experiment.
+
+## Feature flag audiences and settings (W10)
+
+Use `--feature-audiences` with both `rest_local.py` and
+`rest_tag_bindings.py`. Check the 17 required keys against the locked
+CE source. Run the focused tests with
+`python3 -B scripts/compat.py run compat.benchmark.test_rest_feature_audiences --timeout 90`.
+
+The owner seeds a list in a separate private project. The two lists in
+the target project must have distinct global IDs and project-local IIDs.
+Use the IID in a list path and the global ID in a flag strategy. A missing
+or ambiguous handle blocks dependent requests. Change the members while
+the strategy is attached. Check the attempted removal, the new membership
+through both endpoints, the scope, pagination with filters, the disabled
+flag and the deleted controls. Check the private group and its roles on
+both starts. After raising the management threshold to owner, the
+maintainer must still read flags but lose list access and writes.
+
+The driver runs 87 initial requests and repeats the last 32 reads after
+restart. The 60 route and role cases include five anonymous Unleash
+denials. No client instance is provisioned. Successful registration,
+metrics, SDK consumption and rollout evaluation remain untested.
+
+The pinned public v4 flag schemas and the API entities define the
+expected shape. Check the exact keys, nested types, lengths and timestamps
+of these fixtures. This is a stricter projection for the seeded rows than
+the optional schema fields. Standalone list and settings checks use the
+CE entities. Replay validates the stored projections and plan. Keep raw
+bodies, account data and tokens out of the report. An unchanged restart
+can still contain differences. All paired legs remain blocked.
