@@ -2,6 +2,7 @@
 from contextlib import ExitStack
 
 import fixtures
+import fixtures_protected
 import fixtures_push
 import fixtures_share as share
 import ledger
@@ -23,7 +24,7 @@ PHASES = {
 }
 
 
-def expected(phase, *, writes=False, push=False):
+def expected(phase, *, writes=False, push=False, protected=False):
     direct, inherited = PHASES[phase]
     level = max(direct or 0, inherited or 0) or None
     visible = 200 if level else 404
@@ -31,7 +32,7 @@ def expected(phase, *, writes=False, push=False):
                listed=level, private=visible, personal=404, main=visible,
                main_protected=True if level else None, main_push=level >= MAINTAINER if level else None,
                point=visible, point_protected=False if level else None, can_push=level >= DEVELOPER if level else None)
-    if writes or push:
+    if writes or push or protected:
         if level and level >= DEVELOPER:
             row.update(create=201, after_create=200, delete=204, after_delete=404)
         else:
@@ -41,6 +42,8 @@ def expected(phase, *, writes=False, push=False):
         allowed = bool(level and level >= DEVELOPER)
         row.update(git_push="created" if allowed else "forbidden" if level else "hidden",
                    git_ref=allowed, fork_push="hidden", fork_ref=False)
+    if protected:
+        row.update(fixtures_protected.expected(level))
     return row
 
 
@@ -147,7 +150,7 @@ def observe(tenant, phase, project, team, uid):
                 point=point, point_protected=protected_point, can_push=can_push, **projects["outsider"])
 
 
-def cycle(pair, results, *, writes=False, push=False):
+def cycle(pair, results, *, writes=False, push=False, protected=False):
     for tenant in pair:
         uid = tenant.ids["users"]["outsider"]
         project = tenant.project+"/members"
@@ -159,7 +162,15 @@ def cycle(pair, results, *, writes=False, push=False):
             suffix = "?skip_subresources=true" if path == team else ""
             tenant.request("owner", "DELETE", f"{path}/{uid}"+suffix, status=204, shape=None)
 
-        try:
+        def restore():
+            with ExitStack() as cleanup:
+                for path in current:
+                    cleanup.callback(remove, path)
+
+        with ExitStack() as session:
+            if protected:
+                probe = session.enter_context(fixtures_protected.handoff(tenant))
+            session.callback(restore)
             for phase, levels in PHASES.items():
                 if phase == "cascade":
                     # CE lib/api/members.rb:209 removes direct project grants by default.
@@ -178,32 +189,30 @@ def cycle(pair, results, *, writes=False, push=False):
                         tenant.request("owner", "POST", path, dict(user_id=uid, access_level=level), status=201)
                         current[path] = level
                 phases[phase] = observe(tenant, phase, project, team, uid)
-                if writes or push:
+                if writes or push or protected:
                     phases[phase].update(write_probe(tenant, phase))
                 if push:
                     phases[phase].update(fixtures_push.probe(tenant, phase))
-        finally:
-            with ExitStack() as cleanup:
-                for path in current:
-                    cleanup.callback(remove, path)
+                if protected:
+                    phases[phase].update(probe(phase))
         tenant.check_members("private", inherited=False)
         tenant.check_members("private", inherited=True)
 
 
-def differences(results, *, writes=False, push=False):
+def differences(results, *, writes=False, push=False, protected=False):
     ledger.fields(results, fixtures.SIDES)
     changed = []
     for side in fixtures.SIDES:
         ledger.fields(results[side], PHASES)
         for phase in PHASES:
             row = results[side][phase]
-            want = expected(phase, writes=writes, push=push)
+            want = expected(phase, writes=writes, push=push, protected=protected)
             ledger.fields(row, want)
             for key in ("direct", "inherited"):
                 ledger.require(ledger.encode(row[key]) == ledger.encode(want[key]), "wrong grant history")
             for key in ("private", "personal", "main", "point", "effective"):
                 ledger.require(type(row[key]) is int and 200 <= row[key] <= 599, "invalid access status")
-            if writes or push:
+            if writes or push or protected:
                 for key in ("create", "delete"):
                     ledger.require(type(row[key]) is int and 200 <= row[key] <= 599, "invalid branch write status")
                 for key in ("after_create", "after_delete"):
@@ -213,6 +222,8 @@ def differences(results, *, writes=False, push=False):
                     ledger.require(row[key] in ("created", "forbidden", "hidden"), "invalid Git push outcome")
                 for key in ("git_ref", "fork_ref"):
                     ledger.require(type(row[key]) is bool, "missing Git readback")
+            if protected:
+                fixtures_protected.validate(row)
             for key in ("level", "listed"):
                 value = row[key]
                 ledger.require(value is None or (type(value) is int and value in fixtures.LEVELS.values()),

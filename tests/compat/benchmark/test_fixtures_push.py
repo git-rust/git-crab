@@ -111,6 +111,15 @@ class Push(unittest.TestCase):
             push.probe(self.tenant, "direct")
         self.assertFalse(any(cmd == "push" for cmd, _ in self.calls))
 
+    def test_malformed_or_duplicate_advertised_branch_is_not_a_tip(self):
+        row = b"1"*40 + b"\trefs/heads/main\n"
+        with tempfile.TemporaryDirectory() as root:
+            session = push.Session(self.tenant, Path(root))
+            for data in (row + row, row + b"2"*40 + row[40:], row[1:], row.replace(b"heads", b"tags")):
+                with patch.object(session, "remote", return_value=outcome(0, data)):
+                    with self.assertRaises(fixtures.FixtureError):
+                        session.heads("private")
+
     def test_existing_commit_cannot_substitute_for_newly_pushed_tip(self):
         self.substitute = True
         with self.assertRaises(fixtures.FixtureError):

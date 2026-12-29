@@ -22,53 +22,66 @@ def classify(result, url, refspec):
     raise fixtures.FixtureError("unconfirmed Git push denial")
 
 
+class Session:
+    def __init__(self, tenant, root):
+        self.tenant = tenant
+        self.root = root
+        self.lease = tenant.origin.lease
+        graph = tenant.graph
+        paths = dict(private=graph["groups"]["root"]["path"] + "/division/team/private",
+                     personal=graph["users"]["owner"] + "/personal")
+        fixtures.require(all(tenant.paths[k] == path for k, path in paths.items()), "wrong Git project paths")
+        self.urls = {alias: git_ops._remote(self.lease.base, path) for alias, path in paths.items()}
+        self.original = {name: tenant.commits[i] for name, i in graph["git"]["tips"].items()}
+        self.env = git_ops._environment(root) | {"GIT_ALLOW_PROTOCOL": "http"}
+        git_ops._local(root, self.env, "init", "--template=", "-b", "probe")
+
+    def remote(self, role, *args):
+        tenant = self.tenant
+        rest_client.endpoint(tenant.origin)
+        fixtures.require(tenant.origin.lease == self.lease, "changed Git lease")
+        auth = git_ops._auth(tenant.graph["users"][role], tenant.tokens[role])
+        result = git_ops._git(self.root, self.env | auth, *args)
+        rest_client.endpoint(tenant.origin)
+        fixtures.require(tenant.origin.lease == self.lease, "changed Git lease")
+        return result
+
+    def heads(self, alias):
+        result = self.remote("owner", "ls-remote", "--refs", self.urls[alias], "refs/heads/*")
+        fixtures.require(result.returncode == 0, "missing Git advertisement")
+        refs = {}
+        for line in result.stdout.decode("ascii").splitlines():
+            tip, separator, name = line.partition("\trefs/heads/")
+            fixtures.require(separator and name and name not in refs and fixtures.git_oid(tip),
+                             "invalid Git advertisement")
+            refs[name] = tip
+        return refs
+
+
 def probe(tenant, phase):
-    graph = tenant.graph
-    lease = tenant.origin.lease
-    paths = dict(private=graph["groups"]["root"]["path"] + "/division/team/private",
-                 personal=graph["users"]["owner"] + "/personal")
-    fixtures.require(all(tenant.paths[k] == path for k, path in paths.items()), "wrong Git project paths")
-    urls = {alias: git_ops._remote(lease.base, path) for alias, path in paths.items()}
     name = "f04-push-" + phase
     refspec = "HEAD:refs/heads/" + name
-    original = {f"{tenant.commits[index]}\trefs/heads/{branch}".encode()
-                for branch, index in graph["git"]["tips"].items()}
-
     with tempfile.TemporaryDirectory(prefix="f04-push-") as raw:
         root = Path(raw)
-        env = git_ops._environment(root) | {"GIT_ALLOW_PROTOCOL": "http"}
-        git_ops._local(root, env, "init", "--template=", "-b", "probe")
-
-        def remote(role, *args):
-            rest_client.endpoint(tenant.origin)
-            fixtures.require(tenant.origin.lease == lease, "changed Git lease")
-            auth = git_ops._auth(graph["users"][role], tenant.tokens[role])
-            result = git_ops._git(root, env | auth, *args)
-            rest_client.endpoint(tenant.origin)
-            fixtures.require(tenant.origin.lease == lease, "changed Git lease")
-            return result
+        git = Session(tenant, root)
 
         def read(alias, tip=None):
-            result = remote("owner", "ls-remote", "--refs", urls[alias], "refs/heads/*")
-            rows = result.stdout.splitlines()
-            refs = set(rows)
-            fixtures.require(result.returncode == 0 and len(rows) == len(refs), "invalid Git advertisement")
-            if refs == original:
+            refs = git.heads(alias)
+            if refs == git.original:
                 return False
-            fixtures.require(tip is not None and refs == original | {f"{tip}\trefs/heads/{name}".encode()},
-                             "unexpected Git branch or tip")
+            fixtures.require(tip is not None and refs == git.original | {name: tip}, "unexpected Git branch or tip")
             return True
 
         def attempt(alias):
             # Two distinct commits on the same ref make a misrouted fork update visible.
             message = f"F04 {tenant.side} {phase} {alias} [skip ci]"
-            git_ops._local(root, env, "commit", "--allow-empty", "-m", message)
-            tip = git_ops._local(root, env, "rev-parse", "HEAD").decode("ascii").strip()
+            git_ops._local(root, git.env, "commit", "--allow-empty", "-m", message)
+            tip = git_ops._local(root, git.env, "rev-parse", "HEAD").decode("ascii").strip()
             fixtures.require(fixtures.git_oid(tip) and tip not in tenant.commits, "invalid Git probe commit")
-            result = remote("outsider", "push", "--porcelain", urls[alias], refspec)
-            return classify(result, urls[alias], refspec), tip
+            result = git.remote("outsider", "push", "--porcelain", git.urls[alias], refspec)
+            return classify(result, git.urls[alias], refspec), tip
 
-        for alias in paths:
+        for alias in git.urls:
             read(alias)
         status, tip = attempt("private")
         present = read("private", tip)
@@ -80,6 +93,6 @@ def probe(tenant, phase):
             if created:
                 path = f"/projects/{tenant.ids['projects'][alias]}/repository/branches/{name}"
                 tenant.request("owner", "DELETE", path, status=204, shape=None)
-        for alias in paths:
+        for alias in git.urls:
             read(alias)
     return dict(git_push=status, git_ref=present, fork_push=fork_status, fork_ref=fork_present)
