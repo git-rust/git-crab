@@ -970,6 +970,7 @@ fn fork_merge_requests_snapshot_the_source_preference_without_deletion_rights() 
                 .expect("listed fork request");
             for row in [created, &detail, listed] {
                 assert_eq!(row["force_remove_source_branch"], expected);
+                assert_eq!(row.get("should_remove_source_branch"), Some(&Value::Null));
             }
         }
         let merge = format!("{list}/{}/merge", inherited["iid"]);
@@ -979,9 +980,15 @@ fn fork_merge_requests_snapshot_the_source_preference_without_deletion_rights() 
             Some(json!({"sha":inherited["sha"], "should_remove_source_branch":true})),
             400,
         );
+        let detail = format!("{list}/{}", inherited["iid"]);
+        assert_eq!(
+            owner.get(&detail).get("should_remove_source_branch"),
+            Some(&Value::Null)
+        );
         let merged = owner.put(&merge, json!({"sha":inherited["sha"]}));
         assert_eq!(merged["state"], "merged");
         assert_eq!(merged["should_remove_source_branch"], false);
+        assert_eq!(owner.get(&detail)["should_remove_source_branch"], false);
         let branch = author.get(&format!("{source}/repository/branches/inherited"));
         assert_eq!(branch["commit"]["id"], inherited["sha"]);
     });

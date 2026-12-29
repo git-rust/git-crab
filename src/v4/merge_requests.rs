@@ -401,7 +401,6 @@ impl Row {
         // Before a native merge there is no removal receipt to report.
         body["should_remove_source_branch"] = if self.native_opened
             && status.archive.is_none()
-            && self.source_api_id.is_none_or(|id| id == project.api_id)
             && !self.auto_merge_enabled()
             && matches!(status.state, "open" | "closed")
         {
@@ -1379,15 +1378,6 @@ async fn list_items(
             let state = states.get(&row.id).copied().unwrap_or("opened");
             let mut body = row.json(app, project, state);
             row.add_references(&mut body, project, group);
-            // Detached forks can retain a source record pointing to the target project.
-            if row.native_opened
-                && !row.historical
-                && row.source_api_id.is_none()
-                && !row.auto_merge_enabled()
-                && matches!(state, "opened" | "closed")
-            {
-                body["should_remove_source_branch"] = Value::Null;
-            }
             let prefix = format!("refs/forge/merged/{}/", row.id);
             let receipt = |kind: &str| refs.get(&format!("{prefix}{kind}"));
             let head = if state == "merged" {
@@ -1420,6 +1410,7 @@ async fn list_items(
             {
                 body["merge_user"] = Value::Null;
                 body["merged_by"] = Value::Null;
+                body["should_remove_source_branch"] = Value::Null;
             }
             body
         })
