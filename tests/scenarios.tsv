@@ -373,6 +373,9 @@ compat.benchmark.rest_badges	tests/compat/benchmark/rest_badges.py	helper	0	benc
 compat.benchmark.test_rest_badges	tests/compat/benchmark/test_rest_badges.py	pr	12	benchmark-rest	fixture	python	-	-
 compat.benchmark.rest_boards	tests/compat/benchmark/rest_boards.py	helper	0	benchmark-rest	fixture	python	compat.benchmark.test_rest_boards	-
 compat.benchmark.rest_integration_validation	tests/compat/benchmark/rest_integration_validation.py	helper	0	benchmark-rest	fixture	python	compat.benchmark.test_rest_integration_validation	-
+compat.benchmark.rest_deployment_windows	tests/compat/benchmark/rest_deployment_windows.py	helper	0	benchmark-rest	fixture	python	compat.benchmark.test_rest_deployment_windows	-
+compat.benchmark.test_rest_deployment_windows	tests/compat/benchmark/test_rest_deployment_windows.py	pr	12	benchmark-rest	fixture	python	-	-
+compat.benchmark.rest_issuable_time	tests/compat/benchmark/rest_issuable_time.py	helper	0	benchmark-rest	fixture	python	compat.benchmark.test_rest_issuable_time	-
 compat.benchmark.rest_feature_audiences	tests/compat/benchmark/rest_feature_audiences.py	helper	0	benchmark-rest	fixture	python	compat.benchmark.test_rest_feature_audiences	-
 compat.benchmark.rest_registry_rules	tests/compat/benchmark/rest_registry_rules.py	helper	0	benchmark-rest	fixture	python	compat.benchmark.test_rest_registry_rules	-
 compat.benchmark.rest_integrations	tests/compat/benchmark/rest_integrations.py	helper	0	benchmark-rest	fixture	python	compat.benchmark.test_rest_integrations	-
@@ -384,6 +387,7 @@ compat.benchmark.rest_snippets	tests/compat/benchmark/rest_snippets.py	helper	0	
 compat.benchmark.rest_schedules	tests/compat/benchmark/rest_schedules.py	helper	0	benchmark-rest	fixture	python	compat.benchmark.test_rest_schedules	-
 compat.benchmark.test_rest_boards	tests/compat/benchmark/test_rest_boards.py	pr	16	benchmark-rest	fixture	python	-	-
 compat.benchmark.test_rest_integration_validation	tests/compat/benchmark/test_rest_integration_validation.py	pr	12	benchmark-rest	fixture	python	-	-
+compat.benchmark.test_rest_issuable_time	tests/compat/benchmark/test_rest_issuable_time.py	pr	11	benchmark-rest	fixture	python	-	-
 compat.benchmark.test_rest_feature_audiences	tests/compat/benchmark/test_rest_feature_audiences.py	pr	13	benchmark-rest	fixture	python	-	-
 compat.benchmark.test_rest_registry_rules	tests/compat/benchmark/test_rest_registry_rules.py	pr	12	benchmark-rest	fixture	python	-	-
 compat.benchmark.test_rest_integrations	tests/compat/benchmark/test_rest_integrations.py	pr	17	benchmark-rest	fixture	python	-	-

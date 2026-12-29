@@ -825,3 +825,60 @@ the optional schema fields. Standalone list and settings checks use the
 CE entities. Replay validates the stored projections and plan. Keep raw
 bodies, account data and tokens out of the report. An unchanged restart
 can still contain differences. All paired legs remain blocked.
+
+## Time entries on issues and merge requests (W04 and W05)
+
+Select `--issuable-time` for `rest_local.py` and `rest_tag_bindings.py`.
+Run `python3 -B scripts/compat.py run compat.benchmark.test_rest_issuable_time --timeout 90`
+for offline controls. This fixture uses the default working calendar,
+including eight hours per day and five days per week.
+
+Create a private issue and an open merge request with the same project-local
+number and different final totals. Record a commit on the source branch
+with CI disabled. The pinned Reporter role has `admin_issue` but lacks
+`admin_merge_request`. Check the four writes as Reporter on the issue
+and the four refusals on the merge request. Guest can read the issue and
+cannot change the time. Verify hidden resources separately from missing
+IIDs and check anonymous GET and POST behavior independently.
+
+The 79 initial requests exercise the ten time tracking routes. Repeat the
+last eleven reads after restart. Check zero, malformed and negative
+estimates, time subtraction, overdraft, reset retries, exact seconds and
+human-readable values. On each successful statistics read, independently
+request the parent issue or merge request and compare the project, ID,
+IID, state and embedded statistics. A mismatch appears as `parent`
+even when the statistics endpoint still returns the right values.
+Supplementary parent reads add no route votes.
+
+The public v4 issue and merge request schemas place the names of the four
+fields directly under `time_stats`. They do not enforce a JSON Schema
+`properties` constraint there. Check the exact projected fields against
+the pinned entity and formatter. Retain the difference between projected
+shape and value. The local run gives no CE or exchange credit.
+
+## Deployment records and freeze periods
+
+Use `--deployment-windows` with the local runner and both binding commands.
+The disposable private project starts with a README and no automatic
+deployment. The driver reads the real main commit on each boot. It posts
+deployment metadata to the API. It never schedules a deployment.
+
+A maintainer registers a running deployment, the owner completes it and
+retries creation with the same revision and status. Check that the retry
+returns the original deployment, that running and current deployments
+cannot be removed, and that superseding one allows removal. Exercise a
+failed deployment in another environment. Check numeric IDs separately
+from IIDs, the creator, null job, branch, environment and status.
+The public deployment schema omits the environment documented in the CE
+entity. Check the environment separately. The deployment review route
+belongs to W05 and covers the empty association only.
+
+Create freeze periods in UTC, partially edit one across time zones,
+try an invalid cron and remove a different entry. Read both resources by
+ID and project path, including denial, filtering, final and empty pages.
+Repeat the last 40 requests after restart. A missing creation leaves a
+visible failed step. Follow-up requests for that record use a missing
+ID instead of another fixture. The local run grants no paired credit.
+
+Run `python3 -B scripts/compat.py run compat.benchmark.test_rest_deployment_windows --timeout 90`
+for the offline controls.
