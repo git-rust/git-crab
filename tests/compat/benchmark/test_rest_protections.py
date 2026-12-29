@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 import ledger
 import rest
 import rest_protections as refs
+import rest_registry_rules as registry
 import rest_tag_bindings as binding
 
 BASE = "http://127.0.0.1:21111"
@@ -102,6 +103,11 @@ class Protections(TestCase):
         self.assertEqual((len(cases), len(links)), (80, 200))
         self.assertEqual(len(list(ledger.plan_steps(cases))), 200 * len(ledger.LEGS))
         self.assertEqual(binding.route_gaps(links), {})
+
+    def test_repository_cases_cannot_shadow_registry_tag_deletion(self):
+        cases, _ = replay(capture())
+        existing = {f"t02.{slug}.{role}" for slug in registry.ROUTES.values() for role in refs.ROLES}
+        self.assertFalse(existing.intersection(case["case_id"] for case in cases))
 
     def test_bind_only_complete_w03_groups(self):
         cases, _ = replay(capture())
@@ -310,7 +316,7 @@ class Protections(TestCase):
         data["unchanged"] = False
         _, links = replay(data)
         self.assertEqual(binding.route_gaps(links), {
-            req["id"]: {"reloaded": {"t02.protection.guard.show.reporter": ["reloaded.alpha"]}}})
+            req["id"]: {"reloaded": {"t02.ref_protection.guard.show.reporter": ["reloaded.alpha"]}}})
         data["reloaded"][index]["differences"] = []
         with self.assertRaises(ValueError):
             replay(data)
@@ -323,7 +329,7 @@ class Protections(TestCase):
         data["outcome"] = "difference"
         _, links = replay(data)
         self.assertEqual(binding.route_gaps(links), {
-            req["id"]: {"initial": {"t02.protection.branch.cleanup.maintainer": ["initial.prune"]}}})
+            req["id"]: {"initial": {"t02.ref_protection.branch.cleanup.maintainer": ["initial.prune"]}}})
         for bad in (None, 1):
             with self.assertRaises(ValueError):
                 refs.project(req, 202, True, [], True, None, bad, None)

@@ -101,7 +101,7 @@ def route(kind, action):
 
 ACTIONS = {"branch": ("create", "delete", "protect", "unprotect", "cleanup"), "tag": ("create", "delete"),
            "guard": ("list", "show", "create", "edit", "delete"), "release": ("list", "show", "create", "delete")}
-ROUTES = {route(kind, action): f"protection.{kind}.{action}" for kind, actions in ACTIONS.items() for action in actions}
+ROUTES = {route(kind, action): f"ref_protection.{kind}.{action}" for kind, actions in ACTIONS.items() for action in actions}
 
 
 def item(kind, action, step, name=ALPHA, expected=200, role="owner", **args):
@@ -230,7 +230,7 @@ def requests(reloaded):
 
 
 def digest():
-    return ledger.digest(ledger.encode([PINS, PATH, TIPS, LABEL, list(requests(False)), list(requests(True))]))
+    return ledger.digest(ledger.encode([PINS, PATH, ROUTES, TIPS, LABEL, list(requests(False)), list(requests(True))]))
 
 
 def project_key(req, ids):
