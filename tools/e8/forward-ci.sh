@@ -15,6 +15,10 @@ stage() {
     # even if all 22 pipelines in the selected project finished successfully.
     [[ $(psql -XqAt -v ON_ERROR_STOP=1 "$E8_SOURCE" -v project="$project" <<'SQL'
 SELECT count(*)=44 AND count(*) FILTER (WHERE project_id=:'project' AND status='success')=44
+   AND (SELECT count(*)=22 AND count(*) FILTER (
+        WHERE project_id=:'project' AND status='success' AND NOT tag AND
+          ((source=5 AND ref='main') OR (source=1 AND iid=2 AND ref='e8-proof-a')))=22
+        FROM p_ci_pipelines)
 FROM p_ci_builds;
 SQL
     ) == t ]]
@@ -52,18 +56,44 @@ SQL
 verify_rows() {
     local work=$1 project=$2
     (cd "$work" && sha256sum --quiet -c SHA256SUMS)
-    db -v project="$project" <<'SQL' > "$work/target"
-SELECT coalesce(json_agg(json_strip_nulls(json_build_object(
-    'pipeline',p.id,'iid',p.iid,'sha',p.sha,'id',j.id,'name',j.name,
-    'trace',encode(sha256(j.trace),'hex'),'archive',encode(sha256(a.data),'hex')
-)) ORDER BY j.id),'[]')
-FROM projects r JOIN ci_pipelines p ON r.id=p.project_id
-JOIN ci_jobs j ON j.pipeline_id=p.id
+    [[ $(grep -Exc '^[0-9a-f]{64}  pipelines$' "$work/SHA256SUMS") == 1 ]]
+    db -v project="$project" -v label="$E7_LABEL" <<'SQL' > "$work/target"
+-- A successful subset would hide runnable work on the restored instance.
+WITH imported AS (
+    SELECT p.id,p.iid,p.sha,p.before_sha,p.branch AS ref,p.tag,p.protected_ref AS protected,
+        CASE p.source WHEN 'api' THEN 5 WHEN 'push' THEN 1 END AS source,
+        r.api_id AS project_id,u.source_user AS user_id,m.source_partition AS partition_id,m.job_ids
+    FROM ci_pipelines p JOIN projects r ON r.id=p.project_id AND r.api_id=:'project'
+    JOIN gitlab_ci_pipeline_imports m ON m.source_instance=:'label' AND m.source_project=r.api_id
+        AND m.pipeline_id=p.id AND m.source_id=p.id
+    JOIN gitlab_account_imports u ON u.source_instance=m.source_instance AND u.username=p.actor
+    WHERE p.imported_history AND p.status='success' AND NOT p.tag AND p.source IN ('api','push')
+      AND (SELECT count(*) FROM jsonb_object_keys(m.job_ids))=2
+)
+SELECT json_build_object(
+    'pipelines',(SELECT jsonb_agg(to_jsonb(p)-'job_ids' ORDER BY id) FROM imported p),
+    'jobs',json_agg(json_strip_nulls(json_build_object(
+        'pipeline',p.id,'iid',p.iid,'sha',p.sha,'id',j.id,'name',j.name,
+        'trace',encode(sha256(j.trace),'hex'),'archive',encode(sha256(a.data),'hex')
+    )) ORDER BY j.id))
+FROM imported p JOIN ci_jobs j ON j.pipeline_id=p.id AND p.job_ids->j.id::text=to_jsonb(j.id)
 LEFT JOIN ci_job_artifacts a ON a.job_id=j.id AND a.file_type='archive'
-WHERE r.api_id=:'project'::bigint AND p.imported_history AND p.status='success' AND j.status='success';
+WHERE j.status='success'
+HAVING count(*)=44 AND count(a.job_id)=22 AND (SELECT count(*) FROM imported)=22
+    AND (SELECT count(*) FROM ci_pipelines)=22 AND (SELECT count(*) FROM ci_jobs)=44
+    AND (SELECT count(*) FROM ci_job_artifacts)=22 AND (SELECT count(*) FROM gitlab_ci_pipeline_imports)=22
+    AND (SELECT count(*) FROM ci_pipeline_counters)=1
+    AND EXISTS (SELECT FROM ci_pipeline_counters c JOIN projects r ON r.id=c.project_id
+        WHERE r.api_id=:'project' AND c.last_iid=(SELECT max(iid) FROM imported));
 SQL
-    jq -e --slurpfile actual "$work/target" \
-        '.project>0 and (.jobs|map(del(.metadata,.pending))|sort_by(.id))==$actual[0]' "$work/manifest" >/dev/null
+    jq -e --slurpfile actual "$work/target" --slurpfile source "$work/pipelines" \
+        '.project>0 and .pipelines==22 and ($actual|length)==1 and
+         ($source|map({id,iid,sha,before_sha,ref,tag,protected,source,project_id,user_id,partition_id})|sort_by(.id))
+             ==$actual[0].pipelines and
+         (.jobs|map(del(.metadata,.pending))|sort_by(.id))==$actual[0].jobs' "$work/manifest" >/dev/null || {
+        echo 'Restored E8 CI inventory differs from the frozen source.' >&2
+        return 1
+    }
 }
 
 verify_api() {
