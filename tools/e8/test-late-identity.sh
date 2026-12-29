@@ -30,7 +30,14 @@ driver=$root/driver/late-identity.sh
 initdb -D "$root/db" -U bench --auth-host=reject --auth-local=trust --locale=C.UTF-8 >/dev/null
 pg_ctl -D "$root/db" -o "-h '' -k $root -p $PGPORT" -w -l "$root/log" start >/dev/null
 src() { psql -XqAt -v ON_ERROR_STOP=1 "$@"; }
-ce() { src -d model "$@"; }
+offline=0
+ce() {
+    if ((offline)); then
+        echo 'Unexpected reconnect to CE' >&2
+        return 1
+    fi
+    src -d model "$@"
+}
 [[ $(src -c "SHOW data_directory") == "$root/db" && -z $(src -c "SHOW listen_addresses") ]]
 reject() {
     if bash "$driver" "$1" >"$root/stdout" 2>"$root/error"; then
@@ -316,7 +323,7 @@ forward_identity import
 unset E7_CE_CREDS
 pg_ctl -D "$root/db" -m fast -w restart -l "$root/log" >/dev/null
 [[ $(src -c "SHOW data_directory") == "$root/db" && -z $(src -c "SHOW listen_addresses") ]]
-ce() { echo 'Unexpected reconnect to CE' >&2; return 1; }
+offline=1
 before=$(forge_digest)
 forward_identity import
 forward_identity verify
