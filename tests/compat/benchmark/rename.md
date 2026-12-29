@@ -25,7 +25,7 @@ private fork, uploads a Git LFS object and embeds a PNG in the wiki. A reporter
 inherits the original group. A maintainer inherits the destination. Reads at
 four checkpoints test the original path, the new namespace, the renamed project
 and a new server process on the same storage. A transfer uses exactly one PUT.
-The recorder observes its status but withholds the acknowledgement from the
+By default the recorder observes its status but withholds the acknowledgement from the
 caller. Recovery reads the stable numeric ID and each path independently.
 This simulates an acknowledgement lost at the application boundary. It does
 not interrupt the socket, kill the process mid-write or retry a mutation.
@@ -46,6 +46,30 @@ drift. Exit 2 signals an incomplete run. A clean run is still single-engine
 evidence. The source SHA is declared, and the executable digest is checked
 on both starts. CE runtime, DB swap, conversion, UI, real Runner, isolated versus
 composed timing and crash recovery remain unverified.
+
+## Lose a transfer response at the socket
+
+Add `--disconnect-transfer` for the real client disconnect. Run the same
+command again with a fresh output and `--fault wrong-transfer-readback`
+for a negative control. Both runs can include `--lfs`.
+
+The owner sends one PUT. The client waits for the first byte of the HTTP
+response with a non-consuming socket peek, then closes the connection
+without reading the status or body. The report counts the status as
+`unobserved` separately from successful reads and differences.
+An error before the first byte blocks the run. The client never repeats
+the PUT, including on timeout.
+
+Recovery opens a new connection to read the numeric project ID. Require
+HTTP 200, the original identity, private visibility and the expected
+destination namespace and path before proceeding to rename. The fault
+control deliberately reads the private fork, requires its exact identity
+and expects recovery to stop at `unconfirmed_transfer` with exit 1.
+Check `recovery_control_matched` and the absence of any later writes.
+The normal run continues through the old paths, fork, issue history,
+access checks and restart. Any redirect or graph differences still fail.
+This probes a lost response after the server starts replying. It does
+not test a server crash during the write.
 
 ## Bind Git LFS downloads to the transferred project and its fork
 

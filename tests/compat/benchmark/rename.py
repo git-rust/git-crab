@@ -18,6 +18,7 @@ class Journey:
         self.rows = []
         self.prefix = "seed"
         self.tracked = {}
+        self.transfer_attempted = False
 
     def record(
         self, label, domain, status, route=None, expected=None, actor="owner", extension=None
@@ -154,8 +155,24 @@ class Journey:
         self.copy = fork["id"]
         self.check(distinct=self.copy != self.pid)
 
-    def transfer(self):
+    def transfer(self, *, disconnect=False, wrong_readback=False):
+        ledger.require(not self.transfer_attempted and (disconnect or not wrong_readback), "invalid transfer attempt")
+        self.transfer_attempted = True
         self.prefix = "handoff"
+        if disconnect:
+            namespace = self.tracked[d.TARGET]
+            self.client.disconnect_transfer(self.pid, namespace)
+            self.record("transfer", "W02", "unobserved", d.ROUTES["transfer"])
+            project = self.api("recover", "W02", "read", self.copy if wrong_readback else self.pid)
+            if wrong_readback:
+                ledger.require(d.matches(project, dict(id=self.copy, path_with_namespace=d.FORK, visibility="private")),
+                               "control did not read back the seeded fork")
+            self.check(
+                project=d.matches(project, dict(id=self.pid, path_with_namespace=d.MOVED, visibility="private")),
+                namespace=isinstance(project, dict) and d.matches(project.get("namespace"), dict(id=namespace)),
+            )
+            return not self.rows[-1]["differences"]
+
         # The recorder observes HTTP status. Recovery deliberately gets no acknowledgement.
         self.api(
             "transfer",
@@ -165,6 +182,7 @@ class Journey:
             data=dict(namespace=self.tracked[d.TARGET]),
             discard=True,
         )
+        return None
 
     def rename(self):
         self.prefix = "handoff"

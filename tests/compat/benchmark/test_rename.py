@@ -66,6 +66,110 @@ class TestRename(unittest.TestCase):
             "PUT", "/api/v4/projects/8/transfer", "owner", dict(namespace=9), None
         )
 
+    def handoff(self):
+        client = Mock()
+        journey = rename.Journey(client, {})
+        journey.pid = 8
+        journey.copy = 10
+        journey.tracked[d.TARGET] = 9
+        data = dict(id=8, namespace=dict(id=9), visibility="private", path_with_namespace=d.MOVED)
+        client.request.return_value = dict(status=200, body=data)
+        output = dict(control="none", disconnect_transfer=True, steps=journey.rows)
+        return journey, output
+
+    def test_close_unparsed_response_and_read_once_by_id(self):
+        journey, output = self.handoff()
+        self.assertTrue(lab.handoff(journey, output))
+        self.assertEqual(lab.summarize(output), {"observed": 1, "unobserved": 1})
+        self.assertTrue(output["recovered"])
+        self.assertNotIn("expected_status", journey.rows[0])
+        with self.assertRaises(ValueError):
+            journey.transfer()
+        journey.client.disconnect_transfer.assert_called_once_with(8, 9)
+        journey.client.request.assert_called_once_with("GET", "/api/v4/projects/8", "owner", None, None)
+
+    def test_recovery_requires_status_identity_namespace_path_and_visibility(self):
+        for change in (dict(id=10), dict(namespace={"id": 11}), dict(visibility="public"),
+                       dict(path_with_namespace=d.OLD), dict(id=True), None):
+            journey, output = self.handoff()
+            result = journey.client.request.return_value
+            if change is None:
+                result["status"] = 302
+            else:
+                result["body"].update(change)
+            self.assertFalse(lab.handoff(journey, output))
+            self.assertEqual(output["stage"], "unconfirmed_transfer")
+            self.assertEqual(lab.summarize(output), {"difference": 1, "unobserved": 1})
+            self.assertFalse(output["recovered"])
+
+    def test_handoff_control_needs_real_fork_identity(self):
+        journey, output = self.handoff()
+        output["control"] = "wrong-transfer-readback"
+        journey.client.request.return_value["body"].update(id=10, path_with_namespace=d.FORK)
+        self.assertFalse(lab.handoff(journey, output))
+        self.assertTrue(output["recovery_control_matched"])
+        journey.client.request.assert_called_once_with("GET", "/api/v4/projects/10", "owner", None, None)
+        journey, output = self.handoff()
+        output["control"] = "wrong-transfer-readback"
+        with self.assertRaises(ValueError):
+            lab.handoff(journey, output)
+
+    def test_duplicate_or_unrelated_unknown_result_blocks(self):
+        for change in (dict(selector="wrong"), dict(route=d.ROUTES["read"]), dict(expected_status=200),
+                       dict(differences=["status"]), None):
+            journey, output = self.handoff()
+            lab.handoff(journey, output)
+            if change:
+                journey.rows[0].update(change)
+            else:
+                journey.rows.append(dict(journey.rows[0], status=200))
+            with self.assertRaises(ValueError):
+                lab.summarize(output)
+
+    def test_disconnect_failure_does_not_reissue_the_put(self):
+        journey, output = self.handoff()
+        journey.client.disconnect_transfer.side_effect = TimeoutError
+        with self.assertRaises(TimeoutError):
+            lab.handoff(journey, output)
+        with self.assertRaises(ValueError):
+            lab.handoff(journey, output)
+        journey.client.disconnect_transfer.assert_called_once()
+        journey.client.request.assert_not_called()
+        self.assertFalse(journey.rows)
+
+    def test_transfer_socket_never_reads_http_status(self):
+        client = transport.Client(Mock(base="http://127.0.0.1:12001"), {"owner": "fixture"}, None)
+        with (patch.object(transport.client, "endpoint", return_value=12001),
+              patch.object(transport.http.client, "HTTPConnection") as connect):
+            conn = connect.return_value
+            conn.sock.recv.return_value = b"H"
+            client.disconnect_transfer(8, 9)
+            connect.assert_called_once_with("127.0.0.1", 12001, timeout=15)
+            args = conn.request.call_args.args
+            self.assertEqual(args[:2], ("PUT", "/api/v4/projects/8/transfer"))
+            self.assertEqual(ledger.decode(args[2]), {"namespace": 9})
+            conn.sock.recv.assert_called_once_with(1, transport.socket.MSG_PEEK)
+            conn.getresponse.assert_not_called()
+            conn.close.assert_called_once()
+
+    def test_disconnect_requires_numeric_ids_owned_port_and_response_start(self):
+        origin = Mock(base="http://127.0.0.1:12001")
+        origin.lease = SimpleNamespace(base=origin.base)
+        origin.verify.return_value = None
+        client = transport.Client(origin, {"owner": "fixture"}, None)
+        with patch.object(transport.http.client, "HTTPConnection") as connect:
+            for args in ((True, 2), (1, False), (0, 1), (2, "1"), (2, 3)):
+                with self.assertRaises(ValueError):
+                    client.disconnect_transfer(*args)
+            connect.assert_not_called()
+            conn = connect.return_value
+            with patch.object(transport.client, "endpoint", return_value=12001):
+                conn.sock.recv.return_value = b""
+                with self.assertRaises(ValueError):
+                    client.disconnect_transfer(8, 9)
+                conn.close.assert_called_once()
+                conn.getresponse.assert_not_called()
+
     def test_graph(self):
         self.assertEqual(d.edges(graph()), [])
 

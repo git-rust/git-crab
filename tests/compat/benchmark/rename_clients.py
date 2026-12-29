@@ -2,6 +2,7 @@
 
 import http.client
 from pathlib import Path
+import socket
 import tempfile
 
 import ledger
@@ -65,6 +66,18 @@ class Client:
             )
         finally:
             connection.close()
+
+    def disconnect_transfer(self, pid, namespace):
+        ledger.require(d.positive(pid) and d.positive(namespace), "numeric transfer IDs required")
+        port = client.endpoint(self.origin)
+        headers = {"PRIVATE-TOKEN": self.tokens["owner"], "Content-Type": "application/json"}
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
+        try:
+            conn.request("PUT", f"/api/v4/projects/{pid}/transfer", ledger.encode({"namespace": namespace}), headers)
+            # Wait until the server starts responding, then abandon the unread HTTP response.
+            ledger.require(conn.sock.recv(1, socket.MSG_PEEK) == b"H", "missing response start")
+        finally:
+            conn.close()
 
     def push(self):
         path = self.root / "repo"
