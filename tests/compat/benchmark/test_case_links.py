@@ -228,6 +228,35 @@ class SnapshotTests(unittest.TestCase):
         calls = [(n, dict(selector=s, id=k, step="http")) for n, (s, k) in enumerate(plan, 1)]
         return data, calls, ledger.digest(ledger.encode(plan))
 
+    def test_reviewed_series_admin_snapshot(self):
+        data, calls, digest = self.settings()
+        data["driver_sha"] = links.ADMIN_SERIES_REV
+        with patch.object(links, "ADMIN_PLAN", digest):
+            profile, _ = links.admin_profile(data, calls)
+        self.assertEqual(profile[1]["role"], "member")
+
+    def test_extended_membership_does_not_infer_authority_from_fixture_names(self):
+        plan = [["before", "maintainer", ROUTE, 404],
+                ["null.put", "owner", "PUT /projects/:id", None],
+                ["null.readback", "owner", ROUTE, 200],
+                ["restart.after", "outsider", ROUTE, 200]]
+        fingerprint = ledger.digest(ledger.encode(plan))
+        data = dict(steps=[dict(selector=s, role=r, route=k, expected_status=status)
+                           for s, r, k, status in plan])
+        calls = [(n, dict(selector=s, id=k, step="http", current=True,
+                          state="blocked" if s == "restart.after" else "called"))
+                 for n, (s, _, k, _) in enumerate(plan, 1)]
+        with patch.dict(links.W02_PLANS, {fingerprint: ("lifecycle", "mixed")}):
+            profile, rows = links.direct("projects", data, calls)
+            self.assertEqual([x["role"] for x in profile], ["fixture-maintainer", "fixture-outsider"])
+            self.assertEqual({x["config"] for x in profile}, {"lifecycle"})
+            self.assertEqual(len(list(links.complete(profile, rows))), 1)
+            with self.assertRaisesRegex(ValueError, "changed direct plan"):
+                links.direct("planning", data, calls)
+            data["steps"][0]["role"] = "owner"
+            with self.assertRaisesRegex(ValueError, "changed direct plan"):
+                links.direct("projects", data, calls)
+
     def test_operator_role_comes_from_script_not_http_status(self):
         data, calls, digest = self.settings()
         with patch.object(links, "ADMIN_PLAN", digest):
