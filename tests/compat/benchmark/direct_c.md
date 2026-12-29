@@ -100,3 +100,7 @@ and exits 0. Changing only the write probe produces
 and exits 1. A substituted receipt exits 2 without a report. These fixtures
 run without PostgreSQL, Rails or Docker and award zero votes. A live receiver
 and independent commit evidence are still required for Phase C.
+
+The [native commit control](direct_c_commit.md) exercises the proposed
+transaction checks on a cold Rust-origin copy with GitCrab at both ends.
+It produces separate evidence and leaves the Rails verdict unchanged.
