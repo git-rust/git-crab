@@ -635,3 +635,66 @@ fn private_branch_list_hides_the_project_from_anonymous_readers() {
         }
     });
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn commit_history_links_full_final_and_empty_offset_pages() {
+    fixture(|base, scope, sha, owner, reader| {
+        let user = api(base, "/api/v4/user", reader, "GET", None, 200);
+        api(
+            base,
+            &format!("{scope}/members"),
+            owner,
+            "POST",
+            Some(json!({"user_id":user["id"],"access_level":20})),
+            201,
+        );
+        let commits = format!("{scope}/repository/commits");
+        let updated = api(
+            base,
+            &commits,
+            owner,
+            "POST",
+            Some(json!({
+                "branch":"topic/part#1","start_branch":"feature","commit_message":"Edit guide",
+                "actions":[{"action":"update","file_path":"docs/qa scenario.txt","content":"two\n"}]
+            })),
+            201,
+        );
+        let path =
+            format!("{commits}?ref_name=topic%2Fpart%231&path=docs%2Fqa+scenario.txt&per_page=1");
+        let file = NamedTempFile::new().expect("headers");
+        for user in [owner, reader] {
+            for (page, prev, next, expected) in [
+                (1, "", "2", Some(updated["id"].as_str().expect("tip"))),
+                (2, "1", "3", Some(sha)),
+                (3, "2", "", None),
+            ] {
+                let (status, headers, body) = super::request_with_headers(
+                    base,
+                    &format!("{path}&page={page}"),
+                    &["-H", &format!("@{}", user.path().display())],
+                    file.path(),
+                );
+                assert_eq!(status, 200);
+                let items: Vec<Value> = serde_json::from_str(&body).expect("commit page");
+                assert_eq!(items.len(), usize::from(expected.is_some()));
+                assert_eq!(items.first().and_then(|item| item["id"].as_str()), expected);
+                assert_eq!(super::header_value(&headers, "X-Next-Page"), Some(next));
+                assert_eq!(super::header_value(&headers, "X-Prev-Page"), Some(prev));
+                assert!(super::header_value(&headers, "X-Total").is_none());
+                assert!(super::header_value(&headers, "X-Total-Pages").is_none());
+                let links = super::header_value(&headers, "Link").expect("pagination links");
+                assert!(!links.contains("rel=\"last\""));
+                for (relation, number) in [("prev", prev), ("next", next)] {
+                    let rel = format!("rel=\"{relation}\"");
+                    if number.is_empty() {
+                        assert!(!links.contains(&rel));
+                    } else {
+                        assert!(links.contains(&format!("{path}&page={number}>; {rel}")));
+                    }
+                }
+            }
+        }
+    });
+}

@@ -402,17 +402,19 @@ pub(super) async fn list(
     if q.author.as_ref().is_some_and(|name| name.contains('\0')) {
         return Err(bad_request("Invalid Git author pattern"));
     }
-    let (items, total) = match resolve_revisions(&repo, &q).await? {
-        Some(revisions) => page_for(&repo, &revisions, &q, &page).await?,
-        None => (Vec::new(), 0),
+    let items = match resolve_revisions(&repo, &q).await? {
+        Some(revisions) => page_for(&repo, &revisions, &q, &page).await?.0,
+        None => Vec::new(),
     };
-    // CE omits totals and the last-page link from the commits collection.
+    // CE estimates one more commit past the page without exposing totals.
+    // A full final page links to an empty page that can still navigate back.
+    let estimate = page.offset() + items.len() as u64 + 1;
     page.add_navigation(
         &app.origin,
         &uri,
         super::json::response(&items)?,
         None,
-        total.div_ceil(u64::from(page.size)),
+        estimate.div_ceil(u64::from(page.size)),
         (page.number > 1).then(|| u64::from(page.number - 1)),
     )
 }
