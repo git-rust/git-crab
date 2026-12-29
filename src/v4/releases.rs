@@ -14,7 +14,9 @@ use crate::{
     repository::Repo,
     reviews,
 };
-pub(super) use assets::{Fields as AssetFields, NewAssets, create_link, delete_link_by_id};
+pub(super) use assets::{
+    Fields as AssetFields, NewAssets, create_link, delete_link_by_id, update_link_by_id,
+};
 use axum::{
     Json, Router,
     extract::{OriginalUri, Path, Query, State},

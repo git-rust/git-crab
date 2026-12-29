@@ -126,6 +126,20 @@ impl Fields {
         }
     }
 
+    pub(in crate::v4) fn changes(
+        name: Option<String>,
+        url: Option<String>,
+        link_type: Option<String>,
+        direct_asset_path: Option<Option<String>>,
+    ) -> Self {
+        Self {
+            name,
+            url,
+            link_type,
+            direct_asset_path,
+        }
+    }
+
     /// Whether `insert` would store exactly this link.
     pub(super) fn matches(&self, stored: &StoredLink) -> bool {
         self.name.as_ref() == Some(&stored.name)
@@ -435,13 +449,35 @@ async fn edit(
     Path((id, tag, key)): Path<(String, String, i64)>,
     Json(f): Json<Fields>,
 ) -> WebResult<Json<Value>> {
-    let (writer, release, mut tx) = writing(&app, &headers, &id, &tag).await?;
+    Ok(Json(edit_link(&app, &headers, &id, &tag, key, f).await?.0))
+}
+
+pub(in crate::v4) async fn update_link_by_id(
+    app: &App,
+    headers: &HeaderMap,
+    key: i64,
+    fields: Fields,
+) -> WebResult<(Value, Option<String>)> {
+    let (project, tag) = link_location(app, key).await?;
+    edit_link(app, headers, &project.to_string(), &tag, key, fields).await
+}
+
+async fn edit_link(
+    app: &App,
+    headers: &HeaderMap,
+    id: &str,
+    tag: &str,
+    key: i64,
+    f: Fields,
+) -> WebResult<(Value, Option<String>)> {
+    let (writer, release, mut tx) = writing(app, headers, id, tag).await?;
     f.validate(false)?;
     let saved:Link=sqlx::query_as(&format!("UPDATE release_links SET name=coalesce($3,name),url=coalesce($4,url),link_type=coalesce($5,link_type),filepath=CASE WHEN $6 THEN $7 ELSE filepath END WHERE release_id=$1 AND id=$2 RETURNING {COLUMNS}"))
         .bind(release.id).bind(key).bind(f.name).bind(f.url).bind(f.link_type).bind(f.direct_asset_path.is_some()).bind(f.direct_asset_path.flatten()).fetch_optional(&mut *tx).await.map_err(db_error)?.ok_or_else(missing)?;
     touch(&mut tx, release.id).await?;
+    let data = saved.published(app, &writer.project, tag)?;
     tx.commit().await.map_err(internal)?;
-    Ok(Json(saved.json(&app, &writer.project, &tag)?))
+    Ok(data)
 }
 async fn delete(
     State(app): State<App>,
@@ -456,7 +492,12 @@ pub(in crate::v4) async fn delete_link_by_id(
     headers: &HeaderMap,
     key: i64,
 ) -> WebResult<(Value, Option<String>)> {
-    let (project, tag): (i64, String) = sqlx::query_as(
+    let (project, tag) = link_location(app, key).await?;
+    delete_link(app, headers, &project.to_string(), &tag, key).await
+}
+
+async fn link_location(app: &App, key: i64) -> WebResult<(i64, String)> {
+    sqlx::query_as(
         "SELECT p.api_id, r.tag_name FROM release_links l
          JOIN project_releases r ON r.id=l.release_id JOIN projects p ON p.id=r.project_id
          WHERE l.id=$1",
@@ -465,8 +506,7 @@ pub(in crate::v4) async fn delete_link_by_id(
     .fetch_optional(&app.db)
     .await
     .map_err(internal)?
-    .ok_or_else(missing)?;
-    delete_link(app, headers, &project.to_string(), &tag, key).await
+    .ok_or_else(missing)
 }
 
 async fn delete_link(

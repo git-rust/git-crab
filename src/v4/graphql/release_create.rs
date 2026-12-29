@@ -3,7 +3,7 @@ use super::{
     releases::{Release, ReleaseAssetLink},
 };
 use crate::v4::releases::{AssetFields, Changes, NewAssets, NewRelease, create_for_graphql};
-use async_graphql::{Context, Enum, Error, ID, InputObject, Result, SimpleObject};
+use async_graphql::{Context, Enum, Error, ID, InputObject, MaybeUndefined, Result, SimpleObject};
 
 #[derive(InputObject)]
 pub(super) struct ReleaseCreateInput {
@@ -41,17 +41,21 @@ enum ReleaseAssetLinkType {
     Package,
 }
 
+impl ReleaseAssetLinkType {
+    fn value(self) -> String {
+        match self {
+            Self::Other => "other",
+            Self::Runbook => "runbook",
+            Self::Image => "image",
+            Self::Package => "package",
+        }
+        .to_owned()
+    }
+}
+
 impl From<ReleaseAssetLinkInput> for AssetFields {
     fn from(link: ReleaseAssetLinkInput) -> Self {
-        let kind = link.link_type.map(|kind| {
-            match kind {
-                ReleaseAssetLinkType::Other => "other",
-                ReleaseAssetLinkType::Runbook => "runbook",
-                ReleaseAssetLinkType::Image => "image",
-                ReleaseAssetLinkType::Package => "package",
-            }
-            .to_owned()
-        });
+        let kind = link.link_type.map(ReleaseAssetLinkType::value);
         Self::new_link(link.name, link.url, kind, link.direct_asset_path)
     }
 }
@@ -175,16 +179,61 @@ pub(super) async fn delete_link(
     input: ReleaseAssetLinkDeleteInput,
 ) -> Result<ReleaseAssetLinkDeletePayload> {
     let req = ctx.data::<ApiRequest>()?;
-    let id = input
-        .id
-        .strip_prefix("gid://gitlab/Releases::Link/")
-        .and_then(|id| id.parse().ok())
-        .filter(|n| *n > 0)
-        .ok_or_else(|| Error::new(DENIED))?;
+    let id = link_id(&input.id)?;
     let (data, path) = crate::v4::releases::delete_link_by_id(&req.app, &req.headers, id)
         .await
         .map_err(graphql_error)?;
     Ok(ReleaseAssetLinkDeletePayload {
+        link: Some(ReleaseAssetLink::from_data(&data, path)?),
+        errors: vec![],
+        client_mutation_id: input.client_mutation_id,
+    })
+}
+
+fn link_id(id: &str) -> Result<i64> {
+    id.strip_prefix("gid://gitlab/Releases::Link/")
+        .and_then(|id| id.parse().ok())
+        .filter(|n| *n > 0)
+        .ok_or_else(|| Error::new(DENIED))
+}
+
+#[derive(InputObject)]
+pub(super) struct ReleaseAssetLinkUpdateInput {
+    id: ID,
+    name: Option<String>,
+    url: Option<String>,
+    link_type: Option<ReleaseAssetLinkType>,
+    direct_asset_path: MaybeUndefined<String>,
+    client_mutation_id: Option<String>,
+}
+
+#[derive(SimpleObject)]
+pub(super) struct ReleaseAssetLinkUpdatePayload {
+    link: Option<ReleaseAssetLink>,
+    errors: Vec<String>,
+    client_mutation_id: Option<String>,
+}
+
+pub(super) async fn update_link(
+    ctx: &Context<'_>,
+    input: ReleaseAssetLinkUpdateInput,
+) -> Result<ReleaseAssetLinkUpdatePayload> {
+    let req = ctx.data::<ApiRequest>()?;
+    let id = link_id(&input.id)?;
+    let fields = AssetFields::changes(
+        input.name,
+        input.url,
+        input.link_type.map(ReleaseAssetLinkType::value),
+        match input.direct_asset_path {
+            MaybeUndefined::Undefined => None,
+            MaybeUndefined::Null => Some(None),
+            MaybeUndefined::Value(path) => Some(Some(path)),
+        },
+    );
+    let (data, path) = crate::v4::releases::update_link_by_id(&req.app, &req.headers, id, fields)
+        .await
+        .map_err(graphql_error)?;
+    Ok(ReleaseAssetLinkUpdatePayload {
         link: Some(ReleaseAssetLink::from_data(&data, path)?),
         errors: vec![],
         client_mutation_id: input.client_mutation_id,

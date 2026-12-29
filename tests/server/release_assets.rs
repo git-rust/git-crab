@@ -355,6 +355,52 @@ fn graphql_release_link_create_delete_return_the_same_asset() {
     assert_eq!(super::Api::new(&base, &owner).get(&links), json!([]));
 }
 
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn graphql_release_link_update_reuses_permissions_and_preserves_omitted_fields() {
+    let dir = tempfile::tempdir().expect("test directory");
+    let db = Postgres::start(dir.path());
+    let (app, base) = serve(db.forge(), dir.path());
+    let owner = super::GitAccount::create(&db, dir.path(), &base, "owner");
+    let reader = super::GitAccount::create(&db, dir.path(), &base, "reader");
+    let api = super::Api::new(&base, &owner);
+    let path = release_project(api);
+    api.post(
+        &format!("{path}/members"),
+        json!({"username":"reader","access_level":20}),
+    );
+    let links = format!("{path}/releases/v1/assets/links");
+    let url = "https://example.invalid/document";
+    let created = api.post(
+        &links,
+        json!({"name":"doc","url":url,"direct_asset_path":"/docs/guide.txt"}),
+    );
+    let id = format!("gid://gitlab/Releases::Link/{}", created["id"]);
+    let query = "mutation($input:ReleaseAssetLinkUpdateInput!){releaseAssetLinkUpdate(input:$input){errors link{id name url directAssetPath}}}";
+    let changes = json!({"input":{"id":id,"name":"guide"}});
+    let forbidden = super::Api::new(&base, &reader).expect(
+        "POST",
+        "/api/graphql",
+        Some(json!({"query":query,"variables":changes})),
+        200,
+    );
+    let denied: Value = serde_json::from_str(&forbidden).expect("GraphQL response");
+    assert!(denied["errors"][0]["message"].is_string());
+    assert_eq!(api.get(&links), json!([created]));
+    let saved = graphql(api, query, changes);
+    assert_eq!(
+        saved["releaseAssetLinkUpdate"],
+        json!({"errors":[],"link":{"id":id,"name":"guide","url":url,"directAssetPath":"/docs/guide.txt"}})
+    );
+    drop(app);
+    let (_app, base) = serve(db.forge(), dir.path());
+    let list = super::Api::new(&base, &owner).get(&links);
+    assert_eq!(list.as_array().map(Vec::len), Some(1));
+    assert_eq!(list[0]["id"], created["id"]);
+    assert_eq!(list[0]["name"], "guide");
+    assert_eq!(list[0]["url"], url);
+}
+
 fn response_header<'a>(headers: &'a str, name: &str) -> Option<&'a str> {
     headers.lines().find_map(|line| {
         let (key, value) = line.split_once(':')?;

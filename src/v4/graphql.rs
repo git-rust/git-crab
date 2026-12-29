@@ -3730,6 +3730,14 @@ impl Mutation {
         mutation_payload(ctx, release_create::create_link(ctx, input).await)
     }
 
+    async fn release_asset_link_update(
+        &self,
+        ctx: &Context<'_>,
+        input: release_create::ReleaseAssetLinkUpdateInput,
+    ) -> Option<release_create::ReleaseAssetLinkUpdatePayload> {
+        mutation_payload(ctx, release_create::update_link(ctx, input).await)
+    }
+
     async fn release_asset_link_delete(
         &self,
         ctx: &Context<'_>,
