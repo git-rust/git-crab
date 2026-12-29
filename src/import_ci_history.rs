@@ -37,6 +37,9 @@ pub struct CiHistoryOptions {
     /// Private JSON file with verified historical pipeline variables.
     #[arg(long)]
     variables_snapshot: Option<PathBuf>,
+    /// Check the full frozen project inventory and require a variable snapshot for every pipeline.
+    #[arg(long)]
+    project_inventory: Option<PathBuf>,
     /// Keep original numeric pipeline and job URLs on a target with free IDs.
     #[arg(long)]
     preserve_source_ids: bool,

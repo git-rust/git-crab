@@ -506,6 +506,7 @@ class Capture(unittest.TestCase):
                 return SimpleNamespace(stdout="|".join(str(counts.get(table, 0)) for table in tables).encode())
             if args[0] == "import-ci-history":
                 self.assertEqual(args[args.index("--variables-snapshot") + 1], Path(work) / "variables.json")
+                self.assertEqual(args[args.index("--project-inventory") + 1], Path(work) / "inventory.json")
             if args[0] == "create-user":
                 return SimpleNamespace(stdout=args[1].encode())
             if args[0] == "restore":
