@@ -168,6 +168,67 @@ def read_discussion(path, note, owner, peer):
     return address
 
 
+def check_note_pages(read, endpoint, expected, discussions=None):
+    observed = []
+    # Allow up to four unrelated system discussions before the required empty page.
+    for page in range(1, 9):
+        rows = read(f"{endpoint}per_page=1&page={page}")
+        if rows == []:
+            for item, original in zip(observed, expected, strict=True):
+                check_note(item, original)
+            return page
+        item, = rows
+        if discussions is not None:
+            note, = item["notes"]
+            if note["system"] is True:
+                continue
+            require(item["individual_note"] is True and re.fullmatch("[a-f0-9]{40}", item["id"]))
+            require(discussions.setdefault(note["id"], item["id"]) == item["id"])
+            item = note
+        observed.append(item)
+    raise ValueError("Missing end of CE note pages")
+
+
+def check_note_order(owner, peer, project, actor, admin):
+    """Match the backdated beta case in internal_issue_notes before the local comment."""
+    scope = f"/projects/{project}/issues"
+    issue = peer(scope, "POST", {"title": "Note order"}, 201)
+    require(issue["project_id"] == project and issue["author"]["id"] == actor and issue["iid"] > 0)
+    path = scope + f"/{issue['iid']}"
+    notes = path + "/notes"
+    stamp = issue["created_at"]
+    before = peer(notes, "POST", {"body": "Before"}, 201)
+    internal = owner(notes, "POST", {"body": "Internal", "internal": True, "created_at": stamp}, 201)
+    after = owner(notes, "POST", {"body": "After", "created_at": stamp}, 201)
+    require(0 < before["id"] < internal["id"] < after["id"])
+    for item, author, body, hidden in ((before, actor, "Before", False), (internal, admin, "Internal", True),
+                                       (after, admin, "After", False)):
+        require(item["project_id"] == project and item["noteable_type"] == "Issue"
+                and item["noteable_id"] == issue["id"] and item["noteable_iid"] == issue["iid"]
+                and item["author"]["id"] == author and item["body"] == body
+                and item["internal"] is hidden and item["system"] is False)
+    for field in ("created_at", "updated_at"):
+        require(milliseconds(internal[field]) == milliseconds(after[field]) == milliseconds(stamp)
+                < milliseconds(before[field]))
+
+    # CE replaces created_at with the note ID. Edits and discussions use the ID only for ties.
+    by_id = (before, internal, after)
+    by_time = (internal, after, before)
+    pages = 0
+    discussions = {}
+    comments = notes + "?activity_filter=only_comments&"
+    for read in (owner, peer):
+        for query, expected in (("", by_id[::-1]), ("sort=asc&", by_id),
+                                ("order_by=created_at&sort=asc&", by_id),
+                                ("order_by=created_at&sort=desc&", by_id[::-1]),
+                                ("order_by=updated_at&sort=asc&", by_time),
+                                ("order_by=updated_at&sort=desc&", by_time[::-1])):
+            pages += check_note_pages(read, comments + query, expected)
+        pages += check_note_pages(read, path + "/discussions?", by_time, discussions)
+    require(len(set(discussions.values())) == 3)
+    return pages
+
+
 def close_by_commit(owner, issue, admin, wait_for):
     scope = f"/projects/{issue['project_id']}"
     project = owner(scope)
@@ -336,6 +397,7 @@ def capture(directory, private, cid):
     owner(f"/projects/{tagged}/members", "POST", {"user_id": actor, "access_level": 30}, 201)
     tagged_id, _, tagged_paths = capture_review(directory, private, owner, peer, sql, tagged, actor, admin, retained=True)
     require(tagged_id not in (local_id, fork_id))
+    stage("ce.note_order_pages", check_note_order(owner, peer, tagged, actor, admin))
     for paths in (local_paths, fork_paths, tagged_paths):
         check_denied(paths, lambda path: smoke.api(base, "/api/v4" + path)[0])
     require(smoke.api(base, f"/api/v4/users/{actor}/block", "Bearer " + private["QA_TOKEN"], "POST")[0]
