@@ -1,0 +1,176 @@
+#!/usr/bin/env bash
+# Exercise the reverse driver with a socket-only PostgreSQL source and a separate CE model.
+set -euo pipefail
+umask 077
+root=$(mktemp -d /tmp/e8-identity.XXXXXXXX)
+export PGHOST=$root PGPORT=18539 PGUSER=bench PGDATABASE=postgres
+export FBASE=$root/fixture CHECKPOINT=$root/point E7_LABEL=e712345678
+export CE_REVERSE_CONTAINER=model CE_REVERSE_URL=http://127.0.0.1:3457
+cleanup() {
+    if [[ -f $root/db/postmaster.pid ]]; then
+        pg_ctl -D "$root/db" -m fast -w stop >/dev/null || return 1
+    fi
+    rm -rf -- "$root"
+}
+trap cleanup EXIT
+mkdir "$FBASE" "$root/driver"
+cp tools/e8/reverse/{late-identity.sh,late-identity.sql,env.sh,schema.sh} "$root/driver"
+cat >> "$root/driver/env.sh" <<'ENV'
+target_sql() { PGOPTIONS= psql -XqAt -v ON_ERROR_STOP=1 -d model "$@"; }
+ENV
+driver=$root/driver/late-identity.sh
+initdb -D "$root/db" -U bench -A trust --locale=C.UTF-8 >/dev/null
+pg_ctl -D "$root/db" -o "-h '' -k $root -p $PGPORT" -w -l "$root/log" start >/dev/null
+src() { psql -XqAt -v ON_ERROR_STOP=1 "$@"; }
+ce() { src -d model "$@"; }
+reject() {
+    if bash "$driver" "$1" >"$root/stdout" 2>"$root/error"; then
+        echo "Unexpected acceptance of $2 in $1" >&2
+        exit 1
+    fi
+}
+src <<'SQL'
+CREATE DATABASE model;
+CREATE TABLE _sqlx_migrations(version int, success boolean);
+INSERT INTO _sqlx_migrations VALUES(320,true);
+SQL
+bash "$driver" verify
+src -c 'UPDATE _sqlx_migrations SET version=388'
+reject import 'future schema'
+src <<'SQL'
+UPDATE _sqlx_migrations SET version=387;
+CREATE TABLE accounts(username text PRIMARY KEY, api_id bigint UNIQUE, blocked boolean DEFAULT false);
+CREATE TABLE namespaces(id bigint PRIMARY KEY, kind text, personal_owner text, parent_id bigint, full_path text,
+                        deletion_marked_at timestamptz);
+CREATE TABLE projects(id uuid PRIMARY KEY, api_id bigint, namespace_id bigint, owner text, name text);
+CREATE TABLE members(project_id uuid, username text, role text, expires_at date, created_at timestamptz);
+CREATE TABLE instance_settings(singleton boolean);
+INSERT INTO instance_settings VALUES(true);
+BEGIN;
+\i migrations/0364_project_member_creator.sql
+\i migrations/0369_account_current_sign_in.sql
+\i migrations/0371_account_last_sign_in.sql
+\i migrations/0372_account_confirmation_instant.sql
+\i migrations/0373_account_syntax_highlighting.sql
+\i migrations/0378_account_last_activity.sql
+\i migrations/0386_group_shared_runners.sql
+\i migrations/0387_project_shared_runners.sql
+COMMIT;
+INSERT INTO accounts(username,api_id) VALUES('owner',1),('developer',2),('reporter',3),('outsider',4);
+UPDATE accounts SET current_sign_in_at='2026-03-03 02:00:00.123456+02',
+    last_sign_in_at='2026-03-01 00:01:02+00',last_activity_on='2026-03-03',
+    account_confirmed_at='2025-11-12 08:55:22.765432+00',color_scheme_id=7 WHERE username='owner';
+UPDATE accounts SET current_sign_in_at='2026-02-01 01:02:03+00',sign_ins_tracked_from_creation=false
+    WHERE username='developer';
+UPDATE accounts SET current_sign_in_at='2026-02-10 03:00:00+00',last_sign_in_at='2026-02-10 03:00:00+00'
+    WHERE username='reporter';
+INSERT INTO namespaces(id,kind,personal_owner,full_path) SELECT api_id+10,'user',username,username FROM accounts;
+INSERT INTO namespaces(id,kind,full_path,deletion_marked_at) VALUES(15,'group','e712345678-team-deletion_scheduled-15',now());
+INSERT INTO projects SELECT md5(i::text)::uuid,i+100,11,'owner','e712345678-'||kind
+    FROM (VALUES(1,'git'),(2,'registry'),(3,'ui'),(4,'ci')) p(i,kind);
+INSERT INTO members SELECT p.id,a.username,CASE WHEN a.api_id=2 THEN 'writer' ELSE 'reader' END,NULL,
+    timestamptz '2026-03-01 00:00:00.123456+00'+(p.api_id+a.api_id)*interval '1 minute',
+    CASE WHEN a.api_id=2 THEN 1 WHEN p.api_id=101 THEN 2 END
+    FROM projects p CROSS JOIN accounts a WHERE p.api_id<=102 AND a.api_id IN (2,3);
+SQL
+src > "$FBASE/map.json" <<'SQL'
+SELECT jsonb_build_object('version',1,'users',(SELECT jsonb_object_agg(username,api_id+40) FROM accounts),
+  'projects',(SELECT jsonb_object_agg(id,jsonb_build_object('id',api_id+100,'api_id',api_id,'namespace',51,
+     'path',owner||'/'||name,'kind',name)) FROM projects));
+SQL
+echo '{"source":15,"target":55,"source_path":"e712345678-team-deletion_scheduled-15","target_path":"e712345678-team-deletion_scheduled-55"}' > "$FBASE/group.map"
+src -v map="$(<"$FBASE/map.json")" -v g="$(<"$FBASE/group.map")" > "$FBASE/relations.json" <<'SQL'
+SELECT jsonb_build_object('version',1,'group',:'g'::jsonb,
+  'users',(SELECT jsonb_agg(jsonb_build_object('source',jsonb_build_object('name',username,'id',api_id,'namespace',api_id+10),
+         'target',jsonb_build_object('id',api_id+40,'namespace',api_id+50))) FROM accounts),
+  'projects',(SELECT jsonb_agg(jsonb_build_object('source',jsonb_build_object('uuid',id,'namespace',11,'path',owner||'/'||name),
+         'target',(:'map'::jsonb->'projects'->id::text)||jsonb_build_object('project_namespace',api_id+200))) FROM projects));
+SQL
+ce <<'SQL'
+CREATE TABLE users(id bigint PRIMARY KEY,username text,state text DEFAULT 'active',admin boolean DEFAULT false,
+    current_sign_in_at timestamp,last_sign_in_at timestamp,sign_in_count int DEFAULT 0,confirmed_at timestamp,
+    last_activity_on date,color_scheme_id bigint DEFAULT 1,encrypted_password text DEFAULT 'unchanged');
+INSERT INTO users(id,username,confirmed_at) VALUES(41,'owner','2026-10-25'),(42,'developer','2026-10-24'),
+    (43,'reporter','2026-10-23'),(44,'outsider',NULL);
+CREATE TABLE namespaces(id bigint PRIMARY KEY,owner_id bigint,type text,parent_id bigint,path text,state int DEFAULT 0,
+    shared_runners_enabled boolean DEFAULT true,allow_descendants_override_disabled_shared_runners boolean DEFAULT false);
+INSERT INTO namespaces(id,owner_id,type,path) SELECT id+10,id,'User',username FROM users;
+INSERT INTO namespaces(id,type,path,state) VALUES(55,'Group','e712345678-team-deletion_scheduled-55',2);
+CREATE TABLE projects(id bigint PRIMARY KEY, namespace_id bigint, project_namespace_id bigint,path text,
+    shared_runners_enabled boolean DEFAULT true,updated_at timestamp DEFAULT '2025-11-15');
+INSERT INTO projects(id,namespace_id,project_namespace_id,path)
+    SELECT i+200,51,i+300,'e712345678-'||kind FROM (VALUES(1,'git'),(2,'registry'),(3,'ui'),(4,'ci')) p(i,kind);
+INSERT INTO namespaces(id,type,parent_id,path) SELECT project_namespace_id,'Project',namespace_id,path FROM projects;
+CREATE TABLE application_settings(default_syntax_highlighting_theme int,shared_runners_enabled boolean);
+INSERT INTO application_settings VALUES(1,true);
+CREATE TABLE members(id bigint PRIMARY KEY,source_type text,source_id bigint,user_id bigint,member_namespace_id bigint,
+    access_level int,expires_at date,state int DEFAULT 0,created_by_id bigint,created_at timestamp);
+INSERT INTO members SELECT p.id*100+u.id,'Project',p.id,u.id,p.project_namespace_id,
+   CASE WHEN u.id=42 THEN 30 ELSE 20 END,NULL,0,41,'2026-10-26'
+   FROM projects p CROSS JOIN users u WHERE p.id<=202 AND u.id IN(42,43);
+SQL
+reject verify 'no receipt'
+# A late mismatch must roll back earlier profile changes. A retry cannot reinitialize.
+ce -c 'UPDATE members SET member_namespace_id=301 WHERE id=20243'
+mkdir "$root/bad"
+cp "$FBASE"/{map.json,relations.json,group.map} "$root/bad/"
+FBASE=$root/bad reject import 'wrong target member namespace'
+[[ $(ce -c 'SELECT current_sign_in_at IS NULL AND color_scheme_id=1 FROM users WHERE id=41') == t ]]
+ce -c 'UPDATE members SET member_namespace_id=302 WHERE id=20243'
+FBASE=$root/bad reject import 'interrupted first import'
+mkdir "$root/unconfirmed"
+cp "$FBASE"/{map.json,relations.json,group.map} "$root/unconfirmed/"
+ce -c 'UPDATE users SET confirmed_at=NULL WHERE id=41'
+FBASE=$root/unconfirmed reject import 'unconfirmed target with known source confirmation'
+[[ $(ce -c 'SELECT confirmed_at IS NULL FROM users WHERE id=41') == t ]]
+ce -c "UPDATE users SET confirmed_at='2026-10-25' WHERE id=41"
+bash "$driver" import
+[[ $(ce -c "SELECT count(*) FROM users WHERE sign_in_count=0 AND encrypted_password='unchanged'") == 4 ]]
+[[ $(ce -c "SELECT current_sign_in_at,last_sign_in_at,confirmed_at,last_activity_on,color_scheme_id FROM users WHERE id=41") == \
+    '2026-03-03 00:00:00.123456|2026-03-01 00:01:02|2025-11-12 08:55:22.765432|2026-03-03|7' ]]
+[[ $(ce -c 'SELECT current_sign_in_at,last_sign_in_at,confirmed_at FROM users WHERE id=42') == '2026-02-01 01:02:03||2026-10-24 00:00:00' ]]
+[[ $(ce -c 'SELECT current_sign_in_at=last_sign_in_at FROM users WHERE id=43') == t ]]
+[[ $(ce -c 'SELECT confirmed_at,last_activity_on FROM users WHERE id=44') == '|' ]]
+[[ $(ce -c 'SELECT created_by_id,created_at,access_level FROM members WHERE id=20143') == '42|2026-03-01 01:44:00.123456|20' ]]
+[[ $(ce -c 'SELECT created_by_id IS NULL FROM members WHERE id=20243') == t ]]
+[[ $(ce -c "SELECT count(*) FROM projects WHERE updated_at='2025-11-15'") == 4 ]]
+digest() {
+    ce -c 'SELECT u FROM users u ORDER BY id; SELECT m FROM members m ORDER BY id;
+           SELECT p FROM projects p ORDER BY id; SELECT n FROM namespaces n ORDER BY id;' | sha256sum
+}
+before=$(digest)
+bash "$driver" import
+bash "$driver" verify
+[[ $(digest) == "$before" ]]
+drift() {
+    local state
+    "$1" -c "$2"
+    state=$(digest)
+    reject import "$2"
+    reject verify "$2"
+    [[ $(digest) == "$state" ]]
+    "$1" -c "$3"
+}
+drift ce 'UPDATE users SET current_sign_in_at=NULL WHERE id=41' "UPDATE users SET current_sign_in_at='2026-03-03 00:00:00.123456' WHERE id=41"
+drift ce 'UPDATE users SET last_sign_in_at=current_sign_in_at WHERE id=42' 'UPDATE users SET last_sign_in_at=NULL WHERE id=42'
+drift ce 'UPDATE users SET sign_in_count=1 WHERE id=43' 'UPDATE users SET sign_in_count=0 WHERE id=43'
+drift ce 'UPDATE users SET confirmed_at=NULL WHERE id=42' "UPDATE users SET confirmed_at='2026-10-24' WHERE id=42"
+drift ce 'UPDATE users SET last_activity_on=current_date WHERE id=44' 'UPDATE users SET last_activity_on=NULL WHERE id=44'
+drift ce 'UPDATE users SET color_scheme_id=1 WHERE id=41' 'UPDATE users SET color_scheme_id=7 WHERE id=41'
+drift ce 'UPDATE members SET created_by_id=41 WHERE id=20143' 'UPDATE members SET created_by_id=42 WHERE id=20143'
+drift ce 'UPDATE members SET id=333 WHERE id=20143' 'UPDATE members SET id=20143 WHERE id=333'
+drift ce 'UPDATE members SET access_level=30 WHERE id=20143' 'UPDATE members SET access_level=20 WHERE id=20143'
+drift ce "UPDATE members SET created_at=created_at+interval '1 microsecond'" "UPDATE members SET created_at=created_at-interval '1 microsecond'"
+drift ce 'UPDATE namespaces SET parent_id=52 WHERE id=301' 'UPDATE namespaces SET parent_id=51 WHERE id=301'
+drift ce 'UPDATE namespaces SET shared_runners_enabled=false WHERE id=51' 'UPDATE namespaces SET shared_runners_enabled=true WHERE id=51'
+drift ce 'UPDATE application_settings SET default_syntax_highlighting_theme=2' 'UPDATE application_settings SET default_syntax_highlighting_theme=1'
+drift ce 'UPDATE projects SET shared_runners_enabled=false WHERE id=201' 'UPDATE projects SET shared_runners_enabled=true WHERE id=201'
+drift src 'UPDATE namespaces SET shared_runners_enabled=false,allow_descendants_override_disabled_shared_runners=true WHERE id=15' \
+   'UPDATE namespaces SET shared_runners_enabled=true,allow_descendants_override_disabled_shared_runners=false WHERE id=15'
+drift src 'UPDATE accounts SET sign_ins_tracked_from_creation=true WHERE api_id=2' 'UPDATE accounts SET sign_ins_tracked_from_creation=false WHERE api_id=2'
+drift src 'UPDATE projects SET shared_runners_enabled=false WHERE api_id=103' 'UPDATE projects SET shared_runners_enabled=true WHERE api_id=103'
+bash "$driver" verify
+mv "$FBASE/late-identity.sha256" "$root/receipt"
+reject import 'lost receipt'
+reject verify 'lost receipt'
+echo 'Verified four accounts, four direct members, runner defaults, read-only replay and identity drift.'
