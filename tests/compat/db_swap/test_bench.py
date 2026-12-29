@@ -4,6 +4,7 @@ from email.message import Message
 import hashlib
 import json
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
@@ -486,6 +487,53 @@ class ApplicationReadiness(unittest.TestCase):
         self.response.headers = Message()
         self.response.headers["Content-Type"] = "application/json; charset=utf-8"
 
+    def test_complete_response_has_one_deadline_for_headers_and_body(self):
+        for origin, target, payload in (
+            ("ce", self.conn.getresponse, b"[]"),
+            ("rust", self.response.read, b'{"database":true,"storage":true}'),
+        ):
+            previous = signal.getsignal(signal.SIGALRM)
+
+            def expire(*_):
+                self.assertTrue(callable(signal.getsignal(signal.SIGALRM)))
+                self.assertTrue(0 < signal.getitimer(signal.ITIMER_REAL)[0] <= 5)
+                signal.raise_signal(signal.SIGALRM)
+
+            with self.subTest(origin=origin):
+                self.conn.reset_mock()
+                target.side_effect = expire
+                with self.assertRaises(TimeoutError):
+                    lab.check_application(self.base, origin)
+                self.conn.close.assert_called_once()
+                self.assertEqual(signal.getsignal(signal.SIGALRM), previous)
+                self.assertEqual(signal.getitimer(signal.ITIMER_REAL), (0, 0))
+                target.side_effect = None
+                self.response.read.return_value = payload
+                self.assertTrue(all(lab.check_application(self.base, origin).values()))
+
+    def test_late_valid_response_cannot_start_the_workload(self):
+        self.response.read.return_value = b"[]"
+        with patch("lab.time.monotonic", side_effect=[100, 105]), self.assertRaises(TimeoutError):
+            lab.check_application(self.base, "ce")
+        self.conn.close.assert_called_once()
+
+    def test_external_timer_blocks_before_bootstrap_without_retrying(self):
+        with patch.object(signal, "getitimer", return_value=(2, 0)), patch.object(signal, "setitimer") as arm, \
+                patch("lab.time.sleep") as pause, self.assertRaises(ValueError):
+            lab.Lab.wait(Mock(url=self.base))
+        arm.assert_not_called()
+        pause.assert_not_called()
+        self.connect.assert_not_called()
+
+    def test_interrupted_response_disarms_timer_and_restores_handler(self):
+        self.response.read.side_effect = KeyboardInterrupt
+        previous = signal.getsignal(signal.SIGALRM)
+        with self.assertRaises(KeyboardInterrupt):
+            lab.check_application(self.base, "rust")
+        self.conn.close.assert_called_once()
+        self.assertEqual(signal.getsignal(signal.SIGALRM), previous)
+        self.assertEqual(signal.getitimer(signal.ITIMER_REAL), (0, 0))
+
     def test_only_local_origins_and_fixed_paths(self):
         for base in ("https://127.0.0.1:24444", "http://localhost:24444", self.base + "/",
                      "http://127.0.0.1:80", "http://127.0.0.1:65536"):
@@ -581,5 +629,37 @@ class Readiness(unittest.TestCase):
 
     def test_readiness_does_not_reuse_stale_gateway_status(self):
         get = Mock(side_effect=[(502, {}, None), ConnectionRefusedError()])
-        with patch("exchange.time.monotonic", side_effect=[0, 1, 2, 125]), patch("exchange.time.sleep"):
+        clock = Mock(return_value=0)
+
+        def resume(seconds):
+            self.assertEqual(seconds, 3 if get.call_count == 1 else 1)
+            clock.return_value = 119 if get.call_count == 1 else 120
+
+        with patch("exchange.time.monotonic", clock), patch("exchange.time.sleep", side_effect=resume):
             self.assertEqual(exchange.restart_ce(Mock(), get), 0)
+        self.assertEqual(get.call_count, 2)
+        self.assertEqual(get.call_args.kwargs["timeout"], 1)
+
+    def test_restart_retries_a_stalled_probe_with_a_new_timer(self):
+        def read(*args, timeout):
+            self.assertTrue(0 < signal.getitimer(signal.ITIMER_REAL)[0] <= timeout)
+            if get.call_count == 1:
+                signal.raise_signal(signal.SIGALRM)
+            return 200, {}, []
+
+        get = Mock(side_effect=read)
+        with patch("exchange.time.sleep") as pause:
+            self.assertEqual(exchange.restart_ce(Mock(), get), 200)
+        self.assertEqual(get.call_count, 2)
+        pause.assert_called_once_with(3)
+        self.assertEqual(signal.getitimer(signal.ITIMER_REAL), (0, 0))
+
+    def test_restart_does_not_accept_http_200_after_its_total_budget(self):
+        clock = Mock(return_value=0)
+
+        def late(*args, **kwargs):
+            clock.return_value = 121
+            return 200, {}, []
+
+        with patch("exchange.time.monotonic", clock), patch("exchange.time.sleep"):
+            self.assertEqual(exchange.restart_ce(Mock(), late), 0)

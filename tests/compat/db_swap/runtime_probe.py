@@ -2,7 +2,6 @@
 import json
 import os
 import re
-import signal
 import socket
 import subprocess
 import time
@@ -170,20 +169,8 @@ def heartbeats(data):
 def workers(base, origin, admin):
     if not admin or origin not in lab.READINESS:
         raise ValueError("missing worker authority")
-    # The child owns its alarm. A socket timeout alone resets for every read.
-    if any(signal.getitimer(signal.ITIMER_REAL)):
-        raise ValueError("worker timer already in use")
-
-    def expired(_signal, _frame):
-        raise TimeoutError("worker readiness expired")
-
-    previous = signal.signal(signal.SIGALRM, expired)
-    try:
-        signal.setitimer(signal.ITIMER_REAL, 15)
-        return poll_workers(base, origin, admin, time.monotonic() + 15)
-    finally:
-        signal.setitimer(signal.ITIMER_REAL, 0)
-        signal.signal(signal.SIGALRM, previous)
+    with lab.readiness_timer("worker", 15) as deadline:
+        return poll_workers(base, origin, admin, deadline)
 
 
 def poll_workers(base, origin, admin, end):
