@@ -20,6 +20,7 @@ import rest_variables as variables
 import rest_snippet_notes as conversations
 import rest_templates as templates
 import rest_work_items as items
+import rest_registry_rules as rules
 import rest_integration_validation as validation
 import rest_snippets as snippets
 import rest_schedules as schedules
@@ -36,6 +37,7 @@ PLAN = "3853037368309b12fe2985b207049c639574113ecd7a6a27ba51e09a2c8dc292"
 UNSIGNED = "cb3b3eee8029c6243b0d12c7c6557987e67faf2052ef11a1d8745da676a1fbee"
 FILE_HEAD = "b2e4941316211e9b8fcbd9c7f1d6f785997fb33f9d09eaa9478a3782597e8200"
 STATUSES = "7a26f4a6a2bbe366b0fdf06dc7386f6d84c8f85f664baf7d6dd7287389b63ba9"
+REGISTRY_RULES = "2207a722b6935b4537d0cf472618271ee6311d1829cf0d588e065091c72c9d80"
 VALIDATION = "89ec8403321052c608846cb85283fc461566d0cf75fd536c8072592e16d48472"
 WORK_ITEMS = "23ecf2de936f51565dfee3bfa7ce9aa0184b80eae42971c52f67e2dd3cc5ef67"
 TEMPLATES = "62a0d34546eff8ff928df2923ce75c622cba83b4cedd59689187f71ae8522ffb"
@@ -121,10 +123,11 @@ def resource_cases(data, mode, routes, domain, fixture, state, schedule, project
 def replay(data, source, binary, driver, *, unsigned=False, file_head=False, commit_statuses=False,
            markdown_uploads=False, group_uploads=False, badge_scope=False, label_scope=False,
            milestone_scope=False, board_scope=False, schedule_scope=False, integration_scope=False,
-           variable_scope=False, snippet_scope=False, note_scope=False, template_scope=False, work_scope=False, validation_scope=False):
+           variable_scope=False, snippet_scope=False, note_scope=False, template_scope=False, work_scope=False, validation_scope=False,
+           rule_scope=False):
     ledger.require(sum((unsigned, file_head, commit_statuses, markdown_uploads, group_uploads, badge_scope,
                         label_scope, milestone_scope, board_scope, schedule_scope, integration_scope, variable_scope, snippet_scope,
-                        note_scope, template_scope, work_scope, validation_scope)) <= 1,
+                        note_scope, template_scope, work_scope, validation_scope, rule_scope)) <= 1,
                    "mixed T02 plans")
     pins = selector_inventory.pins("rest", data)
     ledger.require(pins == dict(driver_sha=driver, source_sha_declared=source, binary_sha256=binary),
@@ -134,8 +137,10 @@ def replay(data, source, binary, driver, *, unsigned=False, file_head=False, com
                   "request_plan_sha256".split())
     ledger.hexadecimal(data["commit"], 40)
     if (milestone_scope or board_scope or schedule_scope or integration_scope or variable_scope or snippet_scope
-            or note_scope or template_scope or work_scope or validation_scope):
-        if validation_scope:
+            or note_scope or template_scope or work_scope or validation_scope or rule_scope):
+        if rule_scope:
+            module, pin, domains = rules, REGISTRY_RULES, rules.DOMAINS
+        elif validation_scope:
             module, pin, domains = validation, VALIDATION, validation.DOMAINS
         elif work_scope:
             module, pin, domains = items, WORK_ITEMS, items.DOMAINS
@@ -230,11 +235,15 @@ def replay(data, source, binary, driver, *, unsigned=False, file_head=False, com
 
 
 def bind(row, cases, route=rest_tags.ROUTE):
-    resource = route in uploads.ALIASES or any(route in m.ROUTES for m in (badges, labels, milestones, boards, schedules, integrations, variables, snippets, conversations, templates, items, validation))
+    resource = route in uploads.ALIASES or any(route in m.ROUTES for m in (badges, labels, milestones, boards, schedules, integrations, variables, snippets, conversations, templates, items, validation, rules))
     ledger.require(route in SLUGS or resource, "unknown route")
     domain, roles = "W03", list(ROLES)
     if resource:
-        if route in validation.ROUTES:
+        if route in rules.ROUTES:
+            fixture, state, domain = rules.FIXTURE, rules.STATE, rules.DOMAINS[route]
+            plan = rules.requests(False)
+            slug = rules.ROUTES[route]
+        elif route in validation.ROUTES:
             fixture, state, domain = validation.FIXTURE, validation.STATE, validation.DOMAINS[route]
             plan = validation.requests(False)
             slug = validation.ROUTES[route]
@@ -331,7 +340,9 @@ def run(args):
         ledger.require(ledger.digest(ledger.read_file(ledger.ROOT, path)) == lock["inputs"][path],
                        "different scope compiler")
     rest.check_ce(args.ce_source)
-    if args.integration_validation:
+    if args.registry_rules:
+        rules.check_ce(args.ce_source)
+    elif args.integration_validation:
         validation.check_ce(args.ce_source)
     elif args.work_items:
         items.check_ce(args.ce_source)
@@ -375,7 +386,8 @@ def run(args):
                           label_scope=args.labels, milestone_scope=args.milestones, board_scope=args.boards,
                           schedule_scope=args.schedules, integration_scope=args.task_integrations,
                           variable_scope=args.ci_variables, snippet_scope=args.snippet_files, note_scope=args.snippet_notes,
-                          template_scope=args.template_catalog, work_scope=args.work_items, validation_scope=args.integration_validation)
+                          template_scope=args.template_catalog, work_scope=args.work_items, validation_scope=args.integration_validation,
+                          rule_scope=args.registry_rules)
     routes = data["routes"]
     matches = {}
 
@@ -394,7 +406,9 @@ def run(args):
         if args.boards and boards.existing(matches[route]):
             preserved[route] = matches[route]["scenario_ids"]
             continue
-        if route in validation.ROUTES:
+        if route in rules.ROUTES:
+            prefix = rules.ROUTES[route]
+        elif route in validation.ROUTES:
             prefix = validation.ROUTES[route]
         elif route in items.ROUTES:
             prefix = items.ROUTES[route]
@@ -440,12 +454,12 @@ def run(args):
                    unchanged=data["unchanged"], outcome=data["outcome"], paired=False, approved=False,
                    behavioral_passes=0, blocked_legs=list(ledger.LEGS),
                    files={name: ledger.digest(raw) for name, raw in files.items()})
-    if (args.integration_validation or args.work_items or args.template_catalog or args.snippet_notes or args.snippet_files or args.ci_variables or args.task_integrations or args.schedules or args.boards or args.milestones or args.labels or args.badges or args.unsigned_refs or args.file_head or args.commit_statuses
+    if (args.registry_rules or args.integration_validation or args.work_items or args.template_catalog or args.snippet_notes or args.snippet_files or args.ci_variables or args.task_integrations or args.schedules or args.boards or args.milestones or args.labels or args.badges or args.unsigned_refs or args.file_head or args.commit_statuses
             or args.markdown_uploads or args.group_uploads):
         summary["routes"] = routes
     else:
         summary["route"] = rest_tags.ROUTE
-    if args.integration_validation or args.work_items or args.template_catalog or args.snippet_notes or args.snippet_files or args.ci_variables or args.task_integrations or args.schedules:
+    if args.registry_rules or args.integration_validation or args.work_items or args.template_catalog or args.snippet_notes or args.snippet_files or args.ci_variables or args.task_integrations or args.schedules:
         summary.update(route_gaps=route_gaps(observed), observed_steps=len(observed))
     if args.boards:
         summary.update(route_gaps=route_gaps(observed), observed_steps=len(observed),
@@ -463,6 +477,7 @@ def main():
     for key in ("source-sha", "driver-sha", "binary-sha256", "receipt", "scope-receipt", "profile-receipt"):
         cli.add_argument("--" + key, required=True)
     plan = cli.add_mutually_exclusive_group()
+    plan.add_argument("--registry-rules", action="store_true")
     plan.add_argument("--integration-validation", action="store_true")
     plan.add_argument("--work-items", action="store_true")
     plan.add_argument("--template-catalog", action="store_true")
