@@ -53,6 +53,24 @@ def protection(pid, key, name="main"):
                 push_access_levels=[level], merge_access_levels=[dict(level)], unprotect_access_levels=[])
 
 
+def access_exports():
+    names = {i: "e8001122334455" + role for i, role in enumerate(("owner", "developer", "reporter", "outsider"), 1)}
+    accounts = [dict(id=i, username=name, name=name, state="active", user_type=0, external=False,
+                     verified_primary_email=None, profile={}) for i, name in names.items()]
+    members = []
+    grants = []
+    for pid in (5, 7, 11, 12):
+        for uid, level in ((1, 50), (2, 30), (3, 20)):
+            if uid != 1 and pid not in (7, 11):
+                continue
+            members.append(dict(id=len(members)+1, source_type="Project", source_id=pid, user_id=uid,
+                                access_level=level, expires_at=None, state=0, forge_import_restricted=False,
+                                created_at="2026-01-01T11:00:00"))
+            grants.append((pid, names[uid], level))
+    return {"ce/accounts": b"".join(map(ledger.encode, accounts)), "ce/members": b"".join(map(ledger.encode, members)),
+            "ce/grants": "".join(f"{pid}\t{name}\t{level}\n" for pid, name, level in sorted(grants)).encode()}
+
+
 def fixture(folder):
     pins, _, raw = test_conversion_stages.fixtures()
     raw["rounds"]["B"] = None
@@ -64,11 +82,12 @@ def fixture(folder):
     for name in ("ce", "direct", "fence"):
         (folder / name).mkdir()
     hashes = {}
+    access = access_exports()
     for name in ("./ce.tar", "./forge.tar", "./ce-registry.tar", "ce/traces.sha256", "ce/keys",
                  "ce/members", "ce/grants", "ce/accounts", "ce/repositories", "ce/lfs", "ce/issues",
                  "ce/pipelines", "ce/branches-11", "ce/branches-7", "ce/branches-12", "ce/branches-5",
                  "fence/queues", "fence/watermark"):
-        content = b"" if name == "ce/grants" else ("private-" + name).encode()
+        content = access.get(name, ("private-" + name).encode())
         if name in MEMBERS:
             content = archive((MEMBERS[name], PAYLOAD))
         if name == "ce/lfs":
@@ -114,7 +133,7 @@ class CheckpointInputs(unittest.TestCase):
         with self.assertRaises((ValueError, OSError, KeyError)):
             self.verify()
 
-    def test_complete_copy_including_empty_optional_grants(self):
+    def test_complete_copy_with_access_exports(self):
         result = self.verify()
         self.assertEqual(result["storage_files"], 18)
         self.assertEqual(result["sql_files"], 2)
@@ -128,6 +147,72 @@ class CheckpointInputs(unittest.TestCase):
         (self.root / name).write_bytes(data)
         self.index[name] = ledger.digest(data)
         (self.root / "SHA256SUMS").write_text(sums(self.index))
+
+    def test_access_counts_without_identities(self):
+        report = self.verify()
+        self.assertEqual((report["accounts"], report["direct_memberships"], report["effective_grants"]), (4, 8, 8))
+        self.assertNotIn("e8001122334455", str(report))
+
+    def change_access(self, file, row, **changes):
+        records = [ledger.decode(line) for line in access_exports()[file].splitlines()]
+        records[row].update(changes)
+        self.repin(file, b"".join(map(ledger.encode, records)))
+
+    def test_missing_or_repeated_fixture_user(self):
+        for update in (dict(id=1), dict(username="otherowner"), dict(id=True), dict(id=2**63),
+                       dict(username="otherreviewer"), dict(username="other\treporter")):
+            self.change_access("ce/accounts", 1, **update)
+            self.reject()
+
+    def test_ineligible_account_even_without_a_grant(self):
+        for update in (dict(state="blocked"), dict(external=True), dict(user_type=1), dict(user_type=False),
+                       dict(verified_primary_email="private@example.invalid")):
+            self.change_access("ce/accounts", 3, **update)
+            self.reject()
+
+    def test_account_ids_swapped_without_grants_changing(self):
+        data = access_exports()["ce/accounts"]
+        self.repin("ce/accounts", data.replace(b'"id":2', b'"id":0').replace(b'"id":3', b'"id":2')
+                   .replace(b'"id":0', b'"id":3'))
+        self.reject()
+
+    def test_restricted_inactive_or_expiring_member(self):
+        for update in (dict(state=1), dict(state=False), dict(expires_at="2030-01-01"),
+                       dict(forge_import_restricted=True), dict(source_type="Group")):
+            self.change_access("ce/members", 2, **update)
+            self.reject()
+
+    def test_different_project_user_level_or_membership_id(self):
+        for update in (dict(id=1), dict(user_id=1), dict(user_id=True), dict(user_id=4), dict(user_id=9),
+                       dict(source_id=99), dict(source_id=7.0), dict(access_level=30.0), dict(access_level=40)):
+            self.change_access("ce/members", 2, **update)
+            self.reject()
+
+    def test_grant_loss_extra_reordering_or_stale_level(self):
+        data = access_exports()["ce/grants"]
+        first, rest = data.split(b"\n", 1)
+        for altered in (rest, first + b"\n" + data, rest + first + b"\n", data.replace(b"\t20\n", b"\t30\n", 1),
+                        data.rstrip(), data.replace(b"developer", b"outsider", 1)):
+            self.repin("ce/grants", altered)
+            self.reject()
+
+    def test_consistent_unauthorized_promotion_fails_even_with_both_indexes_repinned(self):
+        self.change_access("ce/members", 2, access_level=40)
+        self.repin("ce/grants", access_exports()["ce/grants"].replace(b"\t30\n", b"\t40\n", 1))
+        self.reject()
+
+    def test_git_policy_cannot_be_moved_to_owner_only_project(self):
+        self.repin("ce/branches-11", ledger.encode(protection(11, 11)))
+        self.repin("ce/branches-5", ledger.encode(protection(5, 5)) + ledger.encode(protection(5, 50, "feature-02")))
+        self.reject()
+
+    def test_no_clone_after_grants_rehashed_as_empty(self):
+        self.repin("ce/grants", b"")
+        target = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()/"copy"
+        with self.assertRaises(ValueError):
+            data = ledger.encode(self.raw)
+            copies.clone(self.root, target, (data, ledger.digest(data)), **self.pins)
+        self.assertFalse(target.exists())
 
     def test_lfs_both_origins_without_payload_or_object_names_in_report(self):
         result = self.verify()
