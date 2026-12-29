@@ -1672,7 +1672,7 @@ fn project_snippet_list_caps_oversized_positive_pages() {
     let second = api.post(&collection,json!({"title":"second","visibility":"private","files":[{"file_path":"a.txt","content":"more"}]}));
     let check = |base: &str| {
         let api = super::Api::new(base, &owner);
-        let page = |size| {
+        let page = |size: i32, effective: u32| {
             let url = format!("{collection}?per_page={size}");
             let (status, headers, body) = super::request_with_headers(
                 base,
@@ -1702,16 +1702,22 @@ fn project_snippet_list_caps_oversized_positive_pages() {
                     .any(|key| field.starts_with(key))
                 })
                 .collect::<Vec<_>>();
-            assert!(paging.iter().any(|field| field == "x-per-page: 100"));
+            assert!(paging.contains(&format!("x-per-page: {effective}")));
+            let first_link = format!("link: <{base}{collection}?per_page={effective}&page=1>");
+            assert!(paging.iter().any(|field| field.starts_with(&first_link)));
             assert!(paging.iter().any(|field| field == "x-total: 2"));
             (rows, paging)
         };
-        assert_eq!(page(101), page(100));
+        assert_eq!(page(101, 100), page(100, 100));
+        let default_page = page(20, 20);
+        for size in [-1, -2, -10] {
+            assert_eq!(page(size, 20), default_page);
+        }
         assert_eq!(
             api.get(&format!("{collection}?page=2&per_page=1"))[0]["id"],
             first["id"]
         );
-        for size in ["0", "-1"] {
+        for size in ["0", "-0", "bad", "-1.5"] {
             api.expect("GET", &format!("{collection}?per_page={size}"), None, 400);
         }
     };

@@ -648,12 +648,13 @@ async fn list_project(
     Query(mut filter): Query<Filter>,
 ) -> WebResult<Response> {
     let actor = authenticated_v4(&app.db, &headers).await?.0;
-    // CE caps this collection instead of rejecting an oversized positive
-    // page. Carry the effective size into the navigation links as well.
+    // CE uses the default size for negatives and caps oversized pages.
+    // Leave zero to normal validation and use the effective size in links.
     if let Some(size) = &mut filter.paging.per_page
-        && size.parse::<u64>().is_ok_and(|n| n > 100)
+        && let Ok(requested) = size.parse::<i128>()
+        && !(0..=100).contains(&requested)
     {
-        *size = "100".into();
+        *size = if requested < 0 { "20" } else { "100" }.into();
         let mut query = url::form_urlencoded::Serializer::new(String::new());
         for (key, value) in url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
         {
