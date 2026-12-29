@@ -185,8 +185,17 @@ socket. It checks the SQLx history before importing the four accounts.
 It invokes `import-ssh-keys` twice, reading the target independently after
 each call. It compares all source account and key IDs, usernames, public
 material without comments, titles, fingerprints, account eligibility and
-usage. Target key IDs must stay unchanged on retry. Finally it checks the
-source and clone again. It never reads client private keys or starts SSH.
+usage. Target key IDs must stay unchanged on retry.
+
+The probe rechecks the private cluster and deletes just the imported key
+with the lowest source ID there. It checks that the source instance, key ID,
+owner and fingerprint remain mapped to a null target. It checks the export,
+then imports the original three keys a third time. The removed key must
+stay absent. Both other keys, their target IDs and all account mappings must
+remain intact before and after this replay. Finally it checks the source and
+clone again. It never reads client private keys or starts SSH. This tests
+import behavior after a database deletion. It does not exercise the key
+removal API or prove authentication was revoked.
 
 Exit 0 means this subset matched. Exit 2 means the inputs, lab or readback
 failed verification. No dump is loaded, no project is converted and no

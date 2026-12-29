@@ -31,7 +31,20 @@ SELECT json_build_object(
              FROM gitlab_ssh_key_imports i JOIN ssh_keys k ON k.id=i.key_id
              WHERE k.fingerprint=i.fingerprint AND NOT k.deploy AND k.expires_at IS NULL
                AND k.usage_type='auth_and_signing'),
+    'removed', (SELECT coalesce(json_agg(json_build_array(source_instance,source_key,source_user,fingerprint)
+                                          ORDER BY source_key),'[]'::json)
+                FROM gitlab_ssh_key_imports WHERE key_id IS NULL),
     'ids', (SELECT json_agg(key_id ORDER BY source_key) FROM gitlab_ssh_key_imports))
+"""
+
+
+REMOVE_ONE = """
+WITH removed AS (
+    DELETE FROM ssh_keys WHERE NOT deploy
+      AND id=(SELECT key_id FROM gitlab_ssh_key_imports ORDER BY source_key LIMIT 1)
+    RETURNING 1
+)
+SELECT count(*) FROM removed
 """
 
 
@@ -51,11 +64,11 @@ def expected(folder, raw):
                    row["key"].rsplit(" ", 1)[0], "SHA256:" + row["fingerprint_sha256"].rstrip("=")]
                   for row in rows("keys"))
     # The fifth account is the local initializer. It has no imported identity.
-    return dict(counts=[5, 4, 3, 3], accounts=accounts, keys=keys)
+    return dict(counts=[5, 4, 3, 3], accounts=accounts, keys=keys, removed=[])
 
 
 def reconcile(observed, plan):
-    ledger.fields(observed, ("counts", "accounts", "keys", "ids"))
+    ledger.fields(observed, ("counts", "accounts", "keys", "ids", "removed"))
     ids = observed.pop("ids")
     ledger.require(ledger.encode(observed) == ledger.encode(plan), "identity or key mismatch")
     ledger.require(isinstance(ids, list) and len(ids) == 3 and all(isinstance(k, str) and k for k in ids)
@@ -63,7 +76,7 @@ def reconcile(observed, plan):
     return ids
 
 
-def imports(env, binary, folder, raw, plan):
+def imports(home, env, binary, folder, raw, plan):
     def apply(action, name):
         snapshot.invoke(env, str(binary), action, "--source-instance", raw["run_id"], "--source", folder/name)
 
@@ -74,6 +87,22 @@ def imports(env, binary, folder, raw, plan):
         ids = reconcile(ledger.decode(lab.local.pg(env, READBACK)), plan)
         ledger.require(first is None or ids == first, "reimport replaced a key")
         first = ids
+
+    # Simulate a local removal only in this probe's disposable cluster.
+    lab.local.verify_database(home, env)
+    ledger.require(lab.local.pg(env, REMOVE_ONE) == b"1", "unexpected removal count")
+    key = plan["keys"][0]
+    remaining = dict(plan, counts=[5, 4, 2, 3], keys=plan["keys"][1:], ids=[None, *first[1:]],
+                     removed=[key[:3] + [key[-1]]])
+
+    def check_removal():
+        observed = ledger.decode(lab.local.pg(env, READBACK))
+        ledger.require(ledger.encode(observed) == ledger.encode(remaining), "removed or surviving key mismatch")
+
+    check_removal()
+    ledger.require(ledger.encode(expected(folder, raw)) == ledger.encode(plan), "changed replay input")
+    apply("import-ssh-keys", "keys")
+    check_removal()
 
 
 def exercise(checkpoint, executable, e8, source, binary, driver, attempt):
@@ -98,11 +127,12 @@ def exercise(checkpoint, executable, e8, source, binary, driver, attempt):
             lab.local.verify_database(home, env)
             pg = ledger.decode(lab.local.pg(env, lab_driver.runtime_probe.NATIVE_QUERY))
             ledger.require(pg["successful"] is True and pg["sqlx_sha256"] == sqlx, "different SQLx history")
-            imports(env, selected, folder, raw, plan)
+            imports(home, env, selected, folder, raw, plan)
         copies.verify(destination/"inputs", e8, source, binary, driver, attempt)
         copies.verify(checkpoint, e8, source, binary, driver, attempt)
     return dict(result, diagnostic="account_ssh_import", candidate=source, binary_sha256=binary,
-                sqlx_sha256=sqlx, key_imports=2, stable_ids=True, paired=False)
+                sqlx_sha256=sqlx, key_imports=3, stable_ids=True,
+                removed_keys=1, removal_preserved=True, paired=False)
 
 
 def main(argv=None):
