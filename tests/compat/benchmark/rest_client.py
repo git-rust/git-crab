@@ -11,6 +11,7 @@ CONTRACT_HEADERS = {"content-type", "link", "location", "x-page", "x-per-page", 
                     "x-prev-page", "x-total", "x-total-pages"}
 FILE_HEADERS = {"x-gitlab-" + key for key in ("file-name", "file-path", "size", "encoding", "content-sha256",
                                              "ref", "blob-id", "commit-id", "last-commit-id", "execute-filemode")}
+CURSOR_HEADERS = {"x-next-cursor", "x-prev-cursor"}
 BOUND = 256 * 1024
 
 
@@ -64,7 +65,7 @@ def exchange(origin, token, target, payload=None, *, head=False, file_metadata=F
         conn.close()
 
 
-def resource_exchange(origin, token, method, path, payload):
+def resource_exchange(origin, token, method, path, payload, *, cursors=False):
     headers = {"Accept": "application/json"}
     if token:
         headers["PRIVATE-TOKEN"] = token
@@ -76,16 +77,18 @@ def resource_exchange(origin, token, method, path, payload):
         response = conn.getresponse()
         raw = response.read(BOUND+1)
         ledger.require(len(raw) <= BOUND and response.length in (0, None), "incomplete resource response")
-        observed = {k: response.getheader(k) for k in CONTRACT_HEADERS if response.getheader(k) is not None}
+        names = CONTRACT_HEADERS | CURSOR_HEADERS if cursors else CONTRACT_HEADERS
+        observed = {k: response.getheader(k) for k in names if response.getheader(k) is not None}
         return response.status, observed, raw
     finally:
         conn.close()
 
 
-def resource_projection(req, status, media, headers, body):
+def resource_projection(req, status, media, headers, body, *, cursors=False):
+    names = CONTRACT_HEADERS | CURSOR_HEADERS if cursors else CONTRACT_HEADERS
     ledger.require(type(status) is int and 200 <= status <= 599 and type(media) is type(body) is bool
                    and isinstance(headers, list) and all(isinstance(k, str) for k in headers)
-                   and headers == sorted(set(headers)) and set(headers) <= CONTRACT_HEADERS - {"content-type"},
+                   and headers == sorted(set(headers)) and set(headers) <= names - {"content-type"},
                    "invalid resource observation")
     checks = {"status": status == req["expected"], "content-type": media, **dict.fromkeys(headers, False), "body": body}
     return dict(id=req["id"], role=req["role"], step=req["step"], status=status, media_ok=media,
