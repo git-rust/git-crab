@@ -35,3 +35,27 @@ Exit 0 means the selected local checks held. Exit 1 indicates a difference and
 exit 2 a blocked run. The queue and journal rules are GitCrab observations.
 The pinned CE specs are source anchors only. This run gives no paired, swap,
 performance or component credit. It excludes other integrations and uses no CI jobs.
+
+## Reconcile the release file with the delivered issue change
+
+Add `--publication` to run the [package and release checks](contributor.md#extend-the-same-graph-with-a-package-and-a-release)
+in the same project, before each callback checkpoint. With `--lfs` the
+developer publishes the attachment materialized by the fresh merge clone.
+Without it the source is the merged guide. Both modes publish a different
+baseline file alongside the chosen one.
+
+The issue change carries the merge SHA and the digest of a package file.
+The receiver checks both the object and change fields of each delivery.
+At all four checkpoints the delivered digest must match the bytes fetched
+through the release asset. This includes retry, manual resend and denial
+after membership removal. Only digests and the existing local projections
+are recorded. The hook payload and its credentials stay private.
+
+For the negative control use a new output and add `--publication --fault wrong-file`.
+The real baseline digest is delivered for the correct issue. The callback
+history, package files and release link must pass their own checks. Expect
+exit 1 at W10 `event_to_package`. This control tests the link across the two
+observations. Inspect the complete publication and hook schedules before
+attributing that failure. The existing `wrong-issue` control fails earlier.
+These are single-engine observations, with zero component votes. CI, registry
+publication, real deployments, mail and paired execution remain open.
