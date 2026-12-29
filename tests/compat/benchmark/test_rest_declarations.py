@@ -200,5 +200,71 @@ class StaticRoutes(unittest.TestCase):
             self.assertFalse(routes.propose(*args)[0])
 
 
+class NestedMounts(unittest.TestCase):
+    def setUp(self):
+        self.name = "API::Ml::Mlflow"
+        self.entry = self.name+"::Entrypoint"
+        self.owner = self.name+"::Runs"
+        self.mounts = {self.entry: [464]}
+        self.file = [""]*59
+        self.file[10] = "        MLFLOW_API_PREFIX = ':id/ml/mlflow/api/2.0/mlflow/'"
+        self.file[42] = "        resource :projects, requirements: ::API::NAMESPACE_OR_PROJECT_REQUIREMENTS do"
+        self.file[47] = "          namespace MLFLOW_API_PREFIX do"
+        self.file[48:53] = ["            mount ::"+self.name+"::"+child
+                            for child in ("Experiments", "Metrics", "ModelVersions", "Runs", "RegisteredModels")]
+        self.file[53] = "          end"
+
+    def nested(self):
+        return routes.entrypoint(self.file, self.name, self.mounts, 43)
+
+    def test_entrypoint_reaches_literal_action_and_preserves_both_anchors(self):
+        via = self.nested()[self.owner]
+        self.assertEqual(via["line"], 52)
+        self.assertEqual(via["parent"], self.entry)
+        self.assertEqual(via["mounts"], [464])
+        body = [block("resource", "runs", block("post", "create"))]
+        self.assertEqual(list(routes.methods(body, via["prefix"])),
+                         [(7, "POST /projects/:id/ml/mlflow/api/2.0/mlflow/runs/create")])
+
+    def test_entrypoint_must_be_mounted_once_and_children_must_not_conflict(self):
+        for mounts in ({}, {self.entry: [464, 465]}, {self.entry: [464], self.owner: [245]}):
+            with self.subTest(mounts=mounts), self.assertRaises(ValueError):
+                routes.entrypoint(self.file, self.name, mounts, 43)
+
+    def test_conditional_dynamic_duplicate_or_unrelated_mount_blocks_the_whole_entrypoint(self):
+        original = self.file[51]
+        for line in (original+" if enabled?", original+"()", self.file[50],
+                     original.replace("Mlflow", "MlflowArtifacts"), "            mount child"):
+            with self.subTest(line=line), self.assertRaises(ValueError):
+                self.file[51] = line
+                self.nested()
+
+    def test_dynamic_prefix_or_changed_enclosing_blocks_are_rejected(self):
+        for index in (10, 42, 47, 53):
+            lines = self.file.copy()
+            lines[index] += " if enabled?"
+            with self.subTest(index=index), self.assertRaises(ValueError):
+                routes.entrypoint(lines, self.name, self.mounts, 43)
+
+    def test_independently_pinned_entrypoint_bytes_are_required(self):
+        from unittest.mock import patch
+        files = {name: {"ce_blob": pin} for name, (pin, _, _) in routes.ENTRYPOINTS.items()}
+        with patch.object(routes.rest, "git_blob", return_value=b"changed"), self.assertRaises(ValueError):
+            routes.nested_mounts(None, files, self.mounts)
+
+    def test_artifacts_have_a_separate_prefix_and_no_wildcard_inference(self):
+        name = self.name+"Artifacts"
+        lines = self.file.copy()
+        lines[10] = lines[10].replace("2.0/mlflow/", "2.0/mlflow-artifacts/")
+        lines[48:54] = ["            mount ::"+name+"::Artifacts", "          end"]
+        result = routes.entrypoint(lines, name, {name+"::Entrypoint": [465]}, 43)
+        via = result[name+"::Artifacts"]
+        self.assertEqual(via["prefix"], "/projects/:id/ml/mlflow/api/2.0/mlflow-artifacts")
+        self.assertEqual(list(routes.methods([block("get", "artifacts/:id/*path")], via["prefix"])), [])
+        lines[10] = self.file[10]
+        with self.assertRaises(ValueError):
+            routes.entrypoint(lines, name, {name+"::Entrypoint": [465]}, 43)
+
+
 if __name__ == "__main__":
     unittest.main()
