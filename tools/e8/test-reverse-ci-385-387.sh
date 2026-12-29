@@ -31,6 +31,12 @@ query=tools/e8/reverse/source-ci-385-387.sql
 snapshot() {
     sql -d "$1" -1 -c 'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY' -f "$query"
 }
+# Exercise the allocator queries against the real migrated schema as well
+# as their populated temporary fixtures in the standalone regression tests.
+allocators() {
+    sql -d "$1" -f tools/e8/reverse/source-note-ids.sql -f tools/e8/reverse/source-list-iids.sql
+}
+allocators postgres >"$root/allocators"
 snapshot postgres >"$root/original"
 expected=$'385.pipelines|4\n385.triggers|3\n386.namespaces|5\n387.projects|5'
 [[ $(cut -d'|' -f1,2 "$root/original") == "$expected" ]]
@@ -42,6 +48,7 @@ cmp "$root/original" "$root/after"
 pg_ctl -D "$root/db" -m fast -w -l "$root/log" restart >/dev/null
 snapshot restored >"$root/restarted"
 cmp "$root/original" "$root/restarted"
+allocators restored | cmp "$root/allocators" -
 
 # Valid edits must change the expected digest even when all counts match.
 changed() {
