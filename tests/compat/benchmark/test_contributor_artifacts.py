@@ -28,7 +28,18 @@ class Artifacts(unittest.TestCase):
         del self.gone["artifacts_file"]
         self.origin = "http://127.0.0.1:12345"
         self.link = dict(id=4, url=self.origin+"/api/v4"+publish.upload_path(42, publish.BINARY), link_type="package")
-        self.publication = dict(sha256=ledger.digest(self.payload), link_id=4)
+        self.merge = "d"*40
+        self.publication = dict(sha256=ledger.digest(self.payload), link_id=4, environment_id=5,
+                                deployment_id=6, merge_sha=self.merge)
+        last = dict(id=6, ref=publish.TAG, sha=self.merge, status="success", deployable=None)
+        environment = dict(id=5, name=publish.ENVIRONMENT)
+        self.records = {
+            "repository/tags/r00": dict(name=publish.TAG, commit=dict(id=self.merge)),
+            "releases/r00": dict(name=publish.RELEASE_NAME, tag_name=publish.TAG, commit=dict(id=self.merge),
+                                 assets=dict(links=[dict(self.link)])),
+            "environments/5": dict(**environment, last_deployment=dict(last)),
+            "deployments/6": dict(**last, environment=environment),
+        }
         self.report = dict(steps=[], checked=[], control="none")
         self.client = lifecycle.Probe(self.report)
         self.routes = set(lifecycle.ROUTES.values())
@@ -47,6 +58,9 @@ class Artifacts(unittest.TestCase):
             return 200, {}, ledger.encode(item)
         if path.endswith("/trace"):
             return 200, {}, ci.TRACE
+        detail = path.removeprefix("/api/v4/projects/42/")
+        if detail in self.records:
+            return 200, {}, ledger.encode(self.records[detail])
         if path.endswith("/releases/r00/assets/links/4"):
             return 200, {}, ledger.encode(self.link)
         if path.endswith("/guide.bin"):
@@ -162,6 +176,40 @@ class Artifacts(unittest.TestCase):
         self.send = unrelated
         with self.assertRaises(ValueError):
             self.phases()
+
+    def test_matching_bytes_do_not_pin_the_deployment_to_the_merge(self):
+        for endpoint, key, field, step in (
+            ("deployments/6", None, "sha", "deployment_to_tag"),
+            ("environments/5", "last_deployment", "sha", "environment_to_deployment"),
+            ("releases/r00", "commit", "id", "release_to_tag"),
+            ("repository/tags/r00", "commit", "id", "tag_to_merge"),
+        ):
+            self.setUp()
+            record = self.records[endpoint]
+            (record if key is None else record[key])[field] = self.topic
+            with self.subTest(path=endpoint):
+                with self.assertRaises(c.Handoff) as failed:
+                    self.phases()
+                self.assertEqual((failed.exception.owner, failed.exception.step), ("W09", step))
+                self.assertFalse(any("merge_sha" in row for row in self.report["steps"]))
+
+    def test_detail_and_release_link_must_identify_the_same_asset(self):
+        self.records["releases/r00"]["assets"]["links"][0]["id"] = 5
+        with self.assertRaises(c.Handoff) as failed:
+            self.phases()
+        self.assertEqual(failed.exception.step, "retained_release_link")
+
+    def test_restart_reconciles_every_reference_with_the_original_publication(self):
+        self.phases()
+        with self.assertRaises(c.Handoff):
+            lifecycle.complete(self.report, dict(self.publication, merge_sha=self.topic))
+        for kind in ("tag", "release", "environment", "deployment"):
+            changed = deepcopy(self.report)
+            row, = [r for r in changed["steps"] if r["selector"] == "restarted."+kind]
+            self.assertEqual(row["merge_sha"], self.merge)
+            row["merge_sha"] = self.topic
+            with self.assertRaises(c.Handoff):
+                lifecycle.complete(changed, self.publication)
 
     def test_missing_coverage_cannot_trigger_an_unregistered_write(self):
         self.routes.remove(lifecycle.ROUTES["delete"])
