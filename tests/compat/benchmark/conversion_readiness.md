@@ -48,3 +48,49 @@ diagnostics, both conversions and replay remain unexecuted and earn no
 behavioral passes.
 
 Use the [stage report](conversion_stages.md) to review DB Swap and E8 observations separately.
+
+## Rehearse a project attachment separately
+
+Use the [native account and grant rehearsal](conversion_stages.md#check-the-round-a-account-and-ssh-key-import)
+prerequisites. Keep the executable outside the fenced capture. Set a short,
+private `TMPDIR` outside the checkout with room for the clone, executable
+and disposable PostgreSQL 17 cluster. Run from the repository root.
+
+```bash
+umask 077
+python3 -B tests/compat/benchmark/conversion_keys.py \
+  --source "$SOURCE_SHA" --binary "$BINARY_SHA256" --driver "$DRIVER_SHA" \
+  --attempt "$ATTEMPT_ID" --e8 "$ROUND_A_INPUT" "$ROUND_A_SHA256" \
+  --checkpoint "$FENCED_CAPTURE" --executable "$FORGE_BIN" \
+  --project-grants --project-upload
+python3 -B scripts/compat.py run compat.benchmark.test_conversion_upload --timeout 120
+```
+
+This checks the one 17-byte owner attachment from
+[round A](../../../tools/e8/project.sh) with HTTP observations 201 and 200.
+The [forward query](../../../tools/e8/forward-project.sh) splits the upload
+path into two fields. A trailing component, wrong model ID or wrong size
+can leave that projection unchanged. Read the original
+`public.project_uploads` COPY section in the pinned plain pg_dump.
+This is the Project partition of `uploads` in GitLab CE 19.6.2
+(`db/structure.sql`, lines 30697–30717 and 37780). Require the complete
+local FileUploader path, project and uploader IDs, timestamp, size and
+checksum. Read the matching regular file from the hashed project storage
+in `ce.tar` without extracting the archive. Stage only those verified bytes
+and the derived metadata in private scratch.
+
+After the account and project imports, the probe runs
+[`import-uploads`](../../../src/v4/uploads/import.rs) twice. SQL readback
+checks the project and actor mappings, timestamp, receipt fingerprint,
+header, chunk bytes and stable target ID. In that private database only,
+flip one chunk byte while keeping the original header and digest. Require
+the specific stored-content refusal and verify the altered byte remains.
+Restore the byte, remove the upload, then replay. The import receipt must
+survive with a null target and no upload or chunk may reappear.
+
+Exit 0 adds aggregate `project_upload` results. Exit 2 rejects a different
+fixture, missing evidence or failed rehearsal. A pass exercises one native
+importer on a generated project. It earns zero behavioral passes and leaves
+`conversion_verified` and `release` false. Original Git histories, live
+download permissions, both full conversion legs and paired replay still
+require separate evidence.
