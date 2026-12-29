@@ -144,12 +144,58 @@ fn applies_repository_access_and_ref_guards_over_git_smart_http() {
         ),
         format!("{tip}\trefs/heads/main\n").as_bytes()
     );
+    check_public_push_denial(&base, root, &outsider);
     denied(
         outsider
             .git(&work)
             .args(["push", &public, "HEAD:refs/heads/nonmember"]),
         "",
     );
+    assert!(
+        checked(
+            owner
+                .git(&work)
+                .args(["ls-remote", &public, "refs/heads/nonmember"])
+        )
+        .is_empty()
+    );
+}
+
+fn check_public_push_denial(base: &str, root: &Path, outsider: &GitAccount) {
+    let discovery = "/alice/public.git/info/refs?service=git-receive-pack";
+    let header = ["--header", &outsider.basic];
+    assert_eq!(request_bytes(base, discovery, &[]).0, 401);
+    assert_eq!(
+        request_bytes(
+            base,
+            "/alice/public.git/info/refs?service=git-upload-pack",
+            &header
+        )
+        .0,
+        200
+    );
+    for project in ["demo", "missing"] {
+        let path = format!("/alice/{project}.git/info/refs?service=git-receive-pack");
+        assert_eq!(request_bytes(base, &path, &header).0, 404);
+    }
+    for (method, path) in [
+        ("GET", discovery),
+        ("POST", "/alice/public.git/git-receive-pack"),
+    ] {
+        let (status, headers, body) = crate::request_with_headers(
+            base,
+            path,
+            &["--header", &outsider.basic, "-X", method],
+            &root.join("receive-headers"),
+        );
+        assert_eq!(status, 403, "{method}");
+        assert!(
+            headers
+                .to_ascii_lowercase()
+                .contains("content-type: text/plain")
+        );
+        assert_eq!(body, "You are not allowed to push code to this project.");
+    }
 }
 
 fn check_legacy_read(reader: Api<'_>, outsider: Api<'_>, tip: &str) {
