@@ -300,6 +300,30 @@ This offline check cannot discover a later rerun from stale snapshots,
 prove which step uploaded the bytes or authorize a release. Without the
 extra pins, the original store check covers the archive and run ID only.
 
+### Check the current Actions attempt and artifact
+
+On a trusted controller with a read-only GitHub CLI session, add
+`--refresh-actions` to the same `verify-store` command with all five
+attempt arguments. Keep credentials off the candidate, CE and shard hosts.
+The default remains offline. Never run this controller from untrusted
+candidate code with a privileged token.
+
+After checking the local publication, ZIP and receipts, the controller
+reads the latest run, pinned job and artifact, then reads the latest run
+again. These four GETs target only `github.com/git-rust/git-crab`. Each
+has a 15 second timeout. A rerun, changed interval, missing artifact,
+expired window, failed read or different digest prevents confirmation.
+With the optional step receipt below, the live step must also match.
+No logs or artifact contents are fetched. The verifier retains no API
+responses and never retries a failed check.
+
+Require `actions_refreshed=true` and check `checked_at` (Unix seconds) in
+addition to the offline evidence. The result describes metadata observed
+during that check. GitHub does not provide an atomic snapshot, and a
+later rerun or deletion needs a fresh check. This does not re-download
+the ZIP, establish the upload step without its receipt, change a failed
+benchmark decision or authorize a release.
+
 ### Bind the upload step to the sharded report
 
 A successful job can contain a skipped upload. For a stronger offline
