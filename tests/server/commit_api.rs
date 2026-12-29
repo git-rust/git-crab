@@ -740,6 +740,16 @@ fn repository_health_requires_push_access_and_caches_a_rate_limited_report() {
             report["references"]["reference_backend"],
             "REFERENCE_BACKEND_FILES"
         );
+        assert_eq!(report["references"].get("packed_size"), Some(&Value::Null));
+        assert_eq!(report.get("is_object_pool"), Some(&Value::Null));
+        for field in [
+            "packfile_count",
+            "reverse_index_count",
+            "cruft_count",
+            "keep_count",
+        ] {
+            assert_eq!(report["objects"].get(field), Some(&Value::Null), "{field}");
+        }
         assert_eq!(report["objects"]["recent_size"], report["objects"]["size"]);
         let repacked = report["last_full_repack"]["seconds"]
             .as_i64()

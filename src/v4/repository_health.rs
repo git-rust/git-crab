@@ -18,6 +18,7 @@ use std::{
     collections::HashMap,
     ffi::OsStr,
     fs, io,
+    num::NonZeroU64,
     path::Path as FsPath,
     time::{Duration, Instant, SystemTime},
 };
@@ -227,18 +228,30 @@ fn measure(root: &FsPath) -> io::Result<Value> {
         }
     }
     let recent_size = object_size - stale_size;
+    // Gitaly's protobuf omits default scalars. CE exposes missing values as
+    // null, including the pool flag for ordinary project repositories.
     Ok(json!({
-        "size":size,
-        "references":{"loose_count":loose_refs,"packed_size":packed_size,"reference_backend":backend},
-        "objects":{"size":object_size,"loose_objects_count":loose_objects,"packfile_count":packfiles,
-            "reverse_index_count":reverse_indexes,"cruft_count":cruft,"keep_count":kept,
-            "recent_size":(recent_size != 0).then_some(recent_size),
-            "stale_size":(stale_size != 0).then_some(stale_size),
-            "keep_size":(keep_size != 0).then_some(keep_size),
-            "stale_loose_objects_count":(stale_loose != 0).then_some(stale_loose),
-            "loose_objects_garbage_count":(garbage != 0).then_some(garbage)},
+        "size":NonZeroU64::new(size),
+        "references":{
+            "loose_count":NonZeroU64::new(loose_refs),
+            "packed_size":NonZeroU64::new(packed_size),
+            "reference_backend":backend
+        },
+        "objects":{
+            "size":NonZeroU64::new(object_size),
+            "loose_objects_count":NonZeroU64::new(loose_objects),
+            "packfile_count":NonZeroU64::new(packfiles),
+            "reverse_index_count":NonZeroU64::new(reverse_indexes),
+            "cruft_count":NonZeroU64::new(cruft),
+            "keep_count":NonZeroU64::new(kept),
+            "recent_size":NonZeroU64::new(recent_size),
+            "stale_size":NonZeroU64::new(stale_size),
+            "keep_size":NonZeroU64::new(keep_size),
+            "stale_loose_objects_count":NonZeroU64::new(stale_loose),
+            "loose_objects_garbage_count":NonZeroU64::new(garbage)
+        },
         "commit_graph":null,"bitmap":null,"multi_pack_index":null,"multi_pack_index_bitmap":null,
-        "alternates":null,"last_full_repack":last_full_repack,"is_object_pool":false,
+        "alternates":null,"last_full_repack":last_full_repack,"is_object_pool":null,
         "updated_at":Utc::now().to_rfc3339_opts(SecondsFormat::Millis,true)
     }))
 }
@@ -254,7 +267,12 @@ fn health_distinguishes_recent_stale_and_kept_object_bytes() -> io::Result<()> {
     let empty = measure(root)?;
     assert_eq!(empty.get("last_full_repack"), Some(&Value::Null));
     assert_eq!(empty["objects"].get("recent_size"), Some(&Value::Null));
+    assert_eq!(
+        empty["objects"].get("loose_objects_count"),
+        Some(&Value::Null)
+    );
 
+    fs::write(root.join("packed-refs"), b"refs")?;
     fs::write(loose.join("a".repeat(38)), b"123")?;
     let old = loose.join("b".repeat(38));
     fs::write(&old, b"1234")?;
@@ -262,6 +280,7 @@ fn health_distinguishes_recent_stale_and_kept_object_bytes() -> io::Result<()> {
     fs::write(loose.join("tmp_obj"), b"ignored")?;
     fs::write(pack.join("pack-a.pack"), b"12345")?;
     fs::write(pack.join("pack-a.idx"), b"ignored")?;
+    fs::write(pack.join("pack-a.rev"), b"ignored")?;
     fs::write(pack.join("pack-a.mtimes"), [])?;
     fs::write(pack.join("pack-b.pack"), b"123456")?;
     fs::write(pack.join("pack-b.mtimes"), [])?;
@@ -270,6 +289,12 @@ fn health_distinguishes_recent_stale_and_kept_object_bytes() -> io::Result<()> {
         .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000))?;
     let report = measure(root)?;
     let objects = &report["objects"];
+    assert_eq!(report["references"]["packed_size"], 4);
+    assert_eq!(objects["loose_objects_count"], 2);
+    assert_eq!(objects["packfile_count"], 2);
+    assert_eq!(objects["reverse_index_count"], 1);
+    assert_eq!(objects["cruft_count"], 1);
+    assert_eq!(objects["keep_count"], 1);
     assert_eq!(objects["size"], 18);
     assert_eq!(objects["recent_size"], 9);
     assert_eq!(objects["stale_size"], 9);
