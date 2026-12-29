@@ -200,6 +200,19 @@ document against the browser loader and leaves the fragment files independent.
 
 ## Limits and offline checks
 
+For Ruby relations and validations the compiler consumes the full leading
+identifier before looking for a literal symbol, quoted field or validator
+constant. Option labels such as `validates:` keep the colon. Grape validators
+such as `validates mutually_exclusive:` retain the option. Computed arguments
+and multiline calls keep the leading identifier and line for review.
+An identifier such as `validated_url` can be a local variable. Treat the
+entry as a lexical hint until its use has been checked.
+
+Recompile older drafts against the previous directory. An anchor with
+a corrected key appears as a removal and an addition in the diff. Check
+the original file and line as well as the key before carrying a review
+forward. New hints still need a disposition.
+
 File enumeration follows the selected CE tree in [ce_sources.py](ce_sources.py). Ruby declarations and DDL objects use lexical hints with line numbers. They can miss dynamic definitions and include nested declarations. RSpec, QA and Jest source files remain distinct from executed examples. REST anchors refer to the CE mount and the exact route capture. Web anchors use the entry, template or routes file. A GraphQL file containing `@client` requires separate analysis of client state and transmitted fields. No live behavior follows from static availability.
 
 ```bash

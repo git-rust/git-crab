@@ -47,6 +47,39 @@ class Inventory(unittest.TestCase):
         self.assertEqual([x[0] for x in out], ["relation", "validation", "method"])
         self.assertIn("archive!", out[-1][1])
 
+    def test_ruby_keyword_validation_never_becomes_a_one_letter_field(self):
+        code = b"  validates: { length: { maximum: 200 } },\n  validate_request: method(:validate_request!)"
+        self.assertEqual(list(ce.declarations("app/graphql/item.rb", code)),
+                         [("validation", "validates:", 1), ("validation", "validate_request:", 2)])
+
+    def test_validation_helpers_and_constants_keep_complete_names(self):
+        code = (b"validate_no_quick_actions!(args)\nvalidated_url, host = check(url)\n"
+                b"validate_service_account\nvalidates_with ::Group::NameValidator\n"
+                b"validate unless: :importing? do |note|\nvalidate :visible?")
+        self.assertEqual([key for _, key, _ in ce.declarations("app/models/note.rb", code)],
+                         ["validate_no_quick_actions!", "validated_url", "validate_service_account",
+                          "::Group::NameValidator", "validate", "visible?"])
+
+    def test_relation_helpers_do_not_split_an_identifier(self):
+        code = (b"has_many :issues\nbelongs_to(:user)\nhas_one 'owner'\nbelongs_to_key = key\n"
+                b"has_many_attached has_one_attached\nbelongs_to_fixed_items :labels")
+        self.assertEqual([key for _, key, _ in ce.declarations("app/models/state.rb", code)],
+                         ["issues", "user", "owner", "belongs_to_key", "has_many_attached", "labels"])
+
+    def test_incomplete_or_dynamic_calls_keep_lexical_hints(self):
+        code = (b"validates(\n :title, presence: true)\nvalidate do |row|\n"
+                b"has_many \"#{name}\"\nvalidates :description, length: { maximum: 32 }\n"
+                b"validates_presence_of(:heading)\n# validates: a comment")
+        self.assertEqual(list(ce.declarations("app/models/state.rb", code)),
+                         [("validation", "validates", 1), ("validation", "validate", 3),
+                          ("relation", "has_many", 4), ("validation", "description", 5),
+                          ("validation", "heading", 6)])
+
+    def test_grape_validation_options_keep_distinct_anchors(self):
+        code = b"validates mutually_exclusive: [:a, :b]\nvalidates exactly_one_of: [:c, :d]"
+        self.assertEqual([key for _, key, _ in ce.declarations("lib/api/items.rb", code)],
+                         ["validates mutually_exclusive:", "validates exactly_one_of:"])
+
     def test_unknown_flag_is_unresolved(self):
         code = b"name: unseen\ntype: new_kind\ndefault_enabled: false\n"
         self.assertEqual(ce.flag(code)["review"], "unknown_flag")
