@@ -142,3 +142,27 @@ continues to serve the merged file. Expect exit 1 at W07R
 `artifact_to_package` after all publication and callback checkpoints.
 A matching run exits 0. A blocked lab exits 2. The protocol exercise gives
 no Runner execution, paired CE, deployment or release credit.
+
+## Follow the same merge in Chromium
+
+Use the [journey browser prerequisites](journey_browser.md). Supply a private
+F01 directory and the SHA-256 of its `scope.lock.json` recorded independently
+at compilation. Keep the report outside that directory and both source trees.
+
+```sh
+python3 -B tests/compat/benchmark/contributor_hook.py \
+  --binary "$FORGE_BIN" --binary-sha256 "$DIGEST" --source-sha "$BUILD_SHA" \
+  --ce-source "$CE" --publication --browser-scope "$SCOPE" \
+  --scope-receipt "$SCOPE_RECEIPT" --out "$FRESH_FILE"
+python3 -B scripts/compat.py run compat.benchmark.test_contributor_browser
+```
+
+These options also work with the LFS, mail, registry and coordinator checks
+above. The browser runs before each callback checkpoint because the first
+delivery intentionally interrupts the server. Check 32 selectors on the same
+topic, merge and file, from merge through reload, restart and access removal.
+A successful response for an unrelated issue must fail the identity check.
+Inspect `browser.different` even when another component reports a failure.
+A browser difference alone exits 1 with owner T04. A missing phase, invalid
+receipt or failed decoy control blocks the run. This local check contributes
+zero paired results and leaves other clients, roles and states open.
