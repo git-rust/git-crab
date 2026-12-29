@@ -1,6 +1,7 @@
 """Independent pins for inputs consumed by an E8 conversion."""
 import base64
 import contextlib
+import gzip
 import hashlib
 import io
 import os
@@ -8,6 +9,7 @@ from pathlib import Path
 import tarfile
 import tempfile
 import unittest
+import zipfile
 
 import conversion_copies as copies
 import ledger
@@ -35,6 +37,64 @@ def archive(*entries):
                 info.size = len(data)
                 out.addfile(info, io.BytesIO(data))
     return raw.getvalue()
+
+
+def producer(payload):
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr(zipfile.ZipInfo("assembled.bin"), payload)
+        info = archive.getinfo("assembled.bin")
+    metadata = ledger.encode(dict(size=info.file_size, zipped=info.compress_size, crc=info.CRC))
+    fields = [b"GitLab Build Artifacts Metadata 0.0.2\n", b"{}", b"assembled.bin", metadata]
+    record = b"".join(len(field).to_bytes(4, "big") + field for field in fields)
+    return buffer.getvalue(), gzip.compress(record, mtime=0)
+
+
+def ci_history(sha="a" * 40):
+    """Match the E7 API projection and CI history export, including logs awaiting archival."""
+    rows, logs, files = [], {}, {}
+    stamp = "2026-03-01T10:12:15+00:00"
+    project_hash = ledger.digest(b"5")
+    root = f"gitlab-rails/shared/artifacts/{project_hash[:2]}/{project_hash[2:4]}/{project_hash}/2026_03_01"
+    payload = hashlib.shake_256(b"forge-e7\n").digest(65536)
+    for index in range(22):
+        pipeline = 51 + 3 * index
+        assembled = payload + f"{pipeline}-{sha}\n".encode()
+        digest = ledger.digest(assembled)
+        jobs = []
+        for offset, (role, stage) in enumerate((("producer", "build"), ("consumer", "test"))):
+            jid = 400 + index * 5 + offset
+            trace = f"private-job-{jid}\n".encode()
+            artifacts = []
+            if role == "producer":
+                archive, metadata = producer(assembled)
+                artifacts.extend([(1, "artifacts.zip", archive), (2, "metadata.gz", metadata)])
+            else:
+                trace += f"{digest}  assembled.bin\n".encode()
+            logs[jid] = ledger.digest(trace)
+            if index % 2:
+                files[f"gitlab-ci/builds/2026_03/5/{jid}.log"] = trace
+            else:
+                artifacts.append((3, "job.log", trace))
+            exported = []
+            for kind, filename, content in artifacts:
+                aid = 10 * jid + kind
+                files[f"{root}/{jid}/{aid}/{filename}"] = content
+                exported.append(dict(id=aid, type=kind, filename=filename, location=None, path=None,
+                                     store=1, created_at=stamp, size=len(content), sha256=ledger.digest(content)))
+            jobs.append(dict(id=jid, name=role, stage=stage, type="Ci::Build", status="success",
+                             created_at=stamp, artifacts=exported))
+        rows.append(dict(project_id=5, id=pipeline, iid=1+index, sha=sha, status="success",
+                         user_id=1, ref="main", source=5, jobs=jobs))
+    state = dict(ci=dict(op="ci", jobs=["producer", "consumer"], sha=sha, status="success",
+                         artifact_verified=True, outsider=404),
+                 pipelines=dict(first=rows[0]["id"], last=rows[-1]["id"], last_artifact_sha256=digest))
+    return state, rows, logs, files
+
+
+def storage_archive(name, *entries):
+    ci = ci_history()[3] if name == "./ce.tar" else {}
+    return archive(*entries, *ci.items())
 
 
 def sums(values):
@@ -119,13 +179,17 @@ def fixture(folder):
         (folder / name).mkdir()
     hashes = {}
     access = access_exports()
+    state, pipelines, logs, _ = ci_history()
+    raw["rounds"]["A"]["state"]["ce"].update(state)
+    access["ce/pipelines"] = b"".join(map(ledger.encode, pipelines))
+    access["ce/traces.sha256"] = sums({f"{jid}.log": digest for jid, digest in logs.items()}).encode()
     for name in ("./ce.tar", "./forge.tar", "./ce-registry.tar", "ce/traces.sha256", "ce/keys",
                  "ce/members", "ce/grants", "ce/accounts", "ce/repositories", "ce/lfs", "ce/issues",
                  "ce/pipelines", "ce/branches-11", "ce/branches-7", "ce/branches-12", "ce/branches-5",
                  "fence/queues", "fence/watermark"):
         content = access.get(name, ("private-" + name).encode())
         if name in MEMBERS:
-            content = archive((MEMBERS[name], PAYLOAD))
+            content = storage_archive(name, (MEMBERS[name], PAYLOAD))
         if name == "ce/lfs":
             content = f"{OID}\t65536\n".encode()
         if name == "ce/issues":
@@ -331,9 +395,9 @@ class CheckpointInputs(unittest.TestCase):
     def test_rehashed_wrong_bytes_and_wrong_size_stay_blocked(self):
         for name, member in MEMBERS.items():
             for changed in (PAYLOAD[:-1], b"!"*65536):
-                self.repin(name, archive((member, changed)))
+                self.repin(name, storage_archive(name, (member, changed)))
                 self.reject()
-            self.repin(name, archive((member, PAYLOAD)))
+            self.repin(name, storage_archive(name, (member, PAYLOAD)))
             self.verify()
 
     def test_rehashed_wrong_layout_and_indirect_members(self):
@@ -342,13 +406,13 @@ class CheckpointInputs(unittest.TestCase):
             for entries in ([(member + ".other", PAYLOAD)], [(member, "private")],
                             [(parent, "other"), (member, PAYLOAD)], [(member, PAYLOAD)] * 2,
                             [("other", PAYLOAD)], [("../" + member, PAYLOAD)]):
-                self.repin(name, archive(*entries))
+                self.repin(name, storage_archive(name, *entries))
                 self.reject()
-            self.repin(name, archive((member, PAYLOAD)))
+            self.repin(name, storage_archive(name, (member, PAYLOAD)))
 
     def test_truncated_or_concatenated_tar(self):
         name = "./ce.tar"
-        data = archive((MEMBERS[name], PAYLOAD))
+        data = storage_archive(name, (MEMBERS[name], PAYLOAD))
         for bad in (data[:495], data[:65536], data.rstrip(b"\0"), data + data, data + b"hidden"):
             self.repin(name, bad)
             self.reject()
@@ -356,7 +420,7 @@ class CheckpointInputs(unittest.TestCase):
     def test_alias_in_other_project_does_not_prove_single_object(self):
         name = "./forge.tar"
         path = MEMBERS[name]
-        self.repin(name, archive((path, PAYLOAD), (path.replace("11111111", "22222222", 1), PAYLOAD)))
+        self.repin(name, storage_archive(name, (path, PAYLOAD), (path.replace("11111111", "22222222", 1), PAYLOAD)))
         self.reject()
 
     def test_sql_export_must_name_only_the_expected_object(self):

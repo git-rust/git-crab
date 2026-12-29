@@ -14,6 +14,7 @@ import sys
 import tarfile
 import tempfile
 
+import conversion_ci
 import conversion_issues
 import conversion_stages as stages
 import ledger
@@ -24,6 +25,7 @@ EXPORTS = {"traces.sha256", "keys", "members", "grants", "accounts", "repositori
 ARCHIVES = {"ce.tar", "ce-registry.tar", "forge.tar"}
 FENCE = {"fence/queues", "fence/watermark"}
 LIMIT = 16384
+PIPELINE_LIMIT = 512 * 1024
 ISSUE_LIMIT = 65536  # The two to_jsonb rows include 44 full resource_state_events.
 LFS_SIZE = stages.E8.PROFILE["fixture"]["lfs_new_bytes_per_round"]
 MAX_TAIL = tarfile.RECORDSIZE + tarfile.BLOCKSIZE
@@ -59,7 +61,7 @@ def read(parent, name, *, small=False, required=False):
     with regular(parent, name, required) as stream:
         if not small:
             return hashlib.file_digest(stream, "sha256").hexdigest()
-        limit = ISSUE_LIMIT if name == "issues" else LIMIT
+        limit = {"issues": ISSUE_LIMIT, "pipelines": PIPELINE_LIMIT}.get(name, LIMIT)
         value = stream.read(limit + 1)
         ledger.require(len(value) <= limit, "oversized index")
         return value
@@ -171,7 +173,7 @@ def public_keys(data, users, run_id):
     return len(ids)
 
 
-def access_exports(ce, pins, profiles, run_id, state):
+def project_history(ce, pins, profiles, run_id, state):
     """Reconcile E7 projects, roles and history before cloning."""
     def contents(name):
         data = read(ce, name, required=True, small=True)
@@ -222,9 +224,11 @@ def access_exports(ce, pins, profiles, run_id, state):
     ledger.require(len(expected) == 8 and direct == expected, "unexpected project grant matrix")
     exported = "".join(f"{pid}\t{user}\t{level}\n" for pid, user, level in sorted(grants))
     ledger.require(contents("grants") == exported.encode("ascii"), "stale effective access")
-    history = conversion_issues.check(contents("issues"), state, users["owner"]["id"], run_id)
+    owner = users["owner"]["id"]
+    history = conversion_issues.check(contents("issues"), state, owner, run_id)
+    ci = conversion_ci.History(contents("pipelines"), contents("traces.sha256"), state, owner)
     return dict(accounts=len(users), direct_memberships=len(direct), effective_grants=len(grants),
-                account_ssh_keys=public_keys(contents("keys"), users, run_id), **history)
+                account_ssh_keys=public_keys(contents("keys"), users, run_id), **history), ci
 
 
 def lfs_receipt(raw):
@@ -235,8 +239,8 @@ def lfs_receipt(raw):
     return first["state"]["ce"]["supplemental"]["lfs"]["content_sha256"]
 
 
-def lfs_member(stream, archive, oid):
-    """Read only the pinned round A payload, with no filesystem extraction."""
+def storage_members(stream, archive, oid, ci):
+    """Read the selected round A payloads without filesystem extraction."""
     ce = archive == "ce.tar"
     expected = (f"{LFS_ROOT}/{oid[:2]}/{oid[2:4]}/{oid[4:]}" if ce
                 else f"{FORGE_REPO}/forge-lfs/{oid[:2]}/{oid[2:]}")
@@ -248,6 +252,7 @@ def lfs_member(stream, archive, oid):
             parts = path.split("/")
             ledger.require(not {"", ".", ".."}.intersection(parts), "ambiguous archive path")
             if ce:
+                ci.observe(items, item)
                 ancestor = LFS_ROOT.startswith(path + "/")
                 relevant = path == LFS_ROOT or path.startswith(LFS_ROOT + "/")
             else:
@@ -288,9 +293,10 @@ def storage(root, pins, oid, raw):
         ledger.require(ledger.digest(exported) == pins["ce/lfs"]
                        and exported == f"{oid}\t{LFS_SIZE}\n".encode(), "different LFS export")
         count, profiles = protected_branches(ce, branches, pins)
-        access = access_exports(ce, pins, profiles, raw["run_id"], raw["rounds"]["A"]["state"]["ce"])
-        for name in files - branches - {"repositories", "lfs", "accounts", "members", "grants", "keys", "issues"}:
-            ledger.require(read(ce, name) == pins["ce/" + name], "wrong export")
+        state = raw["rounds"]["A"]["state"]["ce"]
+        access, ci = project_history(ce, pins, profiles, raw["run_id"], state)
+        if "artifact-locks.json" in files:
+            ledger.require(read(ce, "artifact-locks.json") == pins["ce/artifact-locks.json"], "wrong export")
         for name in FENCE:
             ledger.require(read(fence, name.split("/")[1], required=True) == pins[name], "wrong fence")
         for name in ARCHIVES:
@@ -299,10 +305,10 @@ def storage(root, pins, oid, raw):
                 if name in ("ce.tar", "forge.tar"):
                     stream.seek(0)
                     try:
-                        lfs_member(stream, name, oid)
+                        storage_members(stream, name, oid, ci)
                     except (tarfile.TarError, OverflowError, RecursionError) as error:
                         raise ValueError("invalid checkpoint archive") from error
-        return count, access
+        return count, access | ci.summary()
 
 
 def verify(checkpoint, e8, source, binary, driver, attempt):

@@ -118,7 +118,7 @@ The [E8 export](../../../tools/e8/exchange.sh) applies `AT TIME ZONE 'UTC'`
 to issue creation and update times. Event creation times already have a
 time zone in CE 19.6.2 `db/structure.sql:31400-31413`. Require offsets
 and compare instants at PostgreSQL precision. The full rows can exceed
-the 16 KiB index limit, so only `ce/issues` has a 64 KiB limit.
+the 16 KiB index limit, so `ce/issues` has a 64 KiB limit.
 
 Run `python3 -B scripts/compat.py run compat.benchmark.test_conversion_issues --timeout 90`
 for offline controls. The copy report includes only the counts
@@ -146,6 +146,39 @@ paired launcher. It checks bytes at read time only. Keep the source fenced
 and the checked copy isolated from other writers. A match cannot establish
 that the capture was trustworthy, that the copy is an independent installation,
 or that any converted object survived replay.
+
+### Cross-check CI history before copying
+
+Use the same round A command. Before publishing a clone, read
+`ce/pipelines`, `ce/traces.sha256` and the selected files in `ce.tar`.
+The [CI export](../../../scripts/export-project-ci-history.sql) and
+[API trace inventory](../../../tools/e8/exchange.sh) must identify the
+same 44 jobs. Check the CI project, owner, commit, first and last pipeline
+IDs and 22 successful producer and consumer pairs. Global IDs can have
+gaps. An API-only capture uses `main`. For a capture with the
+`standalone_push` receipt, the second warmup must be the single
+`e8-proof-a` push with IID 2.
+
+Read archived traces at the hashed project, date, job and artifact paths.
+For a job awaiting archival, read the live log by month, project and job.
+Check each trace against its API digest. Recompute the expected
+`assembled.bin` from the [E7 fixture](../../../tools/e7/ci.sh), pipeline
+ID and commit. Require that digest in the consumer log, in the producer's
+ZIP member and for the last pipeline in the manifest. Compare each ZIP
+with its Workhorse 0.0.2 index using size, compressed size and CRC, as in
+[the E8 stager](../../../examples/e8_ci.rs). The pinned CE encoder uses
+big-endian lengths in `workhorse/internal/zipartifacts/metadata.go:113-128`.
+The verifier reads members without unpacking the tar to disk. It streams
+logs, limits the pipeline export to 512 KiB, each producer file to 1 MiB
+and the decoded index to 4 KiB.
+
+Run `python3 -B scripts/compat.py run compat.benchmark.test_conversion_ci --timeout 90`.
+A valid clone reports `ci_pipelines=22`, `ci_jobs=44` and the count of live
+logs in `ci_live_traces`. Replacing a trace, index or ZIP with one from
+another pipeline must fail even after recomputing the export and archive
+checksums. These checks cover files in the frozen capture. They do not
+prove that the SQL dump contains the same rows, that a Runner executed
+the jobs or that any CI history was restored.
 
 ### Make a separate copy of the pinned inputs
 
