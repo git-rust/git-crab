@@ -49,6 +49,7 @@ class Tenant:
         if method == "DELETE" and status == 204 and path == self.current:
             self.current = None
             self.deleted.append(path)
+            return None
         elif method == "GET":
             return dict(self.issued[path])
         else:
