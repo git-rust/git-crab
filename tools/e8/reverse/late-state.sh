@@ -11,6 +11,9 @@ SELECT CASE
               OR history_started_at IS NOT NULL OR history_finished_at IS NOT NULL)
    THEN '351 imported pipeline or tag'
  WHEN EXISTS (SELECT FROM public.forge_cutover) THEN '355 active cutover'
+ WHEN EXISTS (SELECT FROM public.pending_repository_removals) THEN '357 pending repository removal'
+ WHEN EXISTS (SELECT FROM public.gitlab_issue_note_imports)
+   OR EXISTS (SELECT FROM public.gitlab_review_note_imports) THEN '361 imported note receipt'
  WHEN EXISTS (SELECT FROM public.issue_design_discussions)
    OR EXISTS (SELECT FROM public.issue_design_notes)
    OR EXISTS (SELECT parent_sha FROM public.issue_design_versions)
