@@ -18,15 +18,16 @@ PACKAGES = "public.packages_packages"
 FILES = "public.packages_package_files"
 
 
-def copy_rows(stream, digest):
-    """Read only the two plain pg_dump COPY sections. Other tables can have large binary fields."""
+def copy_rows(stream, digest, *, tables=(PACKAGES, FILES)):
+    """Read selected plain pg_dump COPY sections. Other tables can have large binary fields."""
+    wanted = {name.encode() for name in tables}
     seen = set()
     table = None
     checksum = hashlib.sha256()
     while line := stream.readline(65536):
         checksum.update(line)
         if not line.endswith(b"\n"):
-            ledger.require(not table, "oversized package row")
+            ledger.require(not table, "oversized COPY row")
             while line and not line.endswith(b"\n"):
                 line = stream.readline(65536)
                 checksum.update(line)
@@ -34,20 +35,20 @@ def copy_rows(stream, digest):
         if table is None:
             if line.startswith(b"COPY ") and line.endswith(b" FROM stdin;\n"):
                 name = line.split(b" ", 2)[1]
-                if name not in (PACKAGES.encode(), FILES.encode()):
+                if name not in wanted:
                     table = ""
                     continue
                 table = name.decode()
                 prefix = f"COPY {table} (".encode()
                 ledger.require(table not in seen and line.startswith(prefix) and line.endswith(b") FROM stdin;\n"),
-                               "ambiguous package COPY")
+                               "ambiguous COPY section")
                 seen.add(table)
                 columns = line[len(prefix):-len(b") FROM stdin;\n")].decode().split(", ")
         elif line == b"\\.\n":
             table = None
         elif table:
             yield table, ledger.unique(zip(columns, line[:-1].decode().split("\t"), strict=True))
-    ledger.require(table is None and seen == {PACKAGES, FILES} and checksum.hexdigest() == digest,
+    ledger.require(table is None and seen == set(tables) and checksum.hexdigest() == digest,
                    "incomplete or changed CE dump")
 
 

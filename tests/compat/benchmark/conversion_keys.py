@@ -10,6 +10,7 @@ import tempfile
 import conversion
 import conversion_grants as grants
 import conversion_copies as copies
+import conversion_upload as upload
 import fixtures_local as lab
 import lab_driver
 import ledger
@@ -107,7 +108,9 @@ def imports(home, env, binary, folder, raw, plan):
     return mapping
 
 
-def exercise(checkpoint, executable, e8, source, binary, driver, attempt, *, project_grants=False):
+def exercise(checkpoint, executable, e8, source, binary, driver, attempt, *,
+             project_grants=False, project_upload=False):
+    ledger.require(not project_upload or project_grants, "project upload requires project grants")
     raw, _, _ = copies.stages.read_e8(source, binary, e8)
     sqlx = lab_driver.sqlx_digest(source)
     with tempfile.TemporaryDirectory(prefix="d05-") as tmp:
@@ -117,6 +120,7 @@ def exercise(checkpoint, executable, e8, source, binary, driver, attempt, *, pro
         result = copies.clone(checkpoint, destination, e8, source, binary, driver, attempt)
         folder = destination/"inputs/ce"
         plan = expected(folder, raw)
+        attachment = upload.plan(folder.parent, raw, plan) if project_upload else None
         # Only execute the operator-selected build, never a file from the checkpoint.
         path = executable.resolve(strict=True)
         ledger.require(path.is_file() and not path.is_relative_to(checkpoint.resolve()), "invalid executable")
@@ -132,6 +136,8 @@ def exercise(checkpoint, executable, e8, source, binary, driver, attempt, *, pro
             mapping = imports(home, env, selected, folder, raw, plan)
             if project_grants:
                 result["project_grants"] = grants.exercise(home, env, selected, folder, raw, plan, mapping)
+            if attachment is not None:
+                result["project_upload"] = upload.exercise(home, env, selected, attachment, mapping)
         copies.verify(destination/"inputs", e8, source, binary, driver, attempt)
         copies.verify(checkpoint, e8, source, binary, driver, attempt)
     return dict(result, diagnostic="account_ssh_import", candidate=source, binary_sha256=binary,
@@ -147,10 +153,12 @@ def main(argv=None):
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--executable", type=Path, required=True)
     parser.add_argument("--project-grants", action="store_true", help="import grants on generated Git repositories")
+    parser.add_argument("--project-upload", action="store_true", help="check the attachment with --project-grants")
     args = parser.parse_args(argv)
     try:
         result = exercise(args.checkpoint, args.executable, copies.stages.read(args.e8),
-                          args.source, args.binary, args.driver, args.attempt, project_grants=args.project_grants)
+                          args.source, args.binary, args.driver, args.attempt, project_grants=args.project_grants,
+                          project_upload=args.project_upload)
     except (OSError, KeyError, TypeError, ValueError, AttributeError, RuntimeError,
             snapshot.CheckpointError, subprocess.SubprocessError):
         print(json.dumps(dict(invalid=True, behavioral_passes=0, release=False)))
