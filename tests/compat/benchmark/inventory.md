@@ -125,6 +125,55 @@ proposed `ce_api_route` IDs, with no additions, removals or exclusions.
 The profile must remain byte-identical. Exit 1 still indicates a blocked
 draft when unresolved rows remain.
 
+## Review named wildcard routes
+
+Use [the wildcard pass](rest_wildcards.py) on a draft with the inputs above.
+It checks the 1,544 captured routes and parses the CE API files with Ruby
+Ripper. It leaves the general declaration pass and both MLflow entrypoints
+unchanged.
+
+```bash
+umask 077
+b=tests/compat/benchmark
+args=(--scope "$SCOPE" --scope-receipt "$SCOPE_RECEIPT" --ce-source "$CE"
+      --e8 "$E8" --reviews "$REVIEWS" --profile "$PROFILE"
+      --profile-receipt "$PROFILE_RECEIPT" --out "$PRIVATE/rest-wildcards")
+python3 -B "$b/rest_wildcards.py" write "${args[@]}"
+python3 -B "$b/rest_wildcards.py" verify "${args[@]}"
+python3 -B scripts/compat.py run compat.benchmark.test_rest_wildcards --timeout 90
+```
+
+Check `mounts`, `owner`, `scope_lines`, `line` and `request_spec` for each
+entry in `source-links.jsonl`. Each reviewed class inherits from
+`::API::Base` and has a single direct mount. A wildcard occupies a complete
+path segment and keeps its literal name. For example, Go's `*module_name`
+comes from the enclosing namespace, while Maven's `*path` appears directly
+in the verb declaration. Preserve `@v` and the Go version suffixes.
+
+Each proposal needs the exact verb and template in the registered routes
+and in a request spec for the same owner. Remove only an explicit
+`/api/v4` prefix from the request description. Use direct descriptions,
+plus PyPI's `file download endpoint` context. Keep an ambiguous signature
+open even when the competing direct declaration has a different parameter
+name. Do not equate `:package_name` and `*package_name` in PyPI's simple
+index. Optional groups, interpolated strings, shared concerns and indirect
+mounts need separate evidence.
+
+| Reviewed class | Eligible declarations before earlier reviews |
+| --- | ---: |
+| `API::GoProxy` | 4 |
+| `API::MavenPackages` | 5 |
+| `API::NpmProjectPackages` | 2 |
+| `API::NugetProjectPackages` | 3 |
+| `API::PypiPackages` | 2 |
+| `API::Releases` | 1 |
+
+Recompile the proposed reviews against the prior scope. Check that only
+the proposed `ce_api_route` IDs change and that the profile is byte-identical.
+These links identify CE declarations. Whether an encoded slash reaches
+the handler, which formats dispatch, and who can download a file require
+live T02 cases. This pass runs no requests or RSpec examples.
+
 ## Review a T02 file with one registered operation
 
 Run this separate pass after recompiling the reviewed declaration links.
