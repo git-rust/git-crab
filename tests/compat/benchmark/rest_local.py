@@ -15,6 +15,7 @@ import oracle
 import rest
 import rest_branches as adapter
 import rest_client as client
+import rest_file_head as files
 import rest_requests as plan
 import rest_signatures as refs
 import rest_tags as tags
@@ -76,7 +77,7 @@ def remote(origin, token, root, *args):
     return result.stdout.decode("ascii")
 
 
-def seed(origin, credentials, root):
+def seed(origin, credentials, root, *, file_head=False):
     ids = check_actors(origin, credentials)
     owner = credentials["owner"]
     project = api(origin, owner, "/projects",
@@ -89,7 +90,16 @@ def seed(origin, credentials, root):
     api(origin, owner, f"/projects/{pid}/members", dict(user_id=ids["maintainer"], access_level=40))
     env = git_ops._environment(root)
     git_ops._local(root, env, "init", "--initial-branch=main")
-    git_ops._local(root, env, "commit", "--allow-empty", "-m", "T02 branch fixture [skip ci]")
+    if file_head:
+        path = root / files.PATH
+        path.parent.mkdir()
+        path.write_bytes(files.CONTENT)
+        git_ops._local(root, env, "add", "--", files.PATH)
+        git_ops._local(root, env, "commit", "-m", "T02 nested file [skip ci]")
+        listing = git_ops._local(root, env, "ls-tree", "-r", "HEAD")
+        require(listing == f"100644 blob {files.BLOB}\t{files.PATH}\n".encode())
+    else:
+        git_ops._local(root, env, "commit", "--allow-empty", "-m", "T02 branch fixture [skip ci]")
     git_ops._local(root, env, "branch", "zulu")
     commit = git_ops._local(root, env, "rev-parse", "HEAD").decode("ascii").strip()
     ledger.hexadecimal(commit, 40)
@@ -182,8 +192,9 @@ def read(origin, credentials, commit, pid):
     return rows, responses
 
 
-def diagnostic(output, binary, *, tag_pages=False, unsigned=False):
-    reader = refs.read if unsigned else tags.read if tag_pages else read
+def diagnostic(output, binary, *, tag_pages=False, unsigned=False, file_head=False):
+    require(sum((tag_pages, unsigned, file_head)) <= 1)
+    reader = files.read if file_head else refs.read if unsigned else tags.read if tag_pages else read
     tag_pages = tag_pages or unsigned
     env = {k: os.environ[k] for k in ("PATH", "LD_LIBRARY_PATH", "PGSHAREDIR") if k in os.environ}
     pg = subprocess.check_output(["postgres", "--version"], env=env, text=True).split()[2]
@@ -206,7 +217,7 @@ def diagnostic(output, binary, *, tag_pages=False, unsigned=False):
                 origin = Local(base, child)
                 port = client.endpoint(origin)
                 output["stage"] = "seed"
-                fixture = seed(origin, credentials, source)
+                fixture = seed(origin, credentials, source, file_head=file_head)
                 if unsigned:
                     raw = git_ops._local(source, git_ops._environment(source), "cat-file", "commit", fixture[2])
                     require(not any(line.startswith(b"gpgsig") for line in raw.split(b"\n\n", 1)[0].splitlines()))
@@ -238,6 +249,7 @@ def main():
     parser.add_argument("--source-sha", required=True)
     parser.add_argument("--binary-sha256", required=True)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--file-head", action="store_true", help="compare private file and blame metadata")
     mode.add_argument("--unsigned-refs", action="store_true", help="compare missing and unsigned refs")
     mode.add_argument("--tag-pages", action="store_true", help="use the separate private tag fixture")
     args = parser.parse_args()
@@ -249,7 +261,9 @@ def main():
     output = dict(format_version=1, request_plan_sha256=request_plan_sha256(),
                   mode="single_engine", stage="pins", outcome="blocked", routes=list(plan.ROUTES),
                   ce_sha=ledger.CE, paired=False, behavioral_passes=0, blocked_legs=list(ledger.LEGS))
-    if args.unsigned_refs:
+    if args.file_head:
+        output.update(request_plan_sha256=files.digest(), mode=files.MODE, routes=list(files.ROUTES))
+    elif args.unsigned_refs:
         output.update(request_plan_sha256=refs.digest(), mode=refs.MODE, routes=list(refs.ROUTES))
     elif args.tag_pages:
         output.update(request_plan_sha256=tags.digest(), mode="single_engine_tag_pages", routes=[tags.ROUTE])
@@ -269,7 +283,9 @@ def main():
             tags.check_ce(args.ce_source)
         if args.unsigned_refs:
             refs.check_ce(args.ce_source)
-        diagnostic(output, binary, tag_pages=args.tag_pages, unsigned=args.unsigned_refs)
+        if args.file_head:
+            files.check_ce(args.ce_source)
+        diagnostic(output, binary, tag_pages=args.tag_pages, unsigned=args.unsigned_refs, file_head=args.file_head)
     except Exception as error:
         # Keep command lines, server logs, URLs and HTTP bodies in the disposable workspace.
         output["fault"] = type(error).__name__
