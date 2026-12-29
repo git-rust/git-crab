@@ -1336,7 +1336,7 @@ excluded:
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn invalid_yaml_persists_failed_automatic_merge_request_pipelines() {
-    project("", |owner, _, p| {
+    project_with_server("", |owner, _, p, db, root, app| {
         let commits = format!("{p}/repository/commits");
         owner.post(&commits, json!({
             "branch":"topic", "start_branch":"main", "commit_message":"CI",
@@ -1357,36 +1357,51 @@ fn invalid_yaml_persists_failed_automatic_merge_request_pipelines() {
             }),
         );
         let sha = commit["id"].as_str().expect("commit SHA");
-        let rows = super::wait_for(15, "both failed pipelines", || {
-            let rows = owner.get(&format!("{p}/pipelines?sha={sha}"));
+        let filters = format!("{p}/pipelines?sha={sha}");
+        let expected = super::wait_for(15, "both failed pipelines", || {
+            let rows = owner.get(&filters);
             (rows.as_array()?.len() == 2).then_some(rows)
         });
-        let filters = format!("{p}/pipelines?sha={sha}");
-        assert_eq!(owner.get(&format!("{filters}&yaml_errors=false")), rows);
-        assert_eq!(owner.get(&format!("{filters}&yaml_errors=true")), json!([]));
-        for source in ["merge_request_event", "push"] {
-            let pipeline = rows
-                .as_array()
-                .expect("failed pipelines")
-                .iter()
-                .find(|row| row["source"] == source)
-                .expect("source");
-            assert_eq!(pipeline["status"], "failed");
-            assert_eq!(pipeline["sha"], commit["id"]);
-            let path = format!("{p}/pipelines/{}", pipeline["id"]);
-            let detail = owner.get(&path);
-            assert_eq!(detail.get("yaml_errors"), Some(&Value::Null));
-            assert_eq!(owner.get(&format!("{path}/jobs")), json!([]));
-            assert!(
-                detail["config_error"]
-                    .as_str()
-                    .is_some_and(|message| !message.is_empty())
-            );
-            if source == "merge_request_event" {
-                assert_eq!(owner.get(&list)[0]["id"], pipeline["id"]);
+        let verify = |owner: Api<'_>| {
+            let rows = owner.get(&filters);
+            assert_eq!(rows.as_array().expect("failed pipelines").len(), 2);
+            assert_eq!(owner.get(&format!("{filters}&yaml_errors=false")), rows);
+            assert_eq!(owner.get(&format!("{filters}&yaml_errors=true")), json!([]));
+            for source in ["merge_request_event", "push"] {
+                let pipeline = rows
+                    .as_array()
+                    .expect("failed pipelines")
+                    .iter()
+                    .find(|row| row["source"] == source)
+                    .expect("source");
+                let original = expected
+                    .as_array()
+                    .expect("initial pipelines")
+                    .iter()
+                    .find(|row| row["source"] == source)
+                    .expect("initial source");
+                assert_eq!(pipeline["id"], original["id"]);
+                assert_eq!(pipeline["status"], "failed");
+                assert_eq!(pipeline["sha"], commit["id"]);
+                let path = format!("{p}/pipelines/{}", pipeline["id"]);
+                let detail = owner.get(&path);
+                assert_eq!(detail.get("yaml_errors"), Some(&Value::Null));
+                assert_eq!(owner.get(&format!("{path}/jobs")), json!([]));
+                assert!(
+                    detail["config_error"]
+                        .as_str()
+                        .is_some_and(|message| !message.is_empty())
+                );
+                if source == "merge_request_event" {
+                    assert_eq!(owner.get(&list)[0]["id"], pipeline["id"]);
+                }
             }
-        }
+        };
+        verify(owner);
         owner.expect("POST", &list, Some(json!({})), 400);
+        drop(app);
+        let (_app, restarted) = serve(db.forge(), root);
+        verify(Api::new(&restarted, owner.user));
     });
 }
 
