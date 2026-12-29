@@ -208,6 +208,45 @@ Only a verified `inputs` directory can serve as the copy of the pinned
 data. The original manifest, lab isolation, independent credentials,
 schema eligibility and converter checks are still required separately.
 
+### Check generic packages on the copy
+
+Before the forward importer, use the same pins on the isolated copy.
+This separate command repeats the copy check. It streams the plain
+[direct dump](../../../tools/e8/direct.sh) and the storage archive without
+executing SQL, extracting files or starting services.
+
+```bash
+python3 -B tests/compat/benchmark/conversion_packages.py \
+  "${pins[@]}" --checkpoint "$PRIVATE/clone/inputs"
+python3 -B scripts/compat.py run compat.benchmark.test_conversion_packages --timeout 90
+```
+
+Read the two PostgreSQL COPY sections for `public.packages_packages` and
+`public.packages_package_files` in `direct/ce.sql`. CE 19.6.2 defines these
+tables in `db/structure.sql:27490-27502,28241-28266`. Select the registry
+project and join by package ID. The [E7 client](../../../tools/e7/registry.sh)
+publishes with the Developer's personal token. CE assigns that user in
+`app/services/packages/create_package_service.rb:10-20,61-63`.
+Require one default generic `demo` package and one local `payload.bin` per
+version. IDs may have gaps and either table can appear first.
+
+Match the full project hash, package ID and file ID in the CE archive
+path used by [the forward importer](../../../tools/e8/forward-registry.sh).
+Recompute each 65,536-byte payload from its E7 version seed. Check the
+dump's SHA-256, optional SHA-1 and the archived bytes. The native
+[package importer](../../../src/v4/packages/import.rs) rejects non-null
+MD5 metadata. Check both clients' final file receipts and the Reporter
+and outsider denials. Changing a warmup file and its database digest
+must fail even with refreshed archive, dump and E8 checksums.
+
+Exit 0 reports 102 packages, 102 files and 6,684,672 bytes, including two
+warmups. `forward_files_sha256` is the SHA-256 of the sorted version and
+digest TSV used in the forward comparison. Exit 2 rejects inconsistent
+or unsupported inputs. This reader accepts plain pg_dump COPY text with
+hex bytea and package rows below 64 KiB. It checks selected source columns
+and storage only. SQL restore, timestamps, target data, live permissions,
+reverse transfer and replay remain separate checks.
+
 ### Check the round A account and SSH key import
 
 The copy check now requires the three regular account keys created by
