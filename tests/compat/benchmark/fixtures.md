@@ -338,3 +338,41 @@ leases. The share cycle checks project links to a sibling group on GitCrab only.
 Paired shared access and blocking, grant expiry, group-to-group links, bots,
 service identities and checkpoint restore remain pending. The capacity profile
 supplies no performance evidence.
+
+## Repeat local content and access checks
+
+Use a private working directory and a trusted GitCrab binary on a machine
+with the [local diagnostic prerequisites](#local-gitcrab-diagnostic).
+Run each profile independently. A series provisions seeds 35, 35 and 36 on
+three fresh pairs of the same GitCrab binary. The driver rechecks the binary
+digest before each attempt. It checks PostgreSQL system identifiers before
+tenant writes and again after the readback, retaining only digests. A reused
+cluster blocks the series.
+
+```bash
+umask 077
+tool=tests/compat/benchmark/fixtures_repeat.py
+python3 -B "$tool" --binary "$BIN" --binary-sha256 "$DIGEST" \
+  --profile populated --shard 0 > "$work/repeated.json"
+```
+
+Retain the original report checksum separately. Replay the captured decision
+offline with the same profile, shard and binary digest.
+
+```bash
+python3 -B "$tool" --verify "$work/repeated.json" --sha256 "$RECEIPT" \
+  --binary-sha256 "$DIGEST" --profile populated --shard 0
+python3 -B scripts/compat.py run compat.benchmark.test_fixtures_repeat --timeout 90
+```
+
+Each attempt reads the namespaces, grants, issue pages and both repositories
+again after the role probes. The report retains the order of synthetic issue
+indices, content digests and role statuses. Replay reconstructs expected
+titles, branch tips and file digests from the plan. Equal corruption on both
+sides still fails verification. Seed 35 must repeat the same content, order
+and access statuses. Seed 36 must change both issue and repository digests.
+
+Both commands return 1 on observed differences, including a consistently
+wrong access decision, and 2 on invalid evidence or setup failure. Exit 0
+means the local controls matched. A receipt cannot authenticate the capture.
+This series does not restore shards or compare the candidate with CE.
