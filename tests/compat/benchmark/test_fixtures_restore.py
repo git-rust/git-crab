@@ -146,12 +146,116 @@ class Restore(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "volume"):
                     restore.check_origin(origin, self.root, {}, "first")
 
+    def result(self):
+        before = self.samples()
+        after = deepcopy(before)
+        after[restore.TARGET]["system"] = "e"*64
+        changes = restore.transitions(before[restore.TARGET]["system"], after[restore.TARGET]["system"])
+        return restore.report(35, "small", "b"*64, "a"*64, before, after, changes)
+
+    def test_direct_and_inherited_rights_are_removed_separately(self):
+        rows = self.result()["transitions"]
+        for name, (direct, inherited) in {
+                "written": (20, 30), "direct_removed": (None, 30), "both_removed": (None, None),
+                "restored": (20, 30), "restored_restart": (20, 30), "source_restart": (None, None)}.items():
+            for role, level in (("reporter", direct), ("developer", inherited)):
+                row = rows[name][role]
+                self.assertEqual(row["grant"]["level"], level)
+                self.assertEqual(row["grant"], row["effective"])
+                self.assertEqual(row["branch"], 404 if level is None else 200)
+                self.assertEqual(row["issue"], row["branch"])
+                self.assertIs(row["can_push"], None if level is None else level == 30)
+
+    def test_drift_at_any_phase_blocks_replay(self):
+        expected = self.result()
+        for phase in expected["transitions"]:
+            for role in ("reporter", "developer"):
+                for key, value in (("can_push", 0), ("issue", 403), ("branch", 200.0),
+                                   ("grant", None), ("effective", {"status": 200, "level": 40})):
+                    current = deepcopy(expected)
+                    current["transitions"][phase][role][key] = value
+                    with self.subTest(phase=phase, role=role, key=key), self.assertRaises(ValueError):
+                        restore.replay(current, 35, "small", "b"*64)
+
+    def test_restored_restart_cannot_reuse_source_evidence(self):
+        for field in ("system", "marker", "developer", "reporter"):
+            raw = self.result()
+            phases = raw["transitions"]
+            phases["restored_restart"][field] = phases["source_restart"][field]
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                restore.replay(raw, 35, "small", "b"*64)
+
+    def test_no_missing_phase_or_extra_identity_field(self):
+        for operation in ("missing", "private", "legacy"):
+            raw = self.result()
+            if operation == "missing":
+                del raw["transitions"]["source_restart"]
+            elif operation == "private":
+                raw["transitions"]["written"]["user_id"] = 45
+            else:
+                raw["format_version"] = 1
+            with self.subTest(operation=operation), self.assertRaises(ValueError):
+                restore.replay(raw, 35, "small", "b"*64)
+
+    def role(self):
+        tenant = Mock(project="/projects/9", ids={"groups": {"team": 5}, "users": {"reporter": 4, "developer": 3}},
+                      graph={"users": {"developer": "dev", "reporter": "read"}}, commits=["a"*40])
+        grant = dict(id=3, username="dev", access_level=30)
+        issue = dict(iid=1, title=restore.RESTORED)
+        branch = dict(name=restore.RESTORED, commit=dict(id="a"*40), can_push=True)
+        rows = [grant, deepcopy(grant), issue, branch]
+        tenant._exchange.side_effect = [(200, row) for row in rows]
+        return tenant, rows
+
+    def test_inherited_grant_uses_team_and_effective_role_uses_project(self):
+        tenant, _ = self.role()
+        self.assertEqual(restore.grant_path(tenant, "reporter"), "/projects/9/members/4")
+        result = restore.role_access(tenant, "developer", 1, restore.RESTORED)
+        self.assertEqual(result, self.result()["transitions"]["restored"]["developer"])
+        self.assertEqual([call.args for call in tenant._exchange.call_args_list], [
+            ("owner", "GET", "/groups/5/members/3"), ("owner", "GET", "/projects/9/members/all/3"),
+            ("developer", "GET", "/projects/9/issues/1"),
+            ("developer", "GET", "/projects/9/repository/branches/"+restore.RESTORED)])
+
+    def test_hidden_issue_and_branch_require_owner_and_both_member_reads(self):
+        tenant = Mock(project="/projects/9")
+        tenant._exchange.return_value = (404, {"message": "Not Found"})
+        restore.missing(tenant, 1)
+        self.assertEqual(tenant._exchange.call_count, 6)
+        for role in ("owner", "reporter", "developer"):
+            tenant._exchange.assert_any_call(role, "GET", "/projects/9/issues/1")
+            tenant._exchange.assert_any_call(role, "GET", "/projects/9/repository/branches/"+restore.BRANCH)
+        for index in range(6):
+            rows = [(404, {"message": "Not Found"})]*6
+            rows[index] = (200, {})
+            tenant._exchange.side_effect = rows
+            with self.subTest(index=index), self.assertRaises(ValueError):
+                restore.missing(tenant, 1)
+
+    def test_hidden_status_cannot_mask_returned_data(self):
+        tenant = Mock()
+        for payload in (None, {}, {"message": ""}, {"message": "Not Found", "id": 4},
+                        {"access_level": 30}, {"title": restore.BRANCH}, {"commit": {"id": "a"*40}}):
+            tenant._exchange.return_value = (404, payload)
+            with self.subTest(payload=payload), self.assertRaises(ValueError):
+                restore.access_read(tenant, "developer", "/projects/9/issues/1")
+
+    def test_success_response_for_the_wrong_actor_issue_or_tip_fails(self):
+        for index, edits in ((0, dict(id=4)), (1, dict(username="read")), (1, dict(access_level=True)),
+                             (2, dict(iid=True)), (2, dict(title=restore.BRANCH)), (3, dict(name=restore.BRANCH)),
+                             (3, dict(commit={"id": "b"*40}))):
+            tenant, rows = self.role()
+            rows[index].update(edits)
+            with self.subTest(index=index, edits=edits), self.assertRaises(ValueError):
+                restore.role_access(tenant, "developer", 1, restore.RESTORED)
+
     def test_replay_must_reconstruct_access_decisions(self):
         before = self.samples()
         before["1.reference"]["roles"]["admin"]["private"] = 404
         after = deepcopy(before)
         after["0.candidate"]["system"] = "e"*64
-        result = restore.report(35, "small", "b"*64, "a"*64, before, after)
+        changes = restore.transitions(before[restore.TARGET]["system"], after[restore.TARGET]["system"])
+        result = restore.report(35, "small", "b"*64, "a"*64, before, after, changes)
         self.assertEqual(result["outcome"], "difference")
         self.assertEqual(result["behavioral_passes"], 0)
         self.assertFalse(result["paired"])
