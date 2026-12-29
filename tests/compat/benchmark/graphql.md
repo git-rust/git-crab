@@ -90,3 +90,35 @@ Neither static rows nor individual request counts contribute behavioral votes.
 Use the [request planner](graphql_plan.md) to separate roots without a
 source selection from those without a recorded request. It also lists
 operations awaiting a client, fixture or review.
+
+## Link direct CE mutation classes to the schema
+
+Run this private F01 review on an unapproved draft. It uses Python 3.12,
+Git and Ruby with Ripper and JSON (tested with Ruby 3.4.5). The parser
+reads Git blobs as data. It does not load the application. Supply separately
+recorded receipts for the scope lock and profile.
+
+```bash
+umask 077
+b=tests/compat/benchmark
+args=(--scope "$SCOPE" --scope-receipt "$SCOPE_RECEIPT" --ce-source "$CE"
+      --reviews "$REVIEWS" --e8 "$E8" --profile "$PROFILE"
+      --profile-receipt "$PROFILE_RECEIPT" --out "$PRIVATE/mutation-links")
+python3 -B "$b/graphql_mutations.py" write "${args[@]}"
+python3 -B "$b/graphql_mutations.py" verify "${args[@]}"
+python3 -B scripts/compat.py run compat.benchmark.test_graphql_mutations --timeout 90
+```
+
+Inspect every proposed link in `source-links.jsonl`. Require a single class
+with an explicit literal `graphql_name`, a unique direct mount under
+`Types::MutationType` and a required root in the same domain. Only
+experiment, deprecation, Gitaly and scope metadata may accompany a mount.
+Skip aliases, acronyms and unsupported naming conventions. Verify the
+field name, non-null input object and payload type against the pinned
+introspection and confirm the source and schema lines.
+
+After review, rebuild F01 with the new reviews and the original scope
+as `--previous`. The diff should contain only the proposed file keys
+under `remapped`. Keep all existing scenarios, profile bytes, roles and
+six required legs. This records source provenance, with zero requests,
+zero behavioral passes and no approval.

@@ -39,16 +39,11 @@ def methods(statements, prefix=""):
             yield ident[2][0], name.upper() + " " + full
 
 
-def classes(statements, parent=""):
-    for node in statements:
-        if node[0] not in ("module", "class") or node[1][0] != "const_ref":
-            continue
-        name = parent + node[1][1][1]
-        if node[0] == "module":
-            yield from classes(node[2][1], name + "::")
-        elif (node[2] and node[2][0] == "const_path_ref" and node[2][1][0] == "top_const_ref"
-              and node[2][1][1][:2] == ["@const", "API"] and node[2][2][:2] == ["@const", "Base"]):
-            yield name, node[3][1]
+def classes(statements):
+    for name, base, body in ruby_sources.classes(statements):
+        if (base and base[0] == "const_path_ref" and base[1][0] == "top_const_ref"
+                and base[1][1][:2] == ["@const", "API"] and base[2][:2] == ["@const", "Base"]):
+            yield name, body
 
 
 def mounts(raw):
