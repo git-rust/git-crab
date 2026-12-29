@@ -606,8 +606,13 @@ under each trial's `acknowledgments`. Record the hashes of each logical
 write in `accepted`, then reconstruct them independently in `recovered`
 and `rolled_back`. The first trial covers the frozen checkpoint. The second
 must include every earlier acknowledgment and at least one new verified
-write per direction. An operation missing from all three ledgers requires
-a separate check against the client's original log.
+write per direction.
+
+Check each trial and direction against the client's original log. Reject
+duplicate operation IDs even if the associated values differ. Recompute
+[the canonical digest](candidate.py) for each original entry and require an
+exact match with `accepted` before comparing the two independent readbacks.
+This catches a write missing from all three ledgers.
 
 Operation IDs must be unique within each direction. A ledger entry can
 include the direction, but the comparator uses the containing direction
