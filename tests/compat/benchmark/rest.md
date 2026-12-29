@@ -764,6 +764,41 @@ metadata and bytes or the gitlink through the alternate endpoint. Repeat
 stay attached to the original write cases. Keep projections and counts in
 the capture. The CE, Workhorse and transfer runs are still outstanding.
 
+## Scoped npm packages and dist-tags (W08)
+
+Use `--npm` with `rest_local.py` and `rest_tag_bindings.py`.
+Run `python3 -B scripts/compat.py run compat.benchmark.test_rest_npm --timeout 90`
+for the offline controls. This plan has 84 cases on 14 routes in a private
+group and project. Check Owner, Maintainer, Developer, Reporter, outsider
+and anonymous requests separately. The disposable fixture disables builds.
+
+Publish three versions of one scoped package in the order `1.10.0`,
+`1.2.0`, `1.3.0`. The driver builds its own archives with no install
+scripts. No npm CLI, registry forwarding, advisory or audit requests are
+needed. The pinned CE controller returns the initial processing record.
+The worker checks for duplicate versions later. Check the acknowledgement
+and the visible versions independently. After a successful new upload,
+poll for the version, tags and exact archive for up to 48 attempts with a
+12-second polling deadline. Repeat a version with a different tag to check
+that a duplicate cannot alter which version a tag selects.
+
+Try creating, repeating, moving and deleting tags at project, group and
+instance scope. Cover forbidden operations, blank input, missing versions
+and deletion retries. Verify each write through a Reporter in a different
+scope. Deleting the explicit `latest` must resolve to `1.10.0` even though
+the last upload was `1.3.0`. Check version-specific dependencies, tarball
+URLs and checksums. Track additional metadata fields separately from a
+wrong association. The pinned defaults disable `npm_metadata_time` and
+`npm_allow_packages_in_multiple_projects`.
+
+Compare full archives, prefix and suffix ranges and an If-Modified-Since
+request using the observed Last-Modified date. Construct all downloads
+locally instead of following links in responses. The initial 108 steps
+include 53 reads repeated after restart. Auxiliary readbacks stay attached
+to their write steps. Store verdicts without raw archives, bodies or
+credentials. The CE and Workhorse runs, internal upload authorization and
+transfer legs remain outstanding.
+
 ## Merge previews, rebase and detached pipelines (W05)
 
 Use `--merge-actions` with `rest_local.py` and `rest_tag_bindings.py`.
