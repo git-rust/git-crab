@@ -16,6 +16,14 @@ A successful run produces a deterministic index. It can include unmet obligation
 ambiguous feature support, failed local assertions and an unapproved F01 lock.
 All six transfer and comparison legs stay blocked. Behavioral credit is always zero.
 
+## Wiki driver revisions
+
+The original wiki client and the rendering update in d68f1347 record the same
+three denial probes in each of three phases. Both content digests are pinned.
+A changed client must be reviewed before its steps can enter the index or case
+proposals. Rebuild the selector index and its receipt after this update. Earlier
+indexes keep their original interpretation under the driver that created them.
+
 ## Evidence accepted
 
 The importer reads the files named below, plus optional versioned siblings such as
