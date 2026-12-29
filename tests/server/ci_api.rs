@@ -1414,6 +1414,7 @@ fn invalid_yaml_persists_failed_automatic_merge_request_pipelines() {
             let rows = owner.get(&filters);
             (rows.as_array()?.len() == 2).then_some(rows)
         });
+        let project_path = owner.get(p)["path_with_namespace"].clone();
         let verify = |owner: Api<'_>| {
             let rows = owner.get(&filters);
             assert_eq!(rows.as_array().expect("failed pipelines").len(), 2);
@@ -1443,6 +1444,28 @@ fn invalid_yaml_persists_failed_automatic_merge_request_pipelines() {
                     detail["config_error"]
                         .as_str()
                         .is_some_and(|message| !message.is_empty())
+                );
+                let query = json!({
+                    "query": "query($path: ID!, $iid: ID!) {
+                        project(fullPath: $path) {
+                            pipeline(iid: $iid) {
+                                source status yamlErrors yamlErrorMessages
+                                errorMessages { nodes { content } }
+                            }
+                        }
+                    }",
+                    "variables":{"path":project_path, "iid":pipeline["iid"].to_string()}
+                });
+                let body = owner.expect("POST", "/api/graphql", Some(query), 200);
+                let graph: Value = serde_json::from_str(&body).expect("pipeline response");
+                assert!(graph.get("errors").is_none(), "{graph}");
+                assert_eq!(
+                    graph["data"]["project"]["pipeline"],
+                    json!({
+                        "source":source, "status":"FAILED",
+                        "yamlErrors":false, "yamlErrorMessages":null,
+                        "errorMessages":{"nodes":[{"content":detail["config_error"]}]}
+                    })
                 );
                 if source == "merge_request_event" {
                     assert_eq!(owner.get(&list)[0]["id"], pipeline["id"]);
