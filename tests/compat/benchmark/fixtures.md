@@ -544,3 +544,29 @@ These expectations use CE 19.6.2 `lib/api/service_accounts.rb` lines
 lines 1345–1399 and `lib/api/personal_access_tokens.rb` lines 108–124.
 They still require a paired run. Run the offline controls with
 `python3 -B scripts/compat.py run compat.benchmark.test_fixtures_service --timeout 90`.
+
+## Overlapping direct and inherited membership
+
+Run `fixtures_local.py` with `--overlap-cycle` and the binary, profile,
+seed and private output options above. Use the same flag with `--verify`
+and the independently recorded `--sha256` for replay. This cycle uses
+format 8. Check both GitCrab instances independently. The base access
+matrix still determines the outcome alongside the cycle.
+
+Give the outsider Reporter on the private project, then Developer on
+its team. Remove the team membership with `skip_subresources=true` and
+check that Reporter remains. Promote the project grant to Maintainer,
+add the weaker team grant, then remove only the direct grant. Verify
+Developer remains before revoking team access. Recreate both original
+grants and remove the team membership with the CE default. This last
+operation must remove the direct grant as well. See CE 19.6.2
+`lib/api/members.rb:209-227`.
+
+At each of the ten phases verify both explicit grants, the effective
+member and member list, the private project and the separate personal
+fork. Check the tip and protection flags of both `main` and `point-000`.
+Expect Developer to have push permission on the unprotected point.
+The protected default branch requires Maintainer. These are branch API
+observations. No push is attempted. A missing grant blocks setup and a
+different effective permission remains a difference in the report.
+No paired CE result follows from this local run.
