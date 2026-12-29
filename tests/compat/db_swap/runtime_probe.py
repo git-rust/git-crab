@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import signal
 import socket
 import subprocess
 import time
@@ -89,6 +90,116 @@ def verify(item, origin):
         raise ValueError("invalid SQLx fingerprint")
     if origin == "ce" and "sqlx_sha256" in pg:
         raise ValueError("unexpected SQLx fingerprint")
+
+
+# GitCrab uses per-queue heartbeat deadlines in src/health/workers.rs.
+GRACE = dict(push=180, ci=90, webhook=60, system_webhook=60, rebase=120, ci_child=120,
+             ci_delayed=90, ci_merge_request=120, schedule=90, mail=60, integration=60, export=300,
+             housekeeping=300, removal=180, package_cleanup=180, registry_cleanup=180)
+
+
+def verify_workers(summary, origin):
+    if not isinstance(summary, dict):
+        raise ValueError("missing worker probe")
+    if origin == "ce":
+        if (summary.keys() != {"processes", "concurrency", "queues"}
+                or not all(type(n) is int and n > 0 for n in summary.values())
+                or summary["concurrency"] < summary["processes"]):
+            raise ValueError("no usable Sidekiq capacity")
+        return
+    if (origin != "rust" or summary.keys() != {"sample_age", "lease_age", "heartbeats"}
+            or type(summary["sample_age"]) is not int or not 0 <= summary["sample_age"] <= 5
+            or type(summary["lease_age"]) is not int or not 0 <= summary["lease_age"] <= 30
+            or not isinstance(summary["heartbeats"], dict) or summary["heartbeats"].keys() != GRACE.keys()):
+        raise ValueError("invalid GitCrab worker sample")
+    for queue, age in summary["heartbeats"].items():
+        if age is None and queue == "registry_cleanup":
+            continue
+        if type(age) is not int or not 0 <= age <= GRACE[queue]:
+            raise ValueError("invalid GitCrab heartbeat")
+
+
+def sidekiq(data):
+    rows = data.get("processes")
+    if not isinstance(rows, list):
+        raise ValueError("missing Sidekiq registration")
+    if not rows:
+        return None
+    identities, queues, total = set(), set(), 0
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError("invalid Sidekiq process")
+        host, pid, assigned = row.get("hostname"), row.get("pid"), row.get("queues")
+        busy, limit = row.get("busy"), row.get("concurrency")
+        if (not isinstance(host, str) or not host.strip() or type(pid) is not int or pid < 1
+                or (host, pid) in identities or type(busy) is not int or type(limit) is not int
+                or limit < 1 or not 0 <= busy <= limit or not isinstance(assigned, list) or not assigned
+                or not all(isinstance(q, str) and q.strip() for q in assigned) or len(set(assigned)) != len(assigned)):
+            raise ValueError("invalid Sidekiq registration")
+        identities.add((host, pid))
+        queues.update(assigned)
+        total += limit
+    return dict(processes=len(rows), concurrency=total, queues=len(queues))
+
+
+def heartbeats(data):
+    sample, lease = data.get("sampled_at_unix_seconds"), data.get("lease_last_success_unix_seconds")
+    queues = data.get("queues")
+    if (data.get("phase") != "serving" or data.get("workers_paused") is not False
+            or data.get("checkpoint", False) is not None or type(sample) is not int or type(lease) is not int
+            or not isinstance(queues, dict) or queues.keys() != GRACE.keys()):
+        raise ValueError("invalid GitCrab worker snapshot")
+    ages = {}
+    for name, row in queues.items():
+        if not isinstance(row, dict):
+            raise ValueError("invalid queue data")
+        state, last = row.get("state"), row.get("last_success_unix_seconds")
+        if state == "starting":
+            return None
+        if type(row.get("cycle_errors")) is not int or row["cycle_errors"] != 0 or row.get("truncated") is not False:
+            raise ValueError("unhealthy worker cycle")
+        if state == "disabled" and name == "registry_cleanup" and last is None:
+            ages[name] = None
+        elif state in ("idle", "running", "pending") and type(last) is int:
+            ages[name] = sample - last
+        else:
+            raise ValueError("unhealthy GitCrab worker")
+    return dict(sample_age=int(time.time()) - sample, lease_age=sample - lease, heartbeats=ages)
+
+
+def workers(base, origin, admin):
+    if not admin or origin not in lab.READINESS:
+        raise ValueError("missing worker authority")
+    # The child owns its alarm. A socket timeout alone resets for every read.
+    if any(signal.getitimer(signal.ITIMER_REAL)):
+        raise ValueError("worker timer already in use")
+
+    def expired(_signal, _frame):
+        raise TimeoutError("worker readiness expired")
+
+    previous = signal.signal(signal.SIGALRM, expired)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, 15)
+        return poll_workers(base, origin, admin, time.monotonic() + 15)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+def poll_workers(base, origin, admin, end):
+    while (remaining := end - time.monotonic()) > 0:
+        data = lab.fetch_status(base, origin, admin=admin, timeout=min(5, remaining))
+        if not isinstance(data, dict):
+            raise ValueError("invalid worker response")
+        summary = sidekiq(data) if origin == "ce" else heartbeats(data)
+        remaining = end - time.monotonic()
+        if remaining <= 0:
+            break
+        if summary is not None:
+            verify_workers(summary, origin)
+            return summary
+        time.sleep(min(1, remaining))
+    raise TimeoutError("worker readiness expired")
 
 
 def capture(origin, sql, services, port, base):

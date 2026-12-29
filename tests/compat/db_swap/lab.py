@@ -31,20 +31,26 @@ def unique(pairs):
     return data
 
 
-def check_application(base, origin):
+def fetch_status(base, origin, *, admin=None, timeout=5):
     match = re.fullmatch(r"http://127\.0\.0\.1:([1-9][0-9]{0,4})", base)
     if not match or not 1024 <= int(match[1]) <= 65535 or origin not in READINESS:
         raise ValueError("expected a disposable application")
-    path, checks = READINESS[origin]
-    conn = http.client.HTTPConnection("127.0.0.1", int(match[1]), timeout=5)
+    path = READINESS[origin][0]
+    headers = {"Accept": "application/json"}
+    if admin is not None:
+        if not isinstance(admin, str) or not re.fullmatch(r"[!-~]+", admin):
+            raise ValueError("invalid worker credential")
+        path = "/api/v4/sidekiq/process_metrics" if origin == "ce" else "/api/v4/admin/worker_status"
+        headers["PRIVATE-TOKEN"] = admin
+    conn = http.client.HTTPConnection("127.0.0.1", int(match[1]), timeout=timeout)
     try:
-        conn.request("GET", path, headers={"Accept": "application/json"})
+        conn.request("GET", path, headers=headers)
         response = conn.getresponse()
         media = response.headers.get_all("Content-Type", [])
         if (response.status != 200 or len(media) != 1
                 or media[0].split(";")[0].strip().lower() != "application/json"):
             raise ValueError("application not ready")
-        limit = 65536 if origin == "ce" else 4096
+        limit = 65536 if origin == "ce" or admin is not None else 4096
         lengths = response.headers.get_all("Content-Length", [])
         if lengths and (len(lengths) != 1 or response.chunked or not re.fullmatch(r"[0-9]{1,5}", lengths[0])
                         or int(lengths[0]) > limit):
@@ -52,11 +58,16 @@ def check_application(base, origin):
         body = response.read(limit + 1)
         if len(body) > limit or (lengths and int(lengths[0]) != len(body)):
             raise ValueError("incomplete or oversized readiness response")
-        data = json.loads(body, object_pairs_hook=unique)
+        return json.loads(body, object_pairs_hook=unique)
     except (http.client.HTTPException, RecursionError, UnicodeError, json.JSONDecodeError):
         raise ValueError("invalid readiness response") from None
     finally:
         conn.close()
+
+
+def check_application(base, origin):
+    data = fetch_status(base, origin)
+    checks = READINESS[origin][1]
     if origin == "ce":
         if not isinstance(data, list):
             raise ValueError("expected a project list")

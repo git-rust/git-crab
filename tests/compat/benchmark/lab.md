@@ -89,8 +89,27 @@ without these checks cannot establish origin readiness.
 Before creating workload identities each origin must present an SSH 2.0 identification
 on its own loopback port within five seconds. The driver discards the banner. For CE it
 also inspects Omnibus service states, requiring Gitaly, Workhorse, nginx, PostgreSQL,
-Puma, Redis and Sidekiq to be running. This checks daemon state. A delivered job and
-an authenticated Git exchange require their own workload observations.
+Puma, Redis and Sidekiq to be running.
+
+After admin bootstrap and before workload provisioning, probe the workers
+on the same loopback endpoint. The lab child reserves its alarm for this
+15-second check and refuses a conflicting timer. Each request has a socket
+timeout of at most five seconds. Only an empty Sidekiq registration or
+a GitCrab queue in its starting state can trigger another sample.
+
+* CE must return registered processes from `/api/v4/sidekiq/process_metrics`.
+  Require distinct host and PID pairs, positive concurrency, valid busy counts
+  and assigned queues. Keep only process, capacity and distinct queue counts.
+* GitCrab must be serving with an active lease. Require a sample no more
+  than five seconds old, lease age at most 30 seconds at sampling, and a
+  successful cycle within the grace period of each queue in
+  `src/health/workers.rs`. Only registry cleanup can be disabled. Reject
+  errors, truncation, paused workers, stale clocks and missing queues.
+
+The offline review requires both `runtime.workers` summaries. It rechecks
+capacity and heartbeat ages at capture time. Registration and successful
+cycles cannot establish job delivery. An authenticated Git exchange also
+requires its own workload observations.
 
 The private `runs.ce.runtime` and `runs.rust.runtime` records in `db_swap/results.json`
 include the observed PostgreSQL version number, encoding, collation, character type,
@@ -183,7 +202,7 @@ the saved reports and independent receipts. The offline tests simulate Docker.
 ## Coverage limits
 
 This first profile accepts only newly provisioned pairs. Dedicated object, registry and callback
-fixtures, independent worker readiness, complete extension and service inventories, reproducible
+fixtures, independent job delivery, complete extension and service inventories, reproducible
 builds, focused replay, checkpoint resume, owned URL diagnostics, E8 conversion and ledger
 integration are pending. The host supplies network isolation. The offline tests simulate Docker
 and the child process, including two distinct launches, a failed B with C observed, a mid-create

@@ -508,6 +508,28 @@ class ApplicationReadiness(unittest.TestCase):
             with self.subTest(raw=raw[:64]), self.assertRaises(ValueError):
                 lab.check_application(self.base, "rust")
 
+    def test_worker_credentials_only_go_to_fixed_loopback_endpoints(self):
+        for base in ("http://example.invalid:24444", self.base+"/redirect", "http://localhost:24444"):
+            with self.assertRaises(ValueError):
+                lab.fetch_status(base, "ce", admin="synthetic")
+        for token in ("", "test\nheader", True):
+            with self.assertRaises(ValueError):
+                lab.fetch_status(self.base, "rust", admin=token)
+        self.connect.assert_not_called()
+        self.response.read.return_value = b"{}"
+        for origin, path in (("ce", "/api/v4/sidekiq/process_metrics"), ("rust", "/api/v4/admin/worker_status")):
+            self.assertEqual(lab.fetch_status(self.base, origin, admin="synthetic"), {})
+            self.conn.request.assert_called_with("GET", path, headers={"Accept": "application/json",
+                                                                      "PRIVATE-TOKEN": "synthetic"})
+
+    def test_worker_credentials_never_follow_redirects(self):
+        self.response.status = 302
+        self.response.headers["Location"] = "http://example.invalid/"
+        with self.assertRaises(ValueError):
+            lab.fetch_status(self.base, "ce", admin="synthetic")
+        self.conn.request.assert_called_once()
+        self.conn.close.assert_called_once()
+
     def test_ce_projects_are_checked_then_discarded(self):
         self.response.read.return_value = b'[{"name":"private"}]'
         self.assertEqual(lab.check_application(self.base, "ce"), {"projects": True})

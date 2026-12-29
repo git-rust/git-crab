@@ -15,7 +15,7 @@ import lab_driver as driver
 import compare
 import lab
 from test_compare import copy_witness
-from test_runtime_probe import receipt
+from test_runtime_probe import receipt, worker_receipt
 
 
 CID = "b" * 64
@@ -96,7 +96,7 @@ class Laboratory(unittest.TestCase):
                     runs[name] = dict(started=True, phase=phase, cases=dict.fromkeys(cases[phase], response),
                                       metrics=dict(samples=100, failures=0))
                     if phase == "seed":
-                        runs[name]["runtime"] = receipt(name)
+                        runs[name]["runtime"] = dict(receipt(name), workers=worker_receipt(name))
                     if phase == "replay":
                         runs[name]["witness"] = copy_witness(name)
             runs["C"]["probes"] = dict(read=["transaction completed"], write=["transaction completed"])
@@ -248,7 +248,7 @@ class Fixture(Laboratory):
                     self.assertIn("incomplete_evidence", status["blockers"])
 
     def test_passing_report_requires_both_origin_probes(self):
-        for mutation in ("omit", "swap", "worker", "history", "cluster", "server"):
+        for mutation in ("omit", "swap", "worker", "history", "cluster", "server", "stale", "empty"):
             def edited(*args):
                 self.child(*args)
                 path = self.out / "db_swap" / "results.json"
@@ -260,6 +260,10 @@ class Fixture(Laboratory):
                     runs["rust"]["runtime"]["postgres"]["cluster_sha256"] = "1"*64
                 elif mutation == "server":
                     runs["rust"]["runtime"]["postgres"]["server_version_num"] = 170004
+                elif mutation == "stale":
+                    runs["rust"]["runtime"]["workers"]["heartbeats"]["mail"] = 61
+                elif mutation == "empty":
+                    del runs["ce"]["runtime"]["workers"]
                 elif mutation == "history":
                     runs["rust"]["runtime"]["postgres"]["sqlx_sha256"] = "1"*64
                 elif mutation == "swap":
