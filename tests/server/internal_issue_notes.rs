@@ -280,19 +280,25 @@ fn preserves_private_issue_history_and_commit_closures_across_replay_and_restore
                 "close_after_error_tracking_resolve":false,"close_auto_resolve_prometheus_alert":false
             })
         };
-        let ordinary = |offset: i64, address: &str, body: &str| {
+        // On beta the lowest CE note ID has the latest timestamp.
+        let latest = if name == "beta" {
+            "2026-01-01T04:05:07Z"
+        } else {
+            date
+        };
+        let ordinary = |offset: i64, address: &str, body: &str, stamp: &str| {
             json!({"id":id+offset,"project_id":project,"author_id":1,"noteable_id":id,
                 "noteable_type":"Issue","discussion_id":address.repeat(40),"system":false,
-                "internal":false,"created_at":date,"updated_at":date,"note":body})
+                "internal":false,"created_at":stamp,"updated_at":stamp,"note":body})
         };
         let data = json!({
             "id":id,"iid":7,"project_id":project,"title":name,"author_id":1,"state":"closed",
-            "confidential":true,"created_at":date,"updated_at":date,"closed_at":date,"closed_by_id":2,
-            "notes":[ordinary(3,"b","Before"),
+            "confidential":true,"created_at":date,"updated_at":latest,"closed_at":date,"closed_by_id":2,
+            "notes":[ordinary(3,"b","Before",latest),
                 {"id":id+4,"project_id":project,"author_id":2,"noteable_id":id,"noteable_type":"Issue",
                 "type":"DiscussionNote","discussion_id":"a".repeat(40),"resolved_at":date,"resolved_by_id":1,
                 "system":false,"internal":true,"created_at":date,"updated_at":date,"note":format!("{name} internal")},
-                ordinary(5,"c","After")],
+                ordinary(5,"c","After",date)],
             "resource_state_events":[event(3,2,"closed",sha.clone()),event(1,1,"closed",Value::Null),
                 event(2,2,"reopened",Value::Null),event(5,2,"closed",json!("ambiguous")),
                 event(6,1,"reopened",Value::Null),event(7,2,"closed",Value::Null)]
@@ -373,11 +379,19 @@ fn preserves_private_issue_history_and_commit_closures_across_replay_and_restore
                 assert_eq!(internal["author"]["username"], "reviewer");
                 assert_eq!(internal["resolved"], true);
                 assert_eq!(internal["resolved_by"]["username"], "owner");
-                for query in ["sort=asc&page=2", "sort=desc&page=3&order_by=updated_at"] {
+                for query in ["sort=asc&page=2", "page=3", "order_by=created_at&page=3"] {
                     let page = api.get(&format!("{notes}?per_page=1&{query}"));
                     assert_eq!(page, json!([internal]));
                 }
-                let page = api.get(&format!("{discussions}?per_page=1&page=2"));
+                let (edited, thread) = if fixture.name == "beta" {
+                    (4, 1)
+                } else {
+                    (3, 2)
+                };
+                let by_edit = format!("{notes}?order_by=updated_at&per_page=1&page={edited}");
+                let page = api.get(&by_edit);
+                assert_eq!(page, json!([internal]));
+                let page = api.get(&format!("{discussions}?per_page=1&page={thread}"));
                 assert_eq!(page[0]["id"], "a".repeat(40));
                 assert_eq!(page[0]["notes"][0]["id"], fixture.note_id);
                 assert_eq!(page[0]["notes"][0]["noteable_id"], fixture.issue_id);
