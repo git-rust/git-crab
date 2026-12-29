@@ -135,3 +135,23 @@ this intentionally wrong actor. Expect exit 1 and
 `restart.verify.git_access.0.reporter`. A missing selector, another Git
 access difference or a failed control read blocks the control with exit 2.
 All unrelated journey differences remain visible.
+
+## Reconcile event pages across a lost response
+
+Run the handoff with `--event-pages --disconnect-transfer --lfs --git-access`.
+Repeat with a fresh output path and `--fault repeat-event-page`. The focused
+offline suite is `python3 scripts/compat.py run compat.benchmark.test_rename_events`.
+
+At each checkpoint, request single-event pages in ascending and descending
+order, including the empty third page. Bind both pushes to the IDs from
+the unpaginated history, the owner, the original project and the exact
+branch and commit boundaries. This adds 24 W06 reads of the existing
+project events route without adding votes. The pinned CE source declares
+the sort and pagination options in `lib/api/project_events.rb`.
+
+The control requests the first ascending page again in place of the
+second after restart. Check that both real responses carry the same event.
+Expect exit 1, `event_pages_control_matched=true` and a single new
+`event` difference on `restart.verify.event_pages.asc.2`. A missing page
+or unrelated event failure invalidates the control with exit 2. Keep
+unrelated redirect differences in both runs.

@@ -18,6 +18,7 @@ import rename as p
 import rename_access
 import rename_clients as transport
 import rename_data as c
+import rename_events
 import rest
 import rest_client as client
 import rest_local as local
@@ -141,6 +142,8 @@ def summarize(output):
 
 def verify_stage(journey, output, prefix, index):
     journey.verify(prefix, index)
+    if output.get("event_pages"):
+        rename_events.observe(journey, output["control"] == "repeat-event-page")
     if output["git_access"]:
         rename_access.observe(journey, output["control"] == "wrong-git-actor")
 
@@ -208,6 +211,12 @@ def run(output, binary):
                         journey.client = transport.Client(origin, tokens, root)
                     verify_stage(journey, output, stage + ".verify", 2)
                 ledger.require(child.poll() is not None, "child alive")
+    if output["event_pages"]:
+        output["stage"] = "event_pages_check"
+        fault = output["control"] == "repeat-event-page"
+        rename_events.check(output["steps"], fault)
+        if fault:
+            output["event_pages_control_matched"] = True
     if output["git_access"]:
         output["stage"] = "git_access_check"
         fault = output["control"] == "wrong-git-actor"
@@ -243,10 +252,13 @@ def main():
     parser.add_argument(
         "--lfs", action="store_true", help="fetch the source and fork objects with Git LFS"
     )
+    parser.add_argument("--event-pages", action="store_true", help="check push event pagination in both orders")
     parser.add_argument("--git-access", action="store_true", help="read each Git alias with the inherited roles")
     parser.add_argument("--disconnect-transfer", action="store_true", help="close the socket before reading status")
-    parser.add_argument("--fault", choices=("none", "wrong-fork-lfs", "wrong-transfer-readback", "wrong-git-actor"), default="none")
+    parser.add_argument("--fault", choices=("none", "wrong-fork-lfs", "wrong-transfer-readback", "wrong-git-actor", "repeat-event-page"), default="none")
     args = parser.parse_args()
+    if args.fault == "repeat-event-page" and not args.event_pages:
+        parser.error("--fault repeat-event-page requires --event-pages")
     if args.fault == "wrong-transfer-readback" and not args.disconnect_transfer:
         parser.error("--fault wrong-transfer-readback requires --disconnect-transfer")
     if args.fault == "wrong-git-actor" and not args.git_access:
@@ -272,6 +284,7 @@ def main():
         component_votes=0,
         with_lfs=args.lfs,
         git_access=args.git_access,
+        event_pages=args.event_pages,
         disconnect_transfer=args.disconnect_transfer,
         control=args.fault,
         blocked_legs=list(ledger.LEGS),
