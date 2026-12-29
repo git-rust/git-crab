@@ -223,6 +223,28 @@ pub(super) fn graphql_error(error: WebError) -> Error {
     }
 }
 
+#[derive(Clone, Copy)]
+struct IssueId(i64);
+
+#[Scalar(name = "IssueID")]
+impl ScalarType for IssueId {
+    fn parse(value: Value) -> InputValueResult<Self> {
+        let Value::String(value) = value else {
+            return Err(InputValueError::expected_type(value));
+        };
+        value
+            .strip_prefix("gid://gitlab/Issue/")
+            .and_then(|id| id.parse().ok())
+            .filter(|id| *id > 0)
+            .map(Self)
+            .ok_or_else(|| InputValueError::custom("Invalid issue ID"))
+    }
+
+    fn to_value(&self) -> Value {
+        Value::String(format!("gid://gitlab/Issue/{}", self.0))
+    }
+}
+
 #[derive(SimpleObject)]
 struct GroupConnection {
     count: i64,
@@ -686,6 +708,14 @@ impl Query {
         full_path: ID,
     ) -> Result<Option<sidebar::Namespace>> {
         sidebar::project(ctx, &full_path).await
+    }
+
+    async fn issue(
+        &self,
+        ctx: &Context<'_>,
+        id: IssueId,
+    ) -> Result<Option<boards::label_lists::cards::Card>> {
+        boards::label_lists::cards::by_id(ctx, id.0).await
     }
 
     async fn work_item(

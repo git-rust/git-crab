@@ -781,3 +781,75 @@ fn direct_project_members_can_read_group_paths_without_admin_rights() {
     );
     assert_eq!(lookup(&reporter), hidden);
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn root_issue_matches_project_lookup_before_and_after_a_note() {
+    use super::deploy_keys::{api, auth_for};
+    let root = tempfile::tempdir().expect("tempdir");
+    let db = Postgres::start(root.path());
+    let owner = auth_for(&db, "issueowner");
+    let peer = auth_for(&db, "issuepeer");
+    let (_app, base) = serve(db.forge(), root.path());
+    let project = api(
+        &base,
+        "/api/v4/projects",
+        &owner,
+        "POST",
+        Some(json!({"name":"sample","path":"sample","visibility":"private"})),
+        201,
+    );
+    let route = format!("/api/v4/projects/{}/issues", project["id"]);
+    let issue = api(
+        &base,
+        &route,
+        &owner,
+        "POST",
+        Some(json!({"title":"Verify participants"})),
+        201,
+    );
+    let scoped = api(
+        &base,
+        "/api/graphql",
+        &owner,
+        "POST",
+        Some(
+            json!({"query":r#"{project(fullPath:"issueowner/sample"){issue(iid:"1"){id iid title}}}"#}),
+        ),
+        200,
+    );
+    let expected = &scoped["data"]["project"]["issue"];
+    assert_eq!(expected["title"], issue["title"], "{scoped}");
+    let query = json!({"query":format!("query($id:IssueID!){{ issue(id:$id){{id iid title}} literal:issue(id:{}){{id iid title}} }}",expected["id"]),"variables":{"id":expected["id"]}});
+    for after_note in [false, true] {
+        if after_note {
+            api(
+                &base,
+                &format!("{route}/1/notes"),
+                &owner,
+                "POST",
+                Some(json!({"body":"A note"})),
+                201,
+            );
+        }
+        let response = api(
+            &base,
+            "/api/graphql",
+            &owner,
+            "POST",
+            Some(query.clone()),
+            200,
+        );
+        assert!(response.get("errors").is_none(), "{response}");
+        assert_eq!(
+            response["data"],
+            json!({"issue":expected,"literal":expected})
+        );
+    }
+    let hidden = api(&base, "/api/graphql", &peer, "POST", Some(query), 200);
+    assert_eq!(
+        hidden["data"],
+        json!({"issue":null,"literal":null}),
+        "{hidden}"
+    );
+}
