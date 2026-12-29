@@ -564,3 +564,28 @@ on invalid inputs separately from the status. These expectations and
 pagination headers require confirmation against running CE. Review
 `route_gaps` by phase and role and check the separate restart comparison.
 No paired leg receives credit here.
+
+## Task integrations and service aliases
+
+Select `--task-integrations` in both `rest_local.py` and
+`rest_tag_bindings.py`. Run the offline controls with
+`python3 -B scripts/compat.py run compat.benchmark.test_rest_integrations --timeout 90`.
+
+Use an empty private project inside a private group. The owner configures
+Asana, Assembla and Pivotal Tracker, updates the project settings through
+the legacy services alias, disables selected settings and restores Asana
+inheritance. All keys are synthetic. Do not push commits or trigger
+deliveries to these integrations. Check each of the 18 method and path
+keys as owner, Reporter, outsider and anonymous. Repeat the last 48
+reads after process restart. The capture retains projected checks only.
+
+The CE list schema references `integration.json` with additional properties
+forbidden. The CE list entity omits the optional vulnerability flag. The
+detail and update handlers use the extended entity with `properties`.
+Check its one public option separately and reject leaked credentials.
+The update service sets `inherit_from_id` on the existing project row
+and propagates the parent settings. Compare the immediate restore response
+and subsequent reads separately. Both project paths must keep the original
+project integration ID, distinct from the group ID. Review the individual
+`route_gaps` and compare the restart snapshot even on a failed response
+check. These source-derived expectations still need live CE verification.
