@@ -31,6 +31,11 @@ FILES = {
 PROJECTS = "spec/requests/api/projects_spec.rb"
 GIT_HTTP = "spec/requests/git_http_spec.rb"
 RULES = {
+    "pipeline_api": ("lib/api/ci/pipelines.rb", 129, ".execute(:api, ignore_skip_ci: true"),
+    "pipeline_lookup": ("lib/api/ci/pipelines.rb", 507, "user_project.all_pipelines.find(params[:pipeline_id])"),
+    "pipeline_jobs": ("lib/api/ci/pipelines.rb", 221, "user_project.all_pipelines.find(params[:pipeline_id])"),
+    "job_project": ("lib/api/helpers.rb", 422, "user_project.builds.find(id.to_i)"),
+    "job_detail": ("lib/api/ci/jobs.rb", 95, "find_build!(params[:job_id])"),
     "issue_iid": ("lib/api/helpers.rb", 399, "find_by!(iid: iid)"),
     "issue_project": ("lib/api/helpers.rb", 397, "project_id: project.id"),
     "search_project": ("lib/api/search.rb", 382, "project_id: user_project.id"),
@@ -146,6 +151,10 @@ ROUTES = {
     "home": "GET /projects/:id/wikis/:slug",
     "fork": "POST /projects/:id/fork",
     "forks": "GET /projects/:id/forks",
+    "pipeline_create": contract.ROUTES["api"],
+    "pipeline": contract.ROUTES["detail"],
+    "pipeline_jobs": contract.ROUTES["jobs"],
+    "job": "GET /projects/:id/jobs/:job_id",
     "jobs": "GET /projects/:id/jobs",
     "pipelines": "GET /projects/:id/pipelines",
     "events": "GET /projects/:id/events",
