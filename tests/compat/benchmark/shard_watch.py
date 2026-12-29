@@ -62,12 +62,46 @@ def receive(folder, plan, wave, status, end):
             time.sleep(min(100_000_000, remaining) / SECOND)
 
 
-def collect(out, run, scope, profile, bindings, *, parallel, trusted):
+def schedule(out, run, scope, profile, bindings, parallel, trusted):
     plan = shards.schedule(run, scope, profile, bindings, parallel=parallel)
     ledger.require(plan["full"] and plan["waves"] and shards.digest(plan) == trusted, "changed schedule")
     ledger.require(not any(job["dedicated"] for wave in plan["waves"] for job in wave),
                    "capacity requires a dedicated runner")
     ledger.require(not out.resolve().is_relative_to(ledger.ROOT), "private output required")
+    return plan
+
+
+def tickets(out, plan, trusted):
+    for i, wave in enumerate(plan["waves"], 1):
+        expected = dict(schedule_sha256=trusted, wave=i, jobs=wave)
+        ledger.require(ledger.read_file(out, f"wave-{i}.json") == ledger.encode(expected), "changed wave ticket")
+
+
+def verify(out, run, scope, profile, bindings, *, parallel, trusted, status_sha256):
+    """Reopen a stopped collector's private spool using a separately saved status pin."""
+    plan = schedule(out, run, scope, profile, bindings, parallel, trusted)
+    ledger.hexadecimal(status_sha256)
+    ledger.require(out.is_dir() and not out.is_symlink(), "missing or indirect spool")
+    count = len(plan["waves"])
+    names = {"incoming", "ledger", "status.json"} | {f"wave-{i}.json" for i in range(1, count+1)}
+    ledger.require({path.name for path in out.iterdir()} == names, "unexpected spool contents")
+    raw = ledger.read_file(out, "status.json")
+    ledger.require(ledger.digest(raw) == status_sha256, "different collector status")
+    receipt = ledger.decode(raw)["receipt"]
+    tickets(out, plan, trusted)
+    missing, batches, hashes = shard_retention.deliveries(out / "incoming", plan, trusted)
+    expected = dict(state="collected", schedule_sha256=trusted, wave=count, pending=[], deliveries=hashes,
+                    receipt=receipt, release=False, behavioral_passes=0)
+    ledger.require(not missing and raw == ledger.encode(expected), "inconsistent collection status")
+    directory = out / "ledger"
+    measured = ledger.verify(directory, receipt)
+    ledger.require(ledger.encode(measured[:3]) == ledger.encode([run, scope, profile]), "different ledger inputs")
+    shard_retention.check_ledger(directory, run, profile, batches)
+    return expected
+
+
+def collect(out, run, scope, profile, bindings, *, parallel, trusted):
+    plan = schedule(out, run, scope, profile, bindings, parallel, trusted)
     out.mkdir(mode=0o700)
     folder = out / "incoming"
     status = dict(state="invalid", schedule_sha256=trusted, wave=0, pending=[], deliveries={},
@@ -78,6 +112,7 @@ def collect(out, run, scope, profile, bindings, *, parallel, trusted):
         for index, wave in enumerate(plan["waves"], 1):
             status["wave"] = index
             receive(folder, plan, wave, status, end)
+        tickets(out, plan, trusted)
         missing, batches, hashes = shard_retention.deliveries(folder, plan, trusted)
         ledger.require(not missing and hashes == status["deliveries"], "changed delivery")
         receipt = ledger.seal(out / "ledger", run, scope, profile, ingest.collect(run, profile, batches))
@@ -103,21 +138,28 @@ def main(argv=None):
         cli.add_argument("--" + name, type=Path, required=True)
     cli.add_argument("--parallel", type=int, required=True)
     cli.add_argument("--schedule-sha256", required=True)
+    cli.add_argument("--verify-status", help="verify a private collection against its separately saved status SHA-256")
     args = cli.parse_args(argv)
     try:
         ledger.require(not args.out.resolve().is_relative_to(args.scope.resolve()), "output inside inventory")
         profile = ingest.read(args.profile)
         scope = ledger.check_inventory(args.scope, profile)
-        result = collect(args.out, ingest.read(args.run), scope, profile, ingest.read(args.bindings),
-                         parallel=args.parallel, trusted=args.schedule_sha256)
+        inputs = args.out, ingest.read(args.run), scope, profile, ingest.read(args.bindings)
+        if args.verify_status is None:
+            result = collect(*inputs, parallel=args.parallel, trusted=args.schedule_sha256)
+        else:
+            result = verify(*inputs, parallel=args.parallel, trusted=args.schedule_sha256,
+                            status_sha256=args.verify_status)
     except KeyboardInterrupt:
-        print("Collection interrupted. Stop the owned workers.", file=sys.stderr)
+        print("Verification interrupted." if args.verify_status is not None else
+              "Collection interrupted. Stop the owned workers.", file=sys.stderr)
         return 130
     except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
         print("Collection blocked. Check the private schedule and deliveries.", file=sys.stderr)
         return 2
     print(ledger.encode(dict(waves=result["wave"], deliveries=len(result["deliveries"]),
-                             receipt=result["receipt"], release=False)).decode().strip())
+                             receipt=result["receipt"], release=False, status_sha256=ledger.digest(ledger.encode(result)),
+                             verified=args.verify_status is not None)).decode().strip())
     return 0
 
 
