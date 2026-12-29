@@ -64,3 +64,29 @@ The other 81 files with multiple IDs and 26 without example IDs do not
 receive a target. Review the proposed owner and source for each link before
 recompiling. The links do not remove an example, assign a behavioral
 scenario or grant credit for any leg.
+
+## Review a spec that declares several examples
+
+Add `--multi` together with `--gem-cache "$GEM_CACHE"` to both the write
+and verify commands. Use an unmodified F01 draft and a fresh destination.
+The previous single-example mode keeps its original output. Static parsing
+alone cannot authorize a group.
+
+Each eligible file produces one review with `targets`, a sorted list of
+distinct `["qa", id]` pairs. Each ID must be a required T01 key with the
+same source path, blob, domain and all six legs. The source must have no
+prior review or scenario binding. A file with mixed owners stays pending.
+The native source report records definition and inclusion sites for every
+ID, including parameterized contexts that share a definition line.
+
+Rebuild the draft and inspect the row diff before using the proposal.
+The compiler and the public inventory both compare each link with the
+complete set of declarations from that spec. A singleton cannot stand in
+for a larger set. The private audit retains all keys. In `nonvoting.csv`
+the target column holds one or more space-separated aliases in declaration
+ID order. A file still contributes just one nonvoting row.
+
+The pinned source declares 237 examples in 81 multi-example files. Together
+with the 131 singletons that accounts for all 368 IDs. The other 26 QA source
+files have no declaration of their own and need separate review. Registration
+does not exercise the product or change any scenario, profile or paired vote.

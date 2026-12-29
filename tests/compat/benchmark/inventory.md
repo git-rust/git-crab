@@ -380,6 +380,8 @@ Pass a private UTF-8 JSON Lines file with `--reviews`. One object may update eac
 {"kind":"ce_app","id":"app/serializers/README.md","disposition":"support","reason":"Documentation for serializers","review":"#853"}
 ```
 
+[Multi-example QA files](qa_source_links.md#review-a-spec-that-declares-several-examples) may use `targets` in place of `target`. This form requires all sibling ID pairs, in sorted order, with the same source, blob and owner. Each required QA key keeps its own legs and bindings. The file receives no behavioral vote.
+
 The example project model link illustrates how to track a source obligation. A single detail request cannot establish parity for the model. Promote independent actions to their own cases. Files and lexical declarations initially have `needs_review` and no required legs. Repository markers such as `.keep` have `support`. A linked row needs an existing required target, while a manual support decision needs a reason and a review reference. Neither creates additional behavioral cases. A required contract cannot be demoted to support. Required cases cover A, B, C, converted forward, converted reverse and rollback on isolated installations.
 
 T01–T05 route drivers. W01–W11 route product domains, including W07R for Runner jobs and W08O for OCI. D01–D07 route storage work. A W11 fallback marked `unclassified` blocks approval even after a reviewer sets `disposition` to `required` and supplies all scenario bindings. Set `domain` explicitly to confirm W11 or choose another owner. Owners can supply a domain and, when established, a candidate source anchor and a static implementation state of `absent`, `partial` or `needs_tests`.

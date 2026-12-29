@@ -188,6 +188,36 @@ def blockers(row):
     return failed
 
 
+def link_targets(row):
+    """Keep the original single-key format and allow complete T01 groups only."""
+    group = "targets" in row
+    if group and ("target" in row or row["kind"] != "ce_qa_file" or row["suite"] != "T01"):
+        raise ValueError("unexpected QA group")
+    targets = row["targets"] if group else [row.get("target")]
+    if not isinstance(targets, list) or not all(
+        isinstance(pair, list) and len(pair) == 2 and all(isinstance(s, str) and s for s in pair)
+        for pair in targets
+    ):
+        raise ValueError("expected target [kind,id]")
+    if group and (len(targets) < 2 or any(k != "qa" for k, _ in targets)
+                  or targets != sorted(targets) or len({name for _, name in targets}) != len(targets)):
+        raise ValueError("invalid QA group")
+    return targets
+
+
+def qa_link_matches(source, examples):
+    """Compare against every required sibling, including for a single target."""
+    path = source["id"]
+    expected = [["qa", row["id"]] for row in sorted(examples, key=lambda row: row["id"])]
+    return (link_targets(source) == expected and source["ce_source"] == path + "#L1"
+            and source["suite"] == "T01" and bool(source.get("ce_blob"))
+            and all(row["disposition"] == "required" and row["suite"] == "T01"
+                    and row["id"].partition("[")[0] == "./" + path.removeprefix("qa/")
+                    and row["ce_blob"] == source["ce_blob"] and row["domain"] == source["domain"]
+                    and row["ce_source"] == source["ce_source"] and row["required_legs"] == LEGS
+                    and row["exclusion"] is None for row in examples))
+
+
 def review(row, updates, entries):
     allowed = {
         "domain",
@@ -205,6 +235,7 @@ def review(row, updates, entries):
         "review",
         "reason",
         "target",
+        "targets",
     }
     if set(updates) - allowed:
         raise ValueError("invalid review fields")
@@ -248,14 +279,8 @@ def review(row, updates, entries):
     elif {"reason", "review"} & updates.keys():
         raise ValueError("orphan review metadata")
     if state == "linked":
-        target = updates.get("target")
-        if (
-            not isinstance(target, list)
-            or len(target) != 2
-            or not all(isinstance(s, str) and s for s in target)
-        ):
-            raise ValueError("expected target [kind,id]")
-    elif "target" in updates:
+        link_targets(row | updates)
+    elif {"target", "targets"} & updates.keys():
         raise ValueError("unexpected link")
     if state != "required" and updates.keys() & {
         "scenario_ids",
@@ -365,6 +390,7 @@ def freeze(target, rows, revision, inputs):
     links = Counter()
     documents = []
     operations = defaultdict(list)
+    qa_files, examples = [], defaultdict(list)
     digest = hashlib.sha256()
     seen = set()
     with (target / "inventory.jsonl").open("xb") as stream:
@@ -375,13 +401,17 @@ def freeze(target, rows, revision, inputs):
             counts[row["kind"]] += 1
             state = row["disposition"]
             dispositions[state] += 1
+            if row["kind"] == "qa":
+                examples[row["ce_source"].partition("#")[0]].append(row)
             if state == "required":
                 required.add(key(row))
                 if row["kind"] == "graphql_operations":
                     path = row["ce_source"].partition("#")[0]
                     operations[path].append(row)
             elif state == "linked":
-                if (
+                if row["kind"] == "ce_qa_file":
+                    qa_files.append(row)
+                elif (
                     row["kind"] in {"ce_frontend", "ce_graphql"}
                     and row["id"].endswith(".graphql")
                     and row["target"][0] == "graphql_operations"
@@ -398,6 +428,9 @@ def freeze(target, rows, revision, inputs):
     for target_key, amount in links.items():
         if target_key not in required:
             failures["broken_link"] += amount
+    for source in qa_files:
+        if not qa_link_matches(source, examples[source["id"]]):
+            failures["broken_link"] += 1
     for source in documents:
         declared = operations[source["id"]]
         if (

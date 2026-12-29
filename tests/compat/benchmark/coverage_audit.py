@@ -194,7 +194,11 @@ def assess(row, index, ce_source):
         item["proof"] = exclusion(row, ce_source)
         return item
     if row["disposition"] == "linked":
-        item["target"] = row["target"]
+        targets = inventory.link_targets(row)
+        if len(targets) == 1:
+            item["target"] = targets[0]
+        else:
+            item["targets"] = targets
         blockers.append("unverified_link")
     if row["disposition"] == "support":
         blockers.append("metadata_only")
