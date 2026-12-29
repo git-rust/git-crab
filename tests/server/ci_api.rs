@@ -1378,3 +1378,57 @@ fn invalid_yaml_persists_failed_automatic_merge_request_pipelines() {
         owner.expect("POST", &list, Some(json!({})), 400);
     });
 }
+
+fn delete_unmodified(api: Api<'_>, path: &str, date: &str) -> u16 {
+    super::request(
+        api.base,
+        path,
+        &[
+            "--header",
+            &api.user.private,
+            "-X",
+            "DELETE",
+            "--header",
+            &format!("If-Unmodified-Since: {date}"),
+        ],
+    )
+    .0
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn deleting_a_trigger_respects_the_last_update_across_restarts() {
+    project_with_server("", |owner, _, p, db, root, app| {
+        let collection = format!("{p}/triggers");
+        let trigger = owner.post(&collection, json!({"description":"original"}));
+        let path = format!("{collection}/{}", trigger["id"]);
+        owner.put(&path, json!({"description":"updated"}));
+        let verify = |api: Api<'_>| {
+            assert_eq!(api.get(&path)["description"], "updated");
+            let list = api.get(&collection);
+            assert_eq!(list[0]["id"], trigger["id"]);
+            assert_eq!(list[0]["description"], "updated");
+        };
+        assert_eq!(
+            delete_unmodified(owner, &path, "Sat, 01 Jan 2000 00:00:00 GMT"),
+            412
+        );
+        verify(owner);
+        drop(app);
+        let (_app, restarted) = serve(db.forge(), root);
+        let owner = Api::new(&restarted, owner.user);
+        verify(owner);
+        assert_eq!(
+            delete_unmodified(owner, &path, "Sun, 01 Jan 2040 00:00:00 GMT"),
+            204
+        );
+        owner.expect("GET", &path, None, 404);
+        let other = owner.post(&collection, json!({"description":"other"}));
+        owner.expect(
+            "DELETE",
+            &format!("{collection}/{}", other["id"]),
+            None,
+            204,
+        );
+    });
+}
