@@ -39,6 +39,7 @@ source_sql -d template1 -c 'CREATE DATABASE late_copy TEMPLATE template0'
 pg_dump --no-owner --no-acl -d late_state | source_sql -d late_copy >/dev/null
 export PGDATABASE=late_copy
 source_sql -f tools/e8/test-late-indexes.sql
+source_sql -f tools/e8/test-issue-times.sql >/dev/null
 for bad_index in 'DROP INDEX pending_removals_due' \
     'DROP INDEX reviews_project_author; CREATE INDEX reviews_project_author ON reviews(author,project_id)' \
     "DROP INDEX delivery_effects_uncertain; CREATE INDEX delivery_effects_uncertain

@@ -5,11 +5,12 @@ SET search_path = pg_temp;
 SET TIME ZONE 'Asia/Tokyo';
 CREATE TEMP TABLE users(id bigint, username text);
 INSERT INTO users VALUES (7, 'owner');
-CREATE TEMP TABLE issues(id bigint, namespace_id bigint, author_id bigint, created_at timestamp, updated_at timestamp);
-INSERT INTO issues VALUES
-    (41, 12, 7, '2026-03-01', '2026-03-01'),
-    (42, 12, 7, '2026-03-02', '2026-03-02'),
-    (43, 13, 7, '2026-03-03', '2026-03-03');
+CREATE TEMP TABLE issues(id bigint, namespace_id bigint, author_id bigint, created_at timestamp, updated_at timestamp,
+    project_id bigint, iid integer, state_id smallint DEFAULT 1 NOT NULL, closed_at timestamptz, closed_by_id bigint);
+INSERT INTO issues(id,namespace_id,author_id,created_at,updated_at,project_id,iid) VALUES
+    (41, 12, 7, '2026-03-01', '2026-03-01', 8, 1),
+    (42, 12, 7, '2026-03-02', '2026-03-02', 8, 2),
+    (43, 13, 7, '2026-03-03', '2026-03-03', 9, 1);
 CREATE TEMP TABLE resource_state_events(issue_id bigint, namespace_id bigint, user_id bigint, state integer, created_at timestamp);
 CREATE TEMP TABLE notes(id bigint, noteable_id bigint, noteable_type text, author_id bigint, system boolean,
                         created_at timestamp, updated_at timestamp);
@@ -41,3 +42,15 @@ BEGIN
         WHERE updated_at=timestamp '2026-01-01 01:01:00.123456' + (id-40)*interval '1 second')<>3
     THEN RAISE EXCEPTION 'Reverse recovery lost issue updated_at'; END IF;
 END $$;
+
+-- The same query must retain all three identities after replay and reject
+-- each independent closure signal without relying on a timestamp change.
+\ir reverse/issue-times.sql
+SELECT true AS all_open_after_replay WHERE :ROW_COUNT=3
+\gset
+UPDATE issues SET state_id=2 WHERE id=43;
+UPDATE issues SET closed_at='2026-03-04 00:00:00+00' WHERE id=41;
+UPDATE issues SET closed_by_id=7 WHERE id=42;
+\ir reverse/issue-times.sql
+SELECT true AS refused_closure_drift WHERE :ROW_COUNT=0
+\gset

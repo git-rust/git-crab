@@ -70,12 +70,7 @@ pushes=$(source_sql -c 'SELECT count(*) FROM push_events')
 [[ $(target_sql -c 'SELECT count(*) FROM issues') == 3 ]]
 # Check source timestamps after the real restart, independent of receipt fields.
 source_sql -c "SELECT id, to_char(updated_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS.US') FROM issues ORDER BY id" >issue-times
-target_sql -v issues="$(<issue-map)" <<'SQL' | cmp issue-times -
-SELECT m.source, to_char(i.updated_at,'YYYY-MM-DD HH24:MI:SS.US')
-FROM json_to_recordset(:'issues'::json) m(source bigint, target bigint, project_id bigint, iid bigint)
-JOIN issues i ON i.id=m.target AND i.iid=m.iid AND i.project_id=m.project_id
-ORDER BY m.source;
-SQL
+target_sql -v issues="$(<issue-map)" < "$base/issue-times.sql" | cmp issue-times -
 [[ $(target_sql -c 'SELECT NOT EXISTS (SELECT FROM release_links)') == t ]]
 [[ $(target_sql -c 'SELECT NOT EXISTS (SELECT FROM ci_group_variables)
     AND NOT EXISTS (SELECT FROM ci_variables)
