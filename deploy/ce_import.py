@@ -200,13 +200,14 @@ def close_by_commit(owner, issue, admin, wait_for):
     return wait_for(recorded, "CE commit closure event")
 
 
-def check_outsider(base, owner, admin, actor, paths):
+def check_outsider(base, owner, admin, actor, paths, *, tagged_only=False):
     """Use a separate read-only identity after the account snapshots are complete."""
     from ce_package_import import api, request
 
     require(re.fullmatch(r"http://127\.0\.0\.1:[0-9]+", base))
     # Three endpoints per issue, six per unretained MR and ten on the tagged control.
-    require(len(paths) == len(set(paths)) == 28 and all(p.startswith("/projects/") for p in paths))
+    require(len(paths) == len(set(paths)) == (10 if tagged_only else 28)
+            and all(p.startswith("/projects/") for p in paths))
     name = "reviewoutside"
     user = api(base, owner, "/api/v4/users", "POST", {
         "username": name, "name": "Review outsider", "email": name + "@example.invalid",
@@ -357,30 +358,37 @@ def evidence(output):
             "active_restored": "active-restored" in markers}
 
 
+TAGGED = {"projects": 1, "closed_reviews": 1, "retained_tags": 2, "versions": 2, "resolved_diff_threads": 1,
+          "diff_notes": 2, "historical_approvals": 1, "replays": 2, "restored_before_replay_verified": True,
+          "manual_closure_events": 1, "missing_version_rejected": True, "changed_older_patch_rejected": True,
+          "ambiguous_closure_rejected": True, "unmapped_actor_rejected": True}
+
+
 def check_report(result, denied):
     """Require the issue rehearsal, two restored versions and four classified blockers."""
     require(type(denied) is int and denied == 28)
     require(isinstance(result, dict) and {"tagged_control", "blocked_control"} <= result.keys())
     totals = {key: value for key, value in result.items() if key not in ("tagged_control", "blocked_control")}
     expected = {"confirmed": 10, "expected": 10, "skipped": 0, "active_restored": True}
-    tagged = {"projects": 1, "closed_reviews": 1, "retained_tags": 2, "versions": 2, "resolved_diff_threads": 1,
-              "diff_notes": 2, "historical_approvals": 1, "replays": 2, "restored_before_replay_verified": True,
-              "manual_closure_events": 1, "missing_version_rejected": True, "changed_older_patch_rejected": True,
-              "ambiguous_closure_rejected": True, "unmapped_actor_rejected": True}
     blocked = {"local_missing_heads": 2, "fork_missing_heads": 2, "rejected_previews": 4,
                "rejected_writes": 4, "failed_strict_audits": 4}
-    for actual, required in ((totals, expected), (result["tagged_control"], tagged),
+    for actual, required in ((totals, expected), (result["tagged_control"], TAGGED),
                              (result["blocked_control"], blocked)):
         # Python considers True, 1 and 1.0 equal. Keep counters and flags distinct.
         require(actual == required and all(type(actual[k]) is type(v) for k, v in required.items()))
 
 
-def target(directory, private):
+def target_env(directory, private):
     keys = ("PATH", "USER", "HOME", "LANG", "CARGO_HOME", "RUSTUP_HOME", "CARGO_PROFILE_DEV_DEBUG",
             "CARGO_TARGET_DIR", "CARGO_INCREMENTAL")
     env = {key: private[key] for key in keys if key in private}
     env.update(FORGE_BIN=str(BINARY), NO_PROXY="*", no_proxy="*", TMPDIR=str(directory),
                GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0")
+    return env
+
+
+def target(directory, private):
+    env = target_env(directory, private)
     result = run(sys.executable, "-B", "tests/import_accounts.py", "--ce-snapshot", directory / "active.ndjson",
                  env=env, timeout=300)
     require(result.strip() in ACCOUNT_PASS)
@@ -400,14 +408,18 @@ def digest():
         return file_digest(binary, "sha256").hexdigest()
 
 
-def exercise():
+def candidate():
     os.chdir(ROOT)
     revision = run("git", "rev-parse", "HEAD").strip()
     require(__debug__ and os.environ.get("GITHUB_REF") == "refs/heads/main"
             and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
             and os.environ.get("GITHUB_SHA") == revision and re.fullmatch("[a-f0-9]{40}", revision)
             and Path(os.environ["GITHUB_WORKSPACE"]).resolve() == ROOT and not run("git", "status", "--porcelain"))
-    binary = digest()
+    return revision, digest()
+
+
+def exercise():
+    revision, binary = candidate()
     with tempfile.TemporaryDirectory(prefix="ci-", dir="/tmp") as work:
         directory = Path(work)
         with disposable(peer=True, with_container=True) as (private, cid):
@@ -426,7 +438,8 @@ def exercise():
 def failure_sites(error):
     """Keep one call site per driver, without paths, source text or exception data."""
     drivers = {str(ROOT / "deploy" / name): name
-               for name in ("ce_import.py", "ce_review_history.py", "ce_review_control.py", "ce_review_blockers.py")}
+               for name in ("ce_import.py", "ce_review_history.py", "ce_review_control.py", "ce_review_blockers.py",
+                            "ce_external_review.py")}
     sites = {}
     for frame, line in traceback.walk_tb(error.__traceback__):
         name = drivers.get(frame.f_code.co_filename)

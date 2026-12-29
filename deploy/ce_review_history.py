@@ -94,7 +94,8 @@ def pushed_commits(git, base, head, author, *, stacked=False):
     return commits
 
 
-def verify_target(directory, run_git, origin, target, base, heads, *, source, retained, review_line, inventory):
+def verify_target(directory, run_git, origin, target, base, heads, *, source, retained, review_line, inventory,
+                  stored_externally=False):
     """Check the upstream after deletion, even when the proposal came from a fork."""
     sys.path.insert(0, str(VERSION_INVENTORY.parent))
     try:
@@ -105,7 +106,8 @@ def verify_target(directory, run_git, origin, target, base, heads, *, source, re
     # Compare the original SQL row with the approved refs, before export.
     expected_versions = json.loads(inventory, object_pairs_hook=check_review_heads.unique)
     project = target["id"]
-    checks, forks, reviews = check_review_heads.read_versions(project, [review_line], expected_versions)
+    checks, forks, reviews = check_review_heads.read_versions(
+        project, [review_line], expected_versions, stored_externally=stored_externally)
     review, = reviews.values()
     require(review["diff_notes"] == 2 and review["diff_threads"] == 1
             and len(checks) == 2 and not (retained and forks))
@@ -147,7 +149,7 @@ def check_remaining_refs(branches, tags, target, base, *, retained=None):
     require(branches[0]["name"] == target and branches[0]["commit"]["id"] == base)
 
 
-def check_versions(row, versions, details, base, heads, pushed):
+def check_versions(row, versions, details, base, heads, pushed, *, stored_externally=False):
     """Match the two CE version endpoints to the regular SQL versions and the Git pushes."""
     first, last = row["inline_diff_ids"]
     require(0 < first < last == row["latest_merge_request_diff_id"])
@@ -159,7 +161,7 @@ def check_versions(row, versions, details, base, heads, pushed):
     for saved, summary, detail, head, message, commits in zip(
             row["inline_diffs"], reversed(versions), reversed(details), heads, MESSAGES, pushed, strict=True):
         require(saved["project_id"] == row["target_project_id"] and saved["merge_request_id"] == row["id"]
-                and control.matches_id(saved["diff_type"], 1) and saved["stored_externally"] is False
+                and control.matches_id(saved["diff_type"], 1) and saved["stored_externally"] is stored_externally
                 and saved["state"] == "collected" and saved["real_size"] == "1"
                 and control.matches_id(saved["files_count"], 1)
                 and control.matches_id(saved["commits_count"], len(commits))
@@ -295,13 +297,14 @@ def fork_source(peer, parent, base, wait_for):
     return wait_for(ready, "private fork of the second project")
 
 
-def capture(directory, private, owner, peer, sql, project, actor, admin, *, fork=False, retained=False):
+def capture(directory, private, owner, peer, sql, project, actor, admin, *, fork=False, retained=False,
+            read_external=None):
     from ci_migration_drain import smoke, wait_for
 
     origin = private["FORGE_TEST_CE_URL"]
     require(re.fullmatch(r"http://127\.0\.0\.1:[0-9]+", origin))
     scope = f"/projects/{project}"
-    require(not (fork and retained))
+    require(not (fork and retained) and (read_external is None or retained))
     name = control.PROJECT if retained else ("source-second" if fork else "source-first")
     project_info = owner(scope)
     require(project_info["id"] == project and project_info["visibility"] == "private"
@@ -411,12 +414,15 @@ def capture(directory, private, owner, peer, sql, project, actor, admin, *, fork
             control.check_thread_notes(api, note_paths, discussion["notes"])
             check_approval(row, approvals[0], api(paths[-1]), admin, api is owner)
         require(api(versions) == listing and [api(endpoint) for endpoint in endpoints] == details)
-    check_versions(row, listing, details, base, heads, pushed)
+    if read_external is not None:
+        read_external(row, details)
+    check_versions(row, listing, details, base, heads, pushed, stored_externally=read_external is not None)
     if not retained:
         directory /= "blocked-fork" if fork else "blocked-local"
         directory.mkdir(mode=0o700)
     missing = verify_target(directory, run_git, origin, project_info, base, heads, source=source["id"],
-                            retained=retained, review_line=lines[0], inventory=inventory)
+                            retained=retained, review_line=lines[0], inventory=inventory,
+                            stored_externally=read_external is not None)
     control.save_versions(directory, listing)
     # Pin authenticated CE users and REST creation IDs independently of the prepared import.
     captured = dict(project=project, review=created["id"], iid=created["iid"], author=actor, reviewer=admin,

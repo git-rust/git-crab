@@ -252,7 +252,38 @@ def source_users(directory, row, *, blocked=False):
     return author, reviewer
 
 
-def target(directory, env, binary):
+def reject_external(manifest, row, audit, cli, load):
+    """Keep the MR and latest version throughout the older-blob controls."""
+    data = manifest.read_bytes()
+    first, last = data.splitlines(keepends=True)
+    require([json.loads(item)["version_id"] for item in (first, last)] == row["inline_diff_ids"])
+    older = manifest.parent / f"external-diff-{row['inline_diff_ids'][0]}.bin"
+    original = older.read_bytes()
+    changed = original.replace(b"First change", b"Other change")
+    require(original != changed and len(changed) == len(original))
+
+    def rejected_blob(message):
+        audit(row, "missing_or_invalid_external_diff_blob")
+        result = cli(*load, check=False)
+        require(result.returncode > 0 and message in result.stderr)
+
+    try:
+        manifest.write_bytes(last)
+        audit(row, "diff_version_set_differs")
+        manifest.write_bytes(data)
+        older.unlink()
+        rejected_blob(b"open external diff blob")
+        older.write_bytes(changed)
+        rejected_blob(b"external diff blob checksum mismatch")
+        supplied = json.loads(first) | {"sha256": sha256(changed).hexdigest()}
+        manifest.write_bytes(json.dumps(supplied).encode() + b"\n" + last)
+        audit(row, "diff_version_content_differs")
+    finally:
+        manifest.write_bytes(data)
+        older.write_bytes(original)
+
+
+def target(directory, env, binary, *, external=None):
     """Restore a private project independently of the issue rehearsal."""
     from ci_migration_drain import smoke
     from ce_package_import import api, request
@@ -261,6 +292,17 @@ def target(directory, env, binary):
     source = directory / "review.ndjson"
     row = json.loads(source.read_text())
     commits = json.loads((directory / "review-commits.json").read_text())
+
+    def payload(data):
+        if external is not None:
+            data = {key: value for key, value in data.items() if key not in ("inline_diffs", "inline_diff_ids")}
+        return json.dumps(data) + "\n"
+
+    history = ["--inline-diffs"]
+    if external is not None:
+        history = ["--external-diffs", external]
+        source = directory / "external-review.ndjson"
+        source.write_text(payload(row))
     project = row["target_project_id"]
     author, reviewer = source_users(directory, row)
     users = directory / "review-users.tsv"
@@ -283,11 +325,11 @@ def target(directory, env, binary):
         return smoke.run(binary, *command, env=env, check=check)
 
     def audit(data, rejected=None):
-        (tree / "merge_requests.ndjson").write_text(json.dumps(data) + "\n")
+        (tree / "merge_requests.ndjson").write_text(payload(data))
         with tempfile.TemporaryDirectory(dir=directory) as work:
             details = Path(work) / "details.ndjson"
             result = cli("audit-project-export", *args, "--source", tree, "--manifest", manifest,
-                         "--details", details, check=False)
+                         "--details", details, *(history if external is not None else []), check=False)
             report = json.loads(result.stdout)["reconciliation"]
             passed = rejected is None
             require((result.returncode == 0) == passed and report["passed"] is passed)
@@ -299,7 +341,7 @@ def target(directory, env, binary):
                 return []
             if not passed:
                 require(report["relations"]["merge_requests"]["outcomes"]["changed"].get(rejected) == 1)
-                if rejected == "diff_version_content_differs":
+                if rejected in ("diff_version_content_differs", "missing_or_invalid_external_diff_blob"):
                     require(same_payload(report["relations"].get(VERSIONS), relations[VERSIONS] | {
                         "source": "present", "outcomes": {"changed": {rejected: 2}}}))
                 if rejected == "diff_version_set_differs":
@@ -331,7 +373,7 @@ def target(directory, env, binary):
         root = directory / ("review-" + phase)
         root.mkdir()
         repos = root / "repos"
-        load = ["import-merge-requests", *args, "--source", source, "--repos", repos, "--inline-diffs"]
+        load = ["import-merge-requests", *args, "--source", source, "--repos", repos, *history]
         with smoke.cluster(root, env) as dsn:
             env["DATABASE_URL"] = dsn
             if phase == "converted":
@@ -346,17 +388,25 @@ def target(directory, env, binary):
                     readers = reader_ids(base, owner, peer, outsider)
                     api(base, owner, scope + "/members", "POST", {"user_id": readers[1], "access_level": 30}, 201)
                 cli(*load, "--dry-run")
-                cli(*load)
-                audit(omitted, "invalid_inline_diff_history")
+                initial = cli(*load)
+                if external is None:
+                    audit(omitted, "invalid_inline_diff_history")
+                else:
+                    require(b"2 external diff versions imported" in initial.stdout.splitlines())
             else:
                 cli("restore", "--source", backup, "--repos", repos)
-            audit(omitted | {"inline_diff_ids": row["inline_diff_ids"][1:]}, "diff_version_set_differs")
-            audit(modified, "diff_version_content_differs")
+            if external is None:
+                audit(omitted | {"inline_diff_ids": row["inline_diff_ids"][1:]}, "diff_version_set_differs")
+                audit(modified, "diff_version_content_differs")
+            else:
+                reject_external(external, row, audit, cli, load)
             audit(ambiguous, "ambiguous_manual_closure")
             audit(unmapped, "unmapped_user")
             for replay in (False, True):
                 if replay:
-                    cli(*load)
+                    result = cli(*load)
+                    if external is not None:
+                        require(b"0 external diff versions imported" in result.stdout.splitlines())
                 receipts = audit(row)
                 with smoke.application(root, env, binary=binary) as base:
                     require(reader_ids(base, owner, peer, outsider) == readers)

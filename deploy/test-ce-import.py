@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import ce_external_review as external
 import ce_import as trial
 import ce_review_blockers as blockers
 import ce_review_control as control
@@ -1356,7 +1357,8 @@ class ReviewSource(unittest.TestCase):
                         self.assertFalse((Path(temp) / "review.bundle").exists())
                     git("push", "origin", f"+{heads[index]}:{tag}")
 
-    def test_missing_or_changed_version_fails_even_with_an_intact_review(self):
+    @staticmethod
+    def version_pair():
         created = "2026-03-01T08:30:01.123456Z"
         base, heads = "a" * 40, ["b" * 40, "c" * 40]
         saved, listing, details = [], [], []
@@ -1377,6 +1379,102 @@ class ReviewSource(unittest.TestCase):
         for detail in details:
             detail["commits"][0].update(parent_ids=[base], authored_date=created, committed_date=created)
         pushed = [deepcopy(detail["commits"]) for detail in reversed(details)]
+
+        return row, listing, details, base, heads, pushed
+
+    def test_external_object_must_agree_with_ce_sql_rest_and_commits(self):
+        from hashlib import sha256
+
+        row, listing, details, base, heads, pushed = self.version_pair()
+        blobs, records = {}, []
+        for saved, detail in zip(row["inline_diffs"], reversed(details), strict=True):
+            name = f"external-diff-{saved['id']}.bin"
+            file = saved["files"][0]
+            blob = file["diff"].encode()
+            blobs[name] = blob
+            saved["stored_externally"] = True
+            saved["files"] = [file | {"diff": None}]
+            record = {key: detail[key] for key in ("created_at", "base_commit_sha", "start_commit_sha", "head_commit_sha")}
+            metadata = {k: detail[k] for k in ("state", "patch_id_sha", "real_size", "commits")}
+            metadata["files"] = [dict(new_path="review.txt", new_file=True, offset=0, size=len(blob), binary=False)]
+            records.append(record | dict(metadata=metadata, version_id=saved["id"], blob=name, source_project=11,
+                                         source_review=41, sha256=sha256(blob).hexdigest(), size=len(blob)))
+
+        def check(source=row, exported=records, objects=blobs):
+            observed = deepcopy(source)
+            with tempfile.TemporaryDirectory() as work:
+                external.compare(observed, details, exported, objects.__getitem__, Path(work))
+                reviews.check_versions(observed, listing, details, base, heads, pushed, stored_externally=True)
+                self.assertEqual({p.name: p.read_bytes() for p in Path(work).iterdir()}, blobs)
+
+        check()
+        for exported in (records[:1], records[::-1], records * 2):
+            with self.assertRaises(ValueError):
+                check(exported=exported)
+        for field, value in (("source_project", 12), ("source_review", 42), ("version_id", 81), ("blob", "../moved"),
+                             ("sha256", "0" * 64), ("size", 0), ("head_commit_sha", base),
+                             ("created_at", "2026-03-01T08:30:01.124Z")):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                check(exported=[records[0] | {field: value}, records[1]])
+        for key in ("offset", "size", "binary", "new_file"):
+            changed = deepcopy(records)
+            changed[0]["metadata"]["files"][0][key] = 1
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                check(exported=changed)
+        stale = deepcopy(records)
+        stale[0]["metadata"]["commits"] = stale[1]["metadata"]["commits"]
+        with self.assertRaises(ValueError):
+            check(exported=stale)
+        first = records[0]["blob"]
+        other = blobs[first].replace(b"First change", b"Other change")
+        with self.assertRaises(ValueError):
+            check(objects=blobs | {first: other},
+                  exported=[records[0] | {"sha256": sha256(other).hexdigest()}, records[1]])
+        inline = deepcopy(row)
+        inline["inline_diffs"][1]["stored_externally"] = False
+        with self.assertRaises(ValueError):
+            check(source=inline)
+
+    def test_external_negative_controls_restore_original_files_even_after_failure(self):
+        from hashlib import sha256
+
+        row = dict(inline_diff_ids=[80, 81])
+        original = b"+First change\n"
+        records = [dict(version_id=key, sha256=sha256(original).hexdigest()) for key in (80, 81)]
+        data = "".join(json.dumps(record) + "\n" for record in records).encode()
+        with tempfile.TemporaryDirectory() as work:
+            manifest = Path(work) / external.MANIFEST
+            older = Path(work) / "external-diff-80.bin"
+            manifest.write_bytes(data)
+            older.write_bytes(original)
+
+            def audit(source, reason):
+                self.assertEqual(source, row)
+                if reason == "diff_version_set_differs":
+                    self.assertEqual(json.loads(manifest.read_bytes()), records[1])
+                elif reason == "missing_or_invalid_external_diff_blob":
+                    self.assertEqual(manifest.read_bytes(), data)
+                    self.assertFalse(older.exists() and older.read_bytes() == original)
+                else:
+                    self.assertEqual(reason, "diff_version_content_differs")
+                    self.assertEqual(older.read_bytes(), b"+Other change\n")
+                    first = json.loads(manifest.read_bytes().splitlines()[0])
+                    self.assertEqual(first["sha256"], sha256(older.read_bytes()).hexdigest())
+
+            def cli(*args, check):
+                self.assertFalse(check)
+                error = b"external diff blob checksum mismatch" if older.exists() else b"open external diff blob"
+                return subprocess.CompletedProcess(args, 1, stderr=error)
+
+            control.reject_external(manifest, row, audit, cli, ["load"])
+            self.assertEqual((older.read_bytes(), manifest.read_bytes()), (original, data))
+            with self.assertRaises(ValueError):
+                control.reject_external(manifest, row, audit, lambda **kw: subprocess.CompletedProcess([], 0), [])
+            self.assertEqual((older.read_bytes(), manifest.read_bytes()), (original, data))
+
+    def test_missing_or_changed_version_fails_even_with_an_intact_review(self):
+        row, listing, details, base, heads, pushed = self.version_pair()
+        saved = row["inline_diffs"]
 
         def check(source=row, versions=listing, records=details):
             reviews.check_versions(source, versions, records, base, heads, pushed)
