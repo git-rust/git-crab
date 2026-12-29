@@ -109,3 +109,29 @@ and a `repository` difference at `restart.verify.fork.lfs.client` owned by W03.
 An incomplete schedule or a different failure in the clone and LFS checks
 invalidates the control with exit 2. Unrelated journey differences remain in
 the report. Compare them with the run using `--fault none`.
+
+## Check inherited Git access on old and current paths
+
+Add `--git-access` to the normal run. Use Git 2.56.1 from the T05 matrix.
+Repeat with `--fault wrong-git-actor` and a distinct private output. Both
+modes work with `--lfs` and `--disconnect-transfer`.
+
+Run each check on the current repository and all previous paths. This
+gives one path before transfer, two after transfer and three after rename,
+then the same three on restart. The source Reporter can read only before
+transfer. The destination Maintainer can read only after transfer. The
+outsider has no access throughout. Validate each of the 27 reads with an
+independent smart HTTP advertisement and a fresh `git ls-remote`. Expect
+nine reads of the exact main tip and eighteen denials with HTTP 404, no
+refs and a corresponding Git failure. The CE anchors for moved downloads
+and nonmember denials are in `spec/requests/git_http_spec.rb` at lines
+1227 and 1241. No alias follows an HTTP redirect. These checks add no
+REST votes. The report omits headers, URLs and Git diagnostics.
+
+The control uses the destination Maintainer for the source Reporter's
+first alias after restart. Both clients must read the correct tip for
+this intentionally wrong actor. Expect exit 1 and
+`git_access_control_matched=true` with one W03 access difference at
+`restart.verify.git_access.0.reporter`. A missing selector, another Git
+access difference or a failed control read blocks the control with exit 2.
+All unrelated journey differences remain visible.
