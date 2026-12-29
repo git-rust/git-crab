@@ -35,6 +35,12 @@ for key in retry schedule; do
         . as $rows | range(0;length;2) as $i |
         {job:($rows[$i]|fromjson),due:($rows[$i+1]|tonumber)}' "$queues/$key.raw" > "$queues/$key"
 done
+schema=$(psql -XqAt -v ON_ERROR_STOP=1 -c 'SELECT max(version) FROM _sqlx_migrations WHERE success')
+[[ $schema =~ ^[0-9]+$ ]]
+if (( schema >= 321 )); then
+    source tools/e8/forward-fetches.sh
+    capture_ce_fetches "$queues"
+fi
 # The Developer opened the Git project's pipeline form. Bind the read cache
 # to the direct grant and branch in this same frozen CE export.
 src=${E8_OUTPUT:?}/ce
@@ -50,7 +56,7 @@ git_preview=$(jq -sec --argjson project "$project" --argjson user "$developer" -
     {project_id:$project,user_id:$user,sha:$sha}' "$src/members")
 # Keep the original payloads and schedule for recovery. No mapped job is dispatched.
 # E8 disables outbound email. Mail retries stay held with their original JIDs.
-jq -ne -L tools/e8 --argjson git "$git_preview" --slurpfile ready "$queues/ready" --slurpfile retry "$queues/retry" \
+jq -ne -L tools/e8 --argjson schema "$schema" --argjson git "$git_preview" --slurpfile ready "$queues/ready" --slurpfile retry "$queues/retry" \
     --slurpfile schedule "$queues/schedule" --slurpfile counts "$checkpoint/queue" \
     --slurpfile ci "$queues/../pipelines" '
     include "ci-preview";
@@ -68,6 +74,8 @@ jq -ne -L tools/e8 --argjson git "$git_preview" --slurpfile ready "$queues/ready
         elif preview_job($ci; $git) then "ci_preview_cache"
         elif .class == "AuthorizedProjectUpdate::UserRefreshFromReplicaWorker" or
              .class == "UpdateHighestRoleWorker" then "check_grants"
+        elif $schema>=321 and .class=="FlushCounterIncrementsWorker" and .args[0]=="ProjectDailyStatistic"
+            then "daily_fetch"
         elif .class == "Ci::DailyBuildGroupReportResultsWorker" or
              .class == "Ci::JobToken::LogAuthorizationWorker" or
              idle_build_cleanup or

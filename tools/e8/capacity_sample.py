@@ -334,10 +334,22 @@ def collect(lab, record):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--check-host', action='store_true', help='Read cgroup limits and counters without a lab')
     mode.add_argument('--window', choices=c.WINDOWS, help='Called only by the paired driver')
     mode.add_argument('--collect', type=Path, help='Completed private E8 lab directory')
     parser.add_argument('--record', type=Path, help='Template with manual observations and no window samples')
     args = parser.parse_args()
+    if args.check_host:
+        if args.record:
+            parser.error('--record requires --collect')
+        try:
+            host_limits(CG)
+            cgroup(CG)
+        except (ValueError, KeyError, OSError):
+            print('Capacity requires readable cgroup v2 limits, memory.events, cpu.stat and io.pressure full total.',
+                  file=sys.stderr)
+            return 2
+        return 0
     result = {'status': 'blocked', 'failed_at': 'identity'}
     try:
         if args.window:
