@@ -541,8 +541,8 @@ compat.benchmark.test_conversion_clone	tests/compat/benchmark/test_conversion_cl
 compat.benchmark.conversion_packages	tests/compat/benchmark/conversion_packages.py	manual	1	database-exchange	files	python	-	--help
 compat.benchmark.test_conversion_packages	tests/compat/benchmark/test_conversion_packages.py	pr	12	database-exchange	fixture	python	-	-
 compat.benchmark.schema	tests/compat/benchmark/schema.py	manual	1	database-exchange	fixture	ce-source,git,local,python	-	--ce-source <checkout> --candidate <sha> --binary <binary> --binary-sha256 <digest> --out <new-directory>
-compat.benchmark.test_schema	tests/compat/benchmark/test_schema.py	pr	10	database-exchange	fixture	python	-	-
-compat.benchmark.test_schema_pg	tests/compat/benchmark/test_schema_pg.py	manual	8	database-exchange	fixture	git,postgres,python	-	-
+compat.benchmark.test_schema	tests/compat/benchmark/test_schema.py	pr	11	database-exchange	fixture	python	-	-
+compat.benchmark.test_schema_pg	tests/compat/benchmark/test_schema_pg.py	manual	11	database-exchange	fixture	git,postgres,python	-	-
 compat.benchmark.schema_impact	tests/compat/benchmark/schema_impact.py	manual	1	database-exchange	files	git,postgres,python	-	capture --driver <sha> --out <new-report>
 compat.benchmark.test_schema_impact	tests/compat/benchmark/test_schema_impact.py	pr	12	database-exchange	fixture	git,python	-	-
 compat.benchmark.schema_declarations	tests/compat/benchmark/schema_declarations.py	manual	1	database-exchange	files	ce-source,git,python	-	write --ce-source <checkout> --scope <scope> --scope-receipt <digest> --d02 <reports> --receipt <digest> --ce-catalog-sha256 <digest> --candidate <sha> --binary-sha256 <digest> --out <new-directory>

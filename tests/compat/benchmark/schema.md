@@ -34,6 +34,29 @@ The opt-in PostgreSQL tests introduce a missing column, enum and default drift, 
 a repeated IID within one project, legitimate IID reuse across projects, a sequence reset and
 a modified synthetic SQLx checksum. No service is contacted by the offline suite.
 
+To check project ID allocation on local PostgreSQL 17, run just these controls
+with room for the disposable database copies.
+
+```sh
+GITCRAB_SCHEMA_TEST=1 python3 -B tests/compat/benchmark/test_schema_pg.py -v \
+  PostgreSQL.test_project_sequence_bounds_on_disposable_copies \
+  PostgreSQL.test_serial_ownership_does_not_prove_the_default_or_occupancy \
+  PostgreSQL.test_duplicate_and_null_api_ids_preserve_join_counts_and_high_water_mark
+```
+
+The allocation tests use synthetic tables with a bigint serial project ID or
+a UUID primary key and bigint identity API ID. Each case takes two read-only
+observations and issues one real default insert on a separate database
+created from the frozen template. Compare the returned ID or SQLSTATE and
+recheck the template's stored value, called flag and row count. Sequence
+changes survive transaction rollback, so the insert runs only on the copy.
+
+At the upper bound, an uncalled value can still be allocated. A free last
+ID succeeds and an occupied one raises `23505`. Once consumed, the same
+maximum raises `2200H`. The serial controls also replace, remove and redirect
+the default while retaining ownership. A separate control damages two
+API IDs without changing project counts, the maximum or UUID joins.
+
 The background migration test uses small local tables by default. To run the same
 control on the complete pinned CE DDL, with real Rails source markers and synthetic
 rows, supply the local CE checkout. This requires space for an extra CE catalog.
@@ -92,8 +115,16 @@ use explicit read-only transactions. Teardown happens before any report is writt
   statement in `sql_shapes`. B checks candidate assumptions on CE, C checks CE assumptions
   on GitCrab. Shared probes serve as controls. No prepared statement is executed.
 * `integrity` distinguishes project-local IID collisions from valid reuse across projects.
-  The next-value estimate is limited to uncached, unit-increment, noncycling project
-  sequences and never calls `nextval`. Empty tables supply no evidence of preserved data.
+  `null_ids` counts rows missing the inspected project key. `duplicate_ids` counts
+  distinct repeated non-null keys. The preflight requires read-only sessions on
+  frozen stores. It checks the identity dependency or the direct serial default
+  without calling `nextval`. It supports bigint keys with unit increments,
+  cache size one and no cycling. Missing ownership, a different default,
+  unsupported policy or exhaustion leaves `next` and `occupied` null and raises
+  a risk. A predicted ID at or below the maximum always flags lag. `occupied`
+  distinguishes a collision from an available gap. This estimate covers the
+  allocator only. Other constraints or triggers may still reject an insert.
+  Empty tables supply no evidence of preserved data.
 
 Exit 0 indicates successful collection without detected SQLx, background or data-integrity errors.
 Structural differences and query preparation failures remain in the report. An incomplete

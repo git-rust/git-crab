@@ -75,6 +75,14 @@ class SchemaTests(unittest.TestCase):
                 self.assertEqual(summary["deployed_rails_state"], "unknown")
                 self.assertEqual(summary["ce_ddl_background"]["unfinished"], expected)
 
+    def test_missing_allocator_on_empty_projects_is_unresolved(self):
+        empty = dict(sequence=None, projects=0, maximum=None, duplicate_iids=0, orphans=0,
+                     null_ids=0, duplicate_ids=0, issues=0, iids_in_multiple_projects=0)
+        with patch.object(schema, "sql", side_effect=[b"on", json.dumps(empty)]):
+            facts = schema.scope({}, "api_id")
+        self.assertEqual(facts, dict(empty, next=None, occupied=None, risks=[
+            "projects.api_id missing owned sequence"]))
+
     def test_unmatched_inputs_fail_before_bootstrap(self):
         with tempfile.TemporaryDirectory() as work, patch.object(schema, "cluster", side_effect=AssertionError):
             binary = Path(work)/"binary"

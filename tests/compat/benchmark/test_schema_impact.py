@@ -26,9 +26,10 @@ def observation(changed):
     rows = dict(projects=[1, 2], issues=issues, sequence=[0 if changed else 2, True])
     risks = ["issues.project_id+iid duplicate in project", "issues.project_id missing parent",
              "projects.id sequence behind allocation"]
-    scope = dict(projects=2, issues=len(issues), orphans=int(changed), duplicate_iids=int(changed),
+    scope = dict(projects=2, null_ids=0, duplicate_ids=0,
+                 issues=len(issues), orphans=int(changed), duplicate_iids=int(changed),
                  iids_in_multiple_projects=1, sequence="public.projects_id_seq", maximum=2,
-                 next=1 if changed else 3, risks=risks if changed else [])
+                 next=1 if changed else 3, occupied=changed, risks=risks if changed else [])
     checks = dict(title="42703" if changed else "prepared", critical="prepared" if changed else "22P02")
     catalog = [["column", "public", "issues", "rank", {"default": "'high'::priority" if changed else "'normal'::priority"}],
                ["enum", "public", "", "priority", {"labels": ["normal", "high"] + (["critical"] if changed else [])}]]
@@ -166,7 +167,8 @@ class ControlReport(unittest.TestCase):
 
     def test_zeroed_counter_or_omitted_warning_never_hides_an_orphan(self):
         for item, value in (("orphans", False), ("duplicate_iids", 0), ("risks", []),
-                            ("iids_in_multiple_projects", 0), ("next", 3)):
+                            ("iids_in_multiple_projects", 0), ("next", 3), ("occupied", False), ("occupied", 1),
+                            ("null_ids", 1), ("duplicate_ids", 1)):
             data = self.build()
             data["changed"]["scope"][item] = value
             self.verify(data)

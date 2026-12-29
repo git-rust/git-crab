@@ -92,7 +92,7 @@ def scope(sample, changed):
     if changed:
         issues.extend([[3, 1, 1, "high"], [4, 33, 2, "high"]])
     exact(rows, dict(projects=[1, 2], issues=issues, sequence=[0 if changed else 2, True]))
-    projects = set(rows["projects"])
+    projects = Counter(rows["projects"])
     pairs = Counter((project, iid) for _, project, iid, _ in rows["issues"])
     reused = Counter(iid for _, iid in pairs)
     orphans = sum(n for (project, _), n in pairs.items() if project not in projects)
@@ -106,9 +106,12 @@ def scope(sample, changed):
         risks.append("issues.project_id missing parent")
     if next_id in projects:
         risks.append("projects.id sequence behind allocation")
-    observed = dict(projects=len(projects), issues=len(issues), orphans=orphans, duplicate_iids=duplicates,
+    observed = dict(projects=projects.total(), null_ids=projects[None],
+                    duplicate_ids=sum(n > 1 for key, n in projects.items() if key is not None),
+                    issues=len(issues), orphans=orphans, duplicate_iids=duplicates,
                     iids_in_multiple_projects=sum(n > 1 for n in reused.values()),
-                    sequence="public.projects_id_seq", maximum=max(projects), next=next_id, risks=risks)
+                    sequence="public.projects_id_seq", maximum=max(projects), next=next_id,
+                    occupied=next_id in projects, risks=risks)
     exact(sample["scope"], observed)
     return dict(sequence=dict(last_value=last, is_called=called, next=next_id, occupied=next_id in projects),
                 orphan=[dict(id=i, project_id=p) for i, p, _, _ in rows["issues"] if p not in projects],
