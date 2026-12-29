@@ -14,6 +14,34 @@ import smoke
 import work_item_session
 
 
+def sidebar_attributes(page, api, path):
+    def saved_operation(name):
+        return page.expect_response(lambda r: urlsplit(r.url).path == "/api/graphql" and
+                                    name in (r.request.post_data or ""))
+
+    api(path, "PUT", {"assignee_ids": [], "labels": "", "milestone_id": 0})
+    page.reload()
+    assignees = page.get_by_test_id("assignee-block-container")
+    with saved_operation("mergeRequestSetAssignees"):
+        assignees.get_by_text("assign yourself", exact=False).click()
+    expect(assignees).to_contain_text("owner")
+    labels = page.get_by_test_id("sidebar-labels")
+    labels.get_by_text("Edit", exact=True).click()
+    page.get_by_text("UX", exact=True).filter(visible=True).first.click()
+    with saved_operation("mergeRequestSetLabels"):
+        page.get_by_test_id("title-content").click()
+    expect(labels.get_by_test_id("selected-label-content")).to_have_text("UX")
+    milestones = page.get_by_test_id("sidebar-milestones")
+    milestones.get_by_text("Edit", exact=True).click()
+    with saved_operation("mergeRequestSetMilestone"):
+        page.get_by_text("Launch", exact=True).filter(visible=True).first.click()
+    expect(milestones.get_by_test_id("milestone-link")).to_have_text("Launch")
+    saved = api(path)
+    assert saved["assignees"][0]["username"] == "owner"
+    assert saved["labels"] == ["UX"]
+    assert saved["milestone"]["title"] == "Launch"
+
+
 def live_reviewers(editor, viewer, viewer_url, project_api, api, reader_id, reviewer_id):
     """Both CE sidebars receive committed reviewer changes from different servers."""
     updates = []
@@ -48,6 +76,8 @@ def live_reviewers(editor, viewer, viewer_url, project_api, api, reader_id, revi
     if not subscribed:
         socket.wait_for_event("framereceived", predicate=lambda _: subscribed, timeout=10000)
     expect(reader.get_by_test_id("reviewers-edit-button")).to_have_count(0)
+    for section in ("assignee-block-container", "sidebar-labels", "sidebar-milestones"):
+        expect(viewer.get_by_test_id(section).get_by_text("Edit", exact=True)).to_have_count(0)
 
     def select(assigned):
         box.get_by_test_id("reviewers-edit-button").click()
@@ -189,6 +219,7 @@ def exercise(root):
                 expect(page.get_by_test_id("description-content").locator("strong")).to_have_text("setup")
                 assert page.get_by_test_id("description-content").locator("strong").inner_text()=="setup"
                 expect(page.get_by_test_id("assignee-block-container")).to_contain_text("owner")
+                sidebar_attributes(page, api, api_root + "/merge_requests/1")
                 viewer_id=api("/api/v4/users?username=outsider")[0]["id"]
                 api(api_root+"/members","POST",{"user_id":viewer_id,"access_level":20},201)
                 # Each process exclusively locks its repository root. The peer

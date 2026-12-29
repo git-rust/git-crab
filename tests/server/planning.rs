@@ -736,6 +736,101 @@ fn project_merge_request_iids_filter_before_pagination() {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn merge_request_sidebar_edits_use_project_scoped_choices_and_require_write_access() {
+    fixture(|owner, peer, _, project| {
+        owner.post(
+            &format!("{project}/members"),
+            json!({"username":"outsider","access_level":20}),
+        );
+        owner.post(
+            &format!("{project}/repository/commits"),
+            json!({"branch":"topic","start_branch":"main","commit_message":"Add guide",
+                "actions":[{"action":"create","file_path":"guide.md","content":"Test"}]}),
+        );
+        let mr = owner.post(
+            &format!("{project}/merge_requests"),
+            json!({"title":"Guide","source_branch":"topic","target_branch":"main"}),
+        );
+        let path = format!("{project}/merge_requests/{}", mr["iid"]);
+        let milestone = owner.post(&format!("{project}/milestones"), json!({"title":"Launch"}));
+        let label = owner.post(
+            &format!("{project}/labels"),
+            json!({"name":"Guide","color":"#fefefe"}),
+        );
+        let change = |actor: Api<'_>, field: &str, values: Value| {
+            let mut input = json!({"projectPath":"almanac/leaf","iid":mr["iid"].to_string()});
+            for (key, value) in values.as_object().expect("sidebar attributes") {
+                input[key] = value.clone();
+            }
+            let query = format!(
+                "mutation($input: MergeRequestSet{field}Input!) {{
+                change: mergeRequestSet{field}(input: $input) {{
+                    errors mergeRequest {{ iid assignees {{ nodes {{ username }} }}
+                        milestone {{ title }} labels {{ nodes {{ title }} }} }}
+                }}
+            }}"
+            );
+            let response = actor.expect(
+                "POST",
+                "/api/graphql",
+                Some(json!({"query":query,"variables":{"input":input}})),
+                200,
+            );
+            serde_json::from_str::<Value>(&response).expect("sidebar response")
+        };
+        let labels = json!({"labelIds":[format!("gid://gitlab/ProjectLabel/{}", label["id"])],
+                            "operationMode":"REPLACE"});
+        let milestone = json!({"milestoneId":format!("gid://gitlab/Milestone/{}",milestone["id"])});
+        let assignees = json!({"assigneeUsernames":["owner"]});
+        for (field, values) in [
+            ("Assignees", &assignees),
+            ("Labels", &labels),
+            ("Milestone", &milestone),
+        ] {
+            let denied = change(peer, field, values.clone());
+            assert!(
+                denied["data"]["change"]["mergeRequest"].is_null(),
+                "{denied}"
+            );
+            let updated = change(owner, field, values.clone());
+            assert_eq!(updated["data"]["change"]["errors"], json!([]), "{updated}");
+            assert_eq!(
+                updated["data"]["change"]["mergeRequest"]["iid"],
+                mr["iid"].to_string()
+            );
+        }
+        let other = peer.post("/api/v4/projects", json!({"name":"other"}));
+        let private = peer.post(
+            &format!("/api/v4/projects/{}/labels", other["id"]),
+            json!({"name":"Other","color":"#abcdef"}),
+        );
+        let denied = change(
+            owner,
+            "Labels",
+            json!({"labelIds":[format!("gid://gitlab/ProjectLabel/{}", private["id"])]}),
+        );
+        assert!(
+            denied["data"]["change"]["mergeRequest"].is_null(),
+            "{denied}"
+        );
+        let saved = owner.get(&path);
+        assert_eq!(saved["assignees"][0]["username"], "owner");
+        assert_eq!(saved["milestone"]["title"], "Launch");
+        assert_eq!(saved["labels"], json!(["Guide"]));
+        let mut remove = labels;
+        remove["operationMode"] = json!("REMOVE");
+        change(owner, "Labels", remove);
+        change(owner, "Milestone", json!({"milestoneId":null}));
+        change(owner, "Assignees", json!({"assigneeUsernames":[]}));
+        let cleared = owner.get(&path);
+        assert_eq!(cleared["labels"], json!([]));
+        assert!(cleared["milestone"].is_null());
+        assert_eq!(cleared["assignees"], json!([]));
+    })
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn project_merge_requests_exclude_reviewer_by_integer_id() {
     fixture(|api, peer, _, project| {
         let list = format!("{project}/merge_requests");

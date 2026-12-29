@@ -851,9 +851,10 @@ impl View {
                 "notes_filters":{"Show all activity":0,"Show comments only":1,"Show history only":2},"default_notes_filter":0});
             profile
         };
+        let can_assign = editable && self.repo.permission >= crate::access::Permission::Write;
         let sidebar_options = json!({
             "endpoint":format!("{path}.json?serializer=sidebar_extras"),
-            "editable":"false","currentUser":current_user,"rootPath":"/","fullPath":self.project_path,
+            "editable":can_assign.to_string(),"currentUser":current_user,"rootPath":"/","fullPath":self.project_path,
             "iid":iid,"id":review_id,"issuableType":"merge_request",
         })
         .to_string()
@@ -981,9 +982,9 @@ impl View {
               <div class="issuable-context-form inline-update js-issuable-update !gl-pr-2">
                 <div class="block assignee" data-testid="assignee-block-container"><div class="js-sidebar-assignees-root" data-field="merge_request" data-max-assignees="1"></div></div>
                 <div class="block reviewer" data-testid="reviewers-block-container"><div class="js-sidebar-reviewers-root" data-field="merge_request" data-signed-in="{signed_in}"></div></div>
-                <div class="js-sidebar-labels-widget-root" data-allow-label-create="false" data-allow-scoped-labels="false" data-can-edit="false" data-iid="{iid}"
+                <div class="js-sidebar-labels-widget-root" data-allow-label-create="false" data-allow-scoped-labels="false" data-can-edit="{can_assign}" data-iid="{iid}"
                      data-issuable-type="merge_request" data-labels-manage-path="/{project_path}/-/labels" data-project-issues-path="/{project_path}/-/merge_requests" data-project-path="{project_path}"></div>
-                <div class="block milestone" data-testid="sidebar-milestones"><div class="js-sidebar-milestone-widget-root" data-can-edit="false" data-project-path="{project_path}" data-iid="{iid}"></div></div>
+                <div class="block milestone" data-testid="sidebar-milestones"><div class="js-sidebar-milestone-widget-root" data-can-edit="{can_assign}" data-project-path="{project_path}" data-iid="{iid}"></div></div>
                 <div class="js-sidebar-participants-widget-root"></div>
               </div>
             </div>

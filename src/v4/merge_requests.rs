@@ -862,16 +862,16 @@ pub(super) async fn create(
         full_detail(&app, &project, &target_repo, review.iid, None).await?,
     ))
 }
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 pub(super) struct Change {
     #[serde(default, deserialize_with = "super::present")]
     description: Option<Option<String>>,
     #[serde(flatten)]
     options: reviews::ReviewEdit,
     #[serde(flatten)]
-    metadata: super::metadata::ReviewMetadata,
+    pub(super) metadata: super::metadata::ReviewMetadata,
     state_event: Option<reviews::StateEvent>,
-    milestone_id: Option<i64>,
+    pub(super) milestone_id: Option<i64>,
     target_branch: Option<String>,
 }
 pub(crate) enum EditError {
@@ -1049,13 +1049,22 @@ pub(super) async fn edit(
                 }
                 crate::access::lock_token(&mut tx, &repo.actor, &digest).await?;
             }
+            let editing_metadata = input.metadata.requested() || input.milestone_id.is_some();
+            if editing_metadata {
+                if !super::merge_request_access::existing_access(&mut tx, repo.id, &repo.actor)
+                    .await?
+                {
+                    return Err(missing().into());
+                }
+                super::lifecycle::writable(&mut tx, repo.id).await?;
+            }
             input.metadata.lock_labels(&mut tx, repo.id).await?;
             let review = reviews::lock_review(&mut tx, repo.id, row.id).await?;
             let before = reviews::webhook::before(&app, &mut tx, &repo, row.id).await?;
             if input.target_branch.is_some() && input.options.has_blank_title() {
                 return Err(EditError::BlankTitle);
             }
-            let assignments = if input.metadata.requested() || input.milestone_id.is_some() {
+            let assignments = if editing_metadata {
                 Some(
                     super::resource_events::Assignments::load(
                         &mut tx,

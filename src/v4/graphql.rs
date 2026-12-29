@@ -3447,6 +3447,30 @@ impl Mutation {
         mutation_payload(ctx, mr_list::set_subscription(ctx, input).await)
     }
 
+    async fn merge_request_set_assignees(
+        &self,
+        ctx: &Context<'_>,
+        input: mr_list::attributes::MergeRequestSetAssigneesInput,
+    ) -> Result<mr_list::attributes::MergeRequestPayload> {
+        Box::pin(mr_list::attributes::assignees(ctx, input)).await
+    }
+
+    async fn merge_request_set_labels(
+        &self,
+        ctx: &Context<'_>,
+        input: mr_list::attributes::MergeRequestSetLabelsInput,
+    ) -> Result<mr_list::attributes::MergeRequestPayload> {
+        Box::pin(mr_list::attributes::labels(ctx, input)).await
+    }
+
+    async fn merge_request_set_milestone(
+        &self,
+        ctx: &Context<'_>,
+        input: mr_list::attributes::MergeRequestSetMilestoneInput,
+    ) -> Result<mr_list::attributes::MergeRequestPayload> {
+        Box::pin(mr_list::attributes::milestone(ctx, input)).await
+    }
+
     async fn merge_request_set_reviewers(
         &self,
         ctx: &Context<'_>,

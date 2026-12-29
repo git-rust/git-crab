@@ -531,10 +531,18 @@ pub(super) async fn delete(
 pub(super) enum Names {
     Text(String),
     List(Vec<String>),
+    #[serde(skip)]
+    Ids(Vec<i64>),
 }
 impl Names {
-    fn parsed(&self) -> WebResult<BTreeSet<String>> {
+    async fn parsed(&self, conn: &mut PgConnection, project: Uuid) -> WebResult<BTreeSet<String>> {
         let values = match self {
+            Self::Ids(ids) => {
+                let names = names_by_id(conn, project, ids)
+                    .await?
+                    .ok_or_else(|| bad_request("Invalid label selection"))?;
+                return Ok(names.into_iter().collect());
+            }
             Self::Text(raw) if raw.trim().is_empty() => vec![],
             Self::Text(raw) => raw.split(',').collect(),
             Self::List(v) => v.iter().map(String::as_str).collect(),
@@ -549,11 +557,28 @@ impl Names {
     }
 }
 
+pub(super) async fn names_by_id(
+    conn: &mut PgConnection,
+    project: Uuid,
+    ids: &[i64],
+) -> WebResult<Option<Vec<String>>> {
+    let names = sqlx::query_scalar(
+        "SELECT name FROM project_labels WHERE id=ANY($1) AND NOT archived
+         AND forge_planning_scope($2,project_id,group_id) FOR SHARE",
+    )
+    .bind(ids)
+    .bind(project)
+    .fetch_all(conn)
+    .await
+    .map_err(internal)?;
+    Ok((names.len() == ids.len()).then_some(names))
+}
+
 #[derive(Default, Deserialize)]
 pub(super) struct Changes {
-    labels: Option<Names>,
-    add_labels: Option<Names>,
-    remove_labels: Option<Names>,
+    pub(super) labels: Option<Names>,
+    pub(super) add_labels: Option<Names>,
+    pub(super) remove_labels: Option<Names>,
 }
 impl Changes {
     pub(super) fn for_push(add: Vec<String>, remove: Vec<String>) -> Self {
@@ -581,15 +606,15 @@ impl Changes {
         let previous:BTreeSet<String>=sqlx::query_scalar(&format!("SELECT l.name FROM {kind}_labels x JOIN project_labels l ON l.id=x.label_id WHERE x.project_id=$1 AND x.{kind}_iid=$2"))
             .bind(project).bind(iid).fetch_all(&mut *conn).await.map_err(internal)?.into_iter().collect();
         let mut wanted = if let Some(set) = &self.labels {
-            set.parsed()?
+            set.parsed(conn, project).await?
         } else {
             previous.clone()
         };
         if let Some(add) = &self.add_labels {
-            wanted.extend(add.parsed()?);
+            wanted.extend(add.parsed(conn, project).await?);
         }
         if let Some(remove) = &self.remove_labels {
-            for key in remove.parsed()? {
+            for key in remove.parsed(conn, project).await? {
                 wanted.remove(&key);
             }
         }

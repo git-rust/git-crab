@@ -34,9 +34,9 @@ impl Kind {
 #[derive(Default, Deserialize)]
 pub(crate) struct ReviewMetadata {
     #[serde(flatten)]
-    labels: labels::Changes,
+    pub(super) labels: labels::Changes,
     #[serde(flatten)]
-    assignment: members::Assignment,
+    pub(super) assignment: members::Assignment,
     reviewer_ids: Option<super::reviewers::ReviewerIds>,
 }
 impl ReviewMetadata {
