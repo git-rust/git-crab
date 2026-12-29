@@ -1764,6 +1764,38 @@ fn events(api: Api, parent: &str, resource: &str, kind: &str) -> Vec<Value> {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn issue_label_replacement_records_additions_before_removals() {
+    with_project(|api, other, project| {
+        let path = issue(api, project);
+        let create = |name| {
+            api.post(
+                &format!("{project}/labels"),
+                json!({"name":name,"color":"#113366"}),
+            )
+        };
+        let a = create("Alpha");
+        let b = create("Beta");
+        api.put(&path, json!({"labels":"Alpha"}));
+        other.expect("PUT", &path, Some(json!({"labels":"Beta"})), 404);
+        for _ in 0..2 {
+            let updated = api.put(&path, json!({"labels":"Beta"}));
+            assert_eq!(updated["labels"], json!(["Beta"]));
+        }
+        let rows = events(api, &path, "Issue", "label");
+        assert_eq!(rows.len(), 3);
+        for (row, (action, label)) in rows.iter().zip([("add", &a), ("add", &b), ("remove", &a)]) {
+            assert_eq!(row["action"], action);
+            assert_eq!(row["label"]["id"], label["id"]);
+        }
+        assert_eq!(
+            api.get(&format!("{path}/resource_label_events?page=2&per_page=1")),
+            json!([rows[1]])
+        );
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn review_history_records_actual_changes_in_order() {
     with_project(|api, other, project| {
         let mr = merge_request(api, project, "");

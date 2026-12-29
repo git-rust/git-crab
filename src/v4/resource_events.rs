@@ -80,6 +80,7 @@ impl Assignments {
                 SELECT 'remove' AS action,un.label_id FROM unnest($3::bigint[]) un(label_id) WHERE label_id<>ALL($4)
                 UNION ALL
                 SELECT 'add',un.label_id FROM unnest($4::bigint[]) un(label_id) WHERE label_id<>ALL($3)
+                ORDER BY action,label_id
              ) labels
              UNION ALL
              SELECT $1,$2,'milestone',changes.action,NULL,m.id,{state}
