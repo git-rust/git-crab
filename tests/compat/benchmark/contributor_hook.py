@@ -17,6 +17,7 @@ import contributor_access as member
 import contributor_artifacts as artifacts
 import contributor_browser as visual
 import contributor_ci as protocol
+import contributor_commits as commits
 import contributor_graphql as graphql
 import contributor_local as local
 import contributor_mail as notice
@@ -117,6 +118,8 @@ def summarize(result):
     sections = [result, result["hooks"]]
     if "ci" in result:
         sections.append(result["ci"])
+    if "commit_reads" in result:
+        sections.append(result["commit_reads"])
     if "artifact_lifecycle" in result:
         sections.append(result["artifact_lifecycle"])
     if "publication" in result:
@@ -267,6 +270,8 @@ def complete(result):
             protocol.complete(result["ci"], result["publication"], result["commits"])
             if "artifact_lifecycle" in result:
                 artifacts.complete(result["artifact_lifecycle"], result["publication"])
+            if "commit_reads" in result:
+                commits.complete(result["commit_reads"])
         result["remaining"].remove("release")
         result["remaining"].remove("packages")
         result["remaining"].extend(["other_package_formats", "release_policy", "restored_publication"])
@@ -279,6 +284,8 @@ def complete(result):
 def run(args, result):
     result["hooks"]["sources"] = anchors(args.ce_source)
     lifecycle = None
+    if getattr(args, "commit_reads", False):
+        result["commit_reads"] = commits.start(args.ce_source, args.fault)
     if getattr(args, "artifact_lifecycle", False):
         fault = "wrong-retained-file" if args.fault == "wrong-retained-file" else "none"
         result["artifact_lifecycle"] = artifacts.start(args.ce_source, fault)
@@ -361,6 +368,8 @@ def run(args, result):
             if getattr(args, "member_reads", False):
                 result["member_reads"] = []
                 visit = member.combine(visit)
+            if "commit_reads" in result:
+                visit = commits.combine(visit)
             local.exercise(root, env, binary, result, observer=visit, lifecycle=lifecycle)
             # Bound the no-extra-event assertion by the final application shutdown.
             observer.queue((0, 2))
@@ -395,17 +404,20 @@ def main():
     parser.add_argument("--browser-scope", type=Path, help="use a private F01 scope for Chromium reads")
     parser.add_argument("--scope-receipt", help="independently recorded SHA-256 of scope.lock.json")
     parser.add_argument("--protocol-ci", action="store_true", help="check a synthetic coordinator handoff")
+    parser.add_argument("--commit-reads", action="store_true", help="reconcile commit, MR and push pipeline reads")
     parser.add_argument("--artifact-lifecycle", action="store_true", help="check the package after CI archive removal")
     parser.add_argument("--distribution", type=Path)
     parser.add_argument("--skopeo", type=Path)
     parser.add_argument("--fault", choices=("none", "wrong-issue", "wrong-file", "wrong-mail", "wrong-oci", "wrong-ci",
-                                            "wrong-graphql", "wrong-retained-file"),
+                                            "wrong-graphql", "wrong-retained-file", "wrong-commit"),
                         default="none")
     args = parser.parse_args()
     try:
         oci = registry.requested(args.distribution, args.skopeo, args.publication, args.fault)
     except ValueError as exc:
         parser.error(str(exc))
+    if args.commit_reads and not args.protocol_ci or args.fault == "wrong-commit" and not args.commit_reads:
+        parser.error("use --commit-reads with --protocol-ci and --publication")
     if (args.artifact_lifecycle and not args.protocol_ci
             or args.fault == "wrong-retained-file" and not args.artifact_lifecycle):
         parser.error("use --artifact-lifecycle with --protocol-ci and --publication")
@@ -435,7 +447,7 @@ def main():
     os.umask(0o077)
     signal.signal(signal.SIGTERM, local.interrupt)
     # The observer controls change a single read and keep callback inputs intact.
-    callback_fault = "none" if args.fault in ("wrong-graphql", "wrong-retained-file") else args.fault
+    callback_fault = "none" if args.fault in ("wrong-graphql", "wrong-retained-file", "wrong-commit") else args.fault
     result = start(callback_fault, publication=args.publication, mail=args.mail, oci=oci, ci=args.protocol_ci)
     with args.out.open("xb") as output:
         try:

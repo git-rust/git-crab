@@ -266,3 +266,41 @@ The CE job artifact request spec anchors the access and retention checks.
 Repeated deletion and the exact local storage readbacks are diagnostic
 expectations. No scheduled expiry, real Runner, release deployment or
 paired CE result is implied.
+
+## Reconcile the commit history, review and push pipeline
+
+Enable `--commit-reads` with `--publication --protocol-ci`. Run each
+control against a separate fresh lab. The same options work with mail,
+OCI, GraphQL, LFS and the artifact lifecycle above.
+
+```bash
+for control in none wrong-commit; do
+  python3 -B tests/compat/benchmark/contributor_hook.py \
+    --binary "$FORGE_BIN" --binary-sha256 "$DIGEST" --source-sha "$BUILD_SHA" \
+    --ce-source "$CE" --publication --protocol-ci --commit-reads \
+    --out "$OUT_DIR/commits-$control.json" --fault "$control"
+done
+python3 -B scripts/compat.py run compat.benchmark.test_contributor_commits --timeout 90
+```
+
+At the four callback checkpoints the owner and contributor each make
+seven fresh GETs. The review must contain just the topic commit. Its
+parent must be the initial commit. Compare the three commit details
+against Git, including the ordered parents of the merge. Only the topic
+has a successful push pipeline, with the ID seen by the coordinator,
+project, SHA and branch. The other two details must explicitly return
+null status and last pipeline. Look up merge requests for each commit.
+The initial commit must have none. Both the topic and the merge must
+identify precisely this merged review. Check the total for each list.
+After revocation and again after restart all seven contributor requests
+must return 404 with only a denial message. Owner reads must still work.
+
+Inspect `commit_reads`. The control requires 56 observations and exit 0.
+With `wrong-commit` one owner lookup after the final revocation restart
+uses the actual initial commit instead of the topic. This GET must still
+return 200 and a consistent empty page. The missing reverse link must
+produce exit 1 at W03 `after_revoked.owner.topic_reviews` with 55 matches.
+The independently observed Git, review, CI and publication checks still
+run. The report retains selectors, symbols for commit roles, counts and
+statuses. The pinned CE request examples cover individual fields. These
+single-engine checks add no component or paired votes.

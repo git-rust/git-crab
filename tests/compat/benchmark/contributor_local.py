@@ -228,6 +228,8 @@ def exercise(root, env, binary, result, *, observer=None, lifecycle=None):
                     if result["hooks"]["fault"] == "wrong-ci":
                         artifact = git._local(repo, local, "show", base+":"+git.GUIDE)
                     ci.submit(journey, origin, tokens, proc, artifact)
+                    if "commit_reads" in result:
+                        journey.values["pipeline_id"] = ci.pipeline
                 journey.merge()
                 result["commits"]["merged"] = journey.merged
                 validate(root, journey, remote, invoke, "merged")

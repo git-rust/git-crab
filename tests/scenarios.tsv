@@ -173,6 +173,8 @@ compat.benchmark.mail_effects_smtp	tests/compat/benchmark/mail_effects_smtp.py	h
 compat.benchmark.mail_effects_local	tests/compat/benchmark/mail_effects_local.py	manual	1	benchmark-effects	temp	local,ce-source,git,postgres,python	-	--binary <forge-server> --binary-sha256 <digest> --source-sha <commit> --ce-source <checkout> --out <new-file>
 compat.benchmark.test_mail_effects	tests/compat/benchmark/test_mail_effects.py	pr	14	benchmark-effects	fixture	python	-	-
 compat.benchmark.test_effects	tests/compat/benchmark/test_effects.py	pr	15	benchmark-effects	fixture	python	-	-
+compat.benchmark.contributor_commits	tests/compat/benchmark/contributor_commits.py	helper	0	benchmark-effects	fixture	python	compat.benchmark.contributor_hook	-
+compat.benchmark.test_contributor_commits	tests/compat/benchmark/test_contributor_commits.py	pr	19	benchmark-effects	fixture	python	-	-
 compat.benchmark.contributor_graphql	tests/compat/benchmark/contributor_graphql.py	helper	0	benchmark-effects	fixture	python	compat.benchmark.test_contributor_graphql	-
 compat.benchmark.test_contributor_graphql	tests/compat/benchmark/test_contributor_graphql.py	pr	9	benchmark-effects	fixture	python	-	-
 compat.benchmark.contributor_browser	tests/compat/benchmark/contributor_browser.py	helper	0	benchmark-effects	fixture	python	compat.benchmark.test_contributor_browser	-
