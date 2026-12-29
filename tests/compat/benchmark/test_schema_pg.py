@@ -25,7 +25,9 @@ class PostgreSQL(unittest.TestCase):
         """)
 
     def test_origin_inventory_uses_the_installed_migration_tables(self):
-        sql(self.env, """CREATE TABLE schema_migrations(version varchar);
+        sql(self.env, """ALTER TABLE projects ALTER COLUMN id DROP IDENTITY;
+                         ALTER TABLE projects ALTER COLUMN id TYPE uuid USING lpad(id::text,32,'0')::uuid;
+                         CREATE TABLE schema_migrations(version varchar);
                          INSERT INTO schema_migrations VALUES ('20260101000000');
                          CREATE TABLE _sqlx_migrations(version bigint, success boolean,
                             checksum bytea DEFAULT decode(repeat('01',48),'hex'));
@@ -40,12 +42,42 @@ class PostgreSQL(unittest.TestCase):
         self.assertEqual((ce["migrations"], ce["latest"]), (1, "20260101000000"))
         self.assertEqual((rust["migrations"], rust["latest"]), (2, "2"))
         self.assertIn("plpgsql", rust["extensions"])
+        self.assertEqual(rust["project_id_type"], "uuid")
         item = dict(origin="rust", postgres=rust, ssh=True, services={}, readiness={"database": True, "storage": True})
         with self.assertRaises(ValueError):
             runtime_probe.verify(item, "rust")
         sql(self.env, "UPDATE _sqlx_migrations SET success=true WHERE version=2")
         item["postgres"] = json.loads(sql(self.env, runtime_probe.NATIVE_QUERY))
         runtime_probe.verify(item, "rust")
+
+    def test_main_extension_requirements_on_a_fresh_catalog(self):
+        sql(self.env, """CREATE TABLE schema_migrations(version varchar);
+                         INSERT INTO schema_migrations VALUES ('20260101000000');
+                         CREATE EXTENSION btree_gist;
+                         CREATE EXTENSION pg_trgm;
+                         CREATE EXTENSION amcheck;""")
+        # The disposable cluster uses another database name. Exercise the real
+        # catalog check without presenting this synthetic schema as GitLab.
+        pg = json.loads(sql(self.env, runtime_probe.CE_QUERY))
+        runtime_probe.verify_catalog(pg, "ce")
+        sql(self.env, "DROP EXTENSION btree_gist")
+        with self.assertRaises(ValueError):
+            runtime_probe.verify_catalog(json.loads(sql(self.env, runtime_probe.CE_QUERY)), "ce")
+
+    def test_projects_must_be_a_persistent_table_with_a_required_id(self):
+        sql(self.env, """CREATE TABLE schema_migrations(version varchar);
+                         INSERT INTO schema_migrations VALUES ('20260101000000');
+                         ALTER TABLE projects RENAME TO saved_projects;""")
+        for statement, kind in (("CREATE VIEW projects AS SELECT * FROM saved_projects", "VIEW"),
+                                ("CREATE UNLOGGED TABLE projects(id bigint NOT NULL)", "TABLE"),
+                                ("CREATE TABLE projects(id bigint)", "TABLE"),
+                                ("CREATE TABLE projects(name text)", "TABLE")):
+            sql(self.env, statement)
+            with self.subTest(statement=statement):
+                self.assertIs(json.loads(sql(self.env, runtime_probe.CE_QUERY))["projects"], False)
+            sql(self.env, "DROP " + kind + " projects")
+        sql(self.env, "ALTER TABLE saved_projects RENAME TO projects")
+        self.assertIs(json.loads(sql(self.env, runtime_probe.CE_QUERY))["projects"], True)
 
     def test_origin_sqlx_digest_matches_the_checked_out_migration_blobs(self):
         revision = schema.git(schema.ROOT, "rev-parse", "HEAD").decode().strip()
