@@ -49,3 +49,54 @@ manual, scheduled and multi-project pipelines, concurrency, protected refs, sett
 inheritance (#840 and #850), converted history (#32), and opposite-origin mutations.
 The diagnostic assumes synchronous local push visibility. Paired asynchronous execution
 will require bounded polling and explicit worker controls before inclusion in scoring.
+
+## Disabled schedule and real ownership transfer
+
+Run the independent schedule mode with the same private worker prerequisites
+and the system IANA time zone database. Use a fresh output file for every run.
+
+```sh
+python3 -B tests/compat/benchmark/pipelines_local.py --schedule-state \
+  --scope "$SCOPE" --ce-source "$CE" --binary "$FORGE_BIN" \
+  --binary-sha256 "$DIGEST" --source-sha "$BUILD_SHA" --out "$FRESH_FILE"
+python3 -B scripts/compat.py run compat.benchmark.test_pipelines_schedule --timeout 90
+```
+
+This W07 mode creates a private project with a README and no CI configuration.
+Auto DevOps stays off. It never activates or plays the schedule. The T02
+schedule adapter covers inactive CRUD, variables and a same-owner request.
+These additional selectors use the existing W07 route assignments and have
+zero behavioral credit. They exercise transfer between two different actors.
+
+1. Create a disabled schedule for 23:57 UTC on December 31.
+   Deny a Reporter takeover, confirm the record, then transfer ownership to a
+   Maintainer. Reject an edit by the previous owner and read back the unchanged
+   schedule before the new owner changes the timezone to Asia/Kathmandu.
+2. Compare the exact schedule, owner, creation and modification times, next worker
+   pickup, empty pipeline history and explicit null last pipeline for both the
+   Maintainer and Reporter. Compare active and inactive lists. Restart just the
+   application and repeat those reads before making further changes.
+3. Edit the calendar to February 29 and then July 1 in America/New_York.
+   Transfer ownership back, reject the former Maintainer's edit and repeat
+   the readbacks. At each of the three checkpoints, compare the API state to
+   the sole schedule stored in the private PostgreSQL database and require
+   zero plays, pipelines and jobs.
+
+The four annual events use 23:57 local time. Compute the next valid calendar
+date using zoneinfo, then the default CE worker minute from `3-59/10 * * * *`
+in UTC. The pinned anchors include the CE request spec, schedule model,
+`CronSchedulable` fallback and example worker configuration. The fixture
+assumes no plan-specific frequency limit. It avoids ambiguous local times.
+An edit straddling a change of expected occurrence is inconclusive.
+
+For example, the end of 2026 in Kathmandu maps to December 31 at 18:12 UTC
+and a pickup at 18:13. A restarted server returning 18:23 must produce
+`worker_time` on `restart.verify.maintainer.detail` even with HTTP 200.
+The driver blocks dependent requests, including all subsequent writes.
+Exit 1 preserves such differences, blocked selectors and storage failures.
+The output retains no generated IDs, credentials or response timestamps.
+
+The checks establish snapshots of a disabled schedule on one local engine.
+They do not execute the CE worker, test a missed run becoming due, or prove
+that a Runner would handle scheduled work. Active scheduling, nonempty
+history, blocked owners and paired transfers still need isolated runs.

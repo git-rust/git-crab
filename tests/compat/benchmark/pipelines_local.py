@@ -14,6 +14,7 @@ import tempfile
 import ce_sources as ce
 import ledger
 import pipelines as p
+import pipelines_schedule as schedule
 import pipelines_contract as c
 import rest
 import rest_client as client
@@ -24,7 +25,7 @@ def exchange(origin, tokens):
     def send(role, method, path, data):
         ledger.require(
             role in tokens
-            and method in ("GET", "POST", "DELETE")
+            and method in ("GET", "POST", "PUT", "DELETE")
             and path.startswith("/api/v4/")
             and "#" not in path
             and ".." not in path,
@@ -33,6 +34,10 @@ def exchange(origin, tokens):
         if method in ("GET", "POST"):
             ledger.require((method == "GET") == (data is None), "wrong request body")
             return client.exchange(origin, tokens[role], path, data)
+        if method == "PUT":
+            ledger.require(isinstance(data, dict) and "/pipeline_schedules/" in path, "unexpected update")
+            code, headers, raw = client.resource_exchange(origin, tokens[role], method, path, data)
+            return dict(status=code, headers=headers, body=ledger.decode(raw), transport=True)
         ledger.require(role == "owner" and data is None, "missing body or actor")
         conn = http.client.HTTPConnection("127.0.0.1", client.endpoint(origin), timeout=12)
         try:
@@ -66,7 +71,7 @@ def exchange(origin, tokens):
     return send
 
 
-def register(repo, directory):
+def register(repo, directory, *, schedule_state=False):
     scope = ledger.decode(ledger.read_file(directory, "scope.lock.json"))
     ledger.require(
         scope["ce_sha"] == ce.PIN
@@ -80,7 +85,8 @@ def register(repo, directory):
     ledger.hexadecimal(scope["gitcrab_sha"], 40)
     tree = ce.tree(repo)
     rules = {}
-    for rule, (path, line, token) in c.RULES.items():
+    anchors = schedule.RULES if schedule_state else c.RULES
+    for rule, (path, line, token) in anchors.items():
         raw = rest.git_blob(repo, ce.PIN, path)
         ledger.require(token in raw.decode().splitlines()[line - 1], "changed CE spec")
         rules[rule] = dict(path=path, line=line, blob=tree[path])
@@ -138,7 +144,7 @@ def binary_digest(binary):
         return hashlib.file_digest(fp, "sha256").hexdigest()
 
 
-def setup(origin, tokens, ids):
+def setup(origin, tokens, ids, *, schedule_state=False):
     name = "pipeline-qa"
 
     def post(path, data):
@@ -166,6 +172,13 @@ def setup(origin, tokens, ids):
         c.matches(post(path + "/members", membership), dict(id=ids["reporter"], access_level=20)),
         "wrong role",
     )
+    if schedule_state:
+        membership = dict(user_id=ids["maintainer"], access_level=40)
+        ledger.require(
+            c.matches(post(path + "/members", membership), dict(id=ids["maintainer"], access_level=40)),
+            "wrong maintainer role",
+        )
+        return pid, None
     actions = [
         dict(action="create", file_path=path, content=src)
         for path, src in ((".gitlab-ci.yml", c.ROOT), ("ci/check.yml", c.INCLUDE))
@@ -178,7 +191,7 @@ def setup(origin, tokens, ids):
     return pid, commit["id"]
 
 
-def run(output, binary):
+def run(output, binary, *, schedule_state=False):
     env = {k: os.environ[k] for k in ("PATH", "PGSHAREDIR", "LD_LIBRARY_PATH") if k in os.environ}
     pg = subprocess.check_output(["postgres", "--version"], env=env, text=True).split()[2]
     ledger.require(pg.startswith("17."), "PostgreSQL 17 required")
@@ -217,8 +230,12 @@ def run(output, binary):
                     if stage == "initial":
                         port = client.endpoint(origin)
                         previous = child.pid
-                        pid, commit = setup(origin, tokens, ids)
-                        journey = p.Journey(exchange(origin, tokens), ids, pid, commit)
+                        pid, commit = setup(origin, tokens, ids, schedule_state=schedule_state)
+                        http = exchange(origin, tokens)
+                        if schedule_state:
+                            journey = schedule.Schedule(http, ids, pid, local.NAMES)
+                        else:
+                            journey = p.Journey(http, ids, pid, commit)
                         output["steps"] = journey.rows
                         journey.seed()
                     else:
@@ -230,6 +247,11 @@ def run(output, binary):
                         )
                         journey.http = exchange(origin, tokens)
                     journey.verify(stage + ".verify")
+                    if schedule_state:
+                        check_storage(output, root, env, journey, stage)
+                        if stage == "restart":
+                            journey.resume()
+                            check_storage(output, root, env, journey, "final")
                 ledger.require(child.poll() is not None, "child alive")
     output.update(
         stage="finished",
@@ -239,6 +261,25 @@ def run(output, binary):
             {step["route"] for step in output["steps"] if step["status"] != "blocked"}
         ),
     )
+
+
+def check_storage(output, root, env, journey, stage):
+    import admin_local
+
+    pg = dict(env, PGHOST=str(root/"socket"), PGDATABASE="postgres", PGCONNECT_TIMEOUT="2")
+    admin_local.verify_database(root, pg)
+    witness = admin_local.pg(pg, """
+        SELECT json_build_object('schedules', (SELECT json_agg(json_build_object(
+            'id', id, 'owner', owner, 'active', active, 'cron', cron, 'cron_timezone', cron_timezone,
+            'description', description, 'ref', reference, 'next_run_at', next_run_at,
+            'created_at', created_at, 'updated_at', updated_at
+        )) FROM ci_pipeline_schedules),
+        'plays', (SELECT count(*) FROM ci_pipeline_schedule_plays),
+        'pipelines', (SELECT count(*) FROM ci_pipelines), 'jobs', (SELECT count(*) FROM ci_jobs))
+    """)
+    valid = journey.storage_matches(ledger.decode(witness))
+    output.setdefault("storage", {})[stage] = valid
+    journey.ready = journey.ready and valid
 
 
 def summarize(rows):
@@ -273,6 +314,7 @@ def main():
         parser.add_argument("--" + name, type=Path, required=True)
     for name in ("source-sha", "binary-sha256"):
         parser.add_argument("--" + name, required=True)
+    parser.add_argument("--schedule-state", action="store_true", help="check inactive schedules and ownership")
     args = parser.parse_args()
     if (
         args.out.exists()
@@ -310,8 +352,10 @@ def main():
             driver_sha=driver,
             driver_dirty=bool(dirty),
         )
-        output.update(register(args.ce_source, args.scope))
-        run(output, binary)
+        if args.schedule_state:
+            output["mode"] = "schedule_state"
+        output.update(register(args.ce_source, args.scope, schedule_state=args.schedule_state))
+        run(output, binary, schedule_state=args.schedule_state)
     except Exception as exc:
         output["fault"] = type(exc).__name__
     with args.out.open("xb") as file:
@@ -324,6 +368,7 @@ def main():
             output["summary"]["difference"]
             or output["summary"]["blocked"]
             or output["restart_drift"]
+            or (args.schedule_state and output.get("storage") != dict(initial=True, restart=True, final=True))
         )
     )
 
