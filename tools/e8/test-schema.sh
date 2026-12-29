@@ -87,6 +87,37 @@ PY
     echo 'Verified the empty 0302 fixture and rejected missing tables and migration state.'
     exit 0
 fi
+# Replay the pinned DDL on an empty database. Truncating the current
+# migration ledger would leave tables and columns from later migrations.
+(
+    source_sql -d template1 -c 'CREATE DATABASE late_state TEMPLATE template0'
+    export PGDATABASE=late_state
+    source_sql -c 'CREATE TABLE _sqlx_migrations(version bigint PRIMARY KEY, success boolean, checksum bytea)'
+    python3 -B - <<'PY' | source_sql >/dev/null
+import hashlib
+from pathlib import Path
+
+for path in sorted(Path("migrations").glob("*.sql")):
+    version = int(path.name.split("_")[0])
+    if version > 387:
+        continue
+    ddl = path.read_bytes()
+    digest = hashlib.sha384(ddl).hexdigest()
+    print("BEGIN;")
+    print(ddl.decode("utf-8"))
+    print(f"INSERT INTO _sqlx_migrations VALUES ({version},true,decode('{digest}','hex'));")
+    print("COMMIT;")
+PY
+    [[ $(check_sqlx_history migrations 387) == 336 ]]
+    [[ $(source_sql -c "SELECT to_regclass('public.membership_requests') IS NULL
+        AND NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid='public.ci_jobs'::regclass
+            AND attname='retry_remaining' AND NOT attisdropped)") == t ]]
+    source_sql -c "INSERT INTO accounts(username,token_digest) VALUES ('tester',sha256(gen_random_uuid()::text::bytea))"
+    if check_schema migrations 387 2>"$root/error"; then exit 1; fi
+    grep -Fxq 'Missing Git project ID for wiki verification' "$root/error"
+    source tools/e8/test-late-state.sh
+)
+
 DATABASE_URL="postgres://bench@localhost:$PGPORT/postgres?host=$root" "$FORGE_BIN" create-user tester >/dev/null
 # Test the real embedded SQLx history before simulating earlier prefixes.
 current_version=$(source_sql -c 'SELECT max(version) FROM _sqlx_migrations')
@@ -231,17 +262,9 @@ for previous in 394 {392..383}; do
     current_version=$previous
     current_count=$((current_count - 1))
     [[ $(check_sqlx_history migrations "$current_version") == "$current_count" ]]
+    if [[ $current_version == 387 ]]; then continue; fi
     if check_schema migrations "$current_version" 2>"$root/error"; then exit 1; fi
-    if [[ $current_version == 387 ]]; then
-        grep -Fxq 'Missing Git project ID for wiki verification' "$root/error"
-        (
-            source_sql -d template1 -c 'CREATE DATABASE late_state TEMPLATE postgres'
-            export PGDATABASE=late_state
-            source tools/e8/test-late-state.sh
-        )
-    else
-        grep -Fxq "Unsupported SQLx migration $current_version" "$root/error"
-    fi
+    grep -Fxq "Unsupported SQLx migration $current_version" "$root/error"
 done
 [[ $current_count == 332 ]]
 source_sql -c 'DELETE FROM _sqlx_migrations WHERE version=363'

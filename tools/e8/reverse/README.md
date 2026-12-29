@@ -19,6 +19,9 @@ failed migrations, incorrect checksums and a missing 363, even when both
 the dump and the checkout omit it. The 387 preflight checks the tree ID
 and a digest over the version and SHA-384 checksum of every applied file.
 Among these prefixes, only the exact 387 tree can enter the rehearsal.
+The test applies the 336 migrations through 387 to an empty database.
+It checks that `membership_requests` and `ci_jobs.retry_remaining` are
+absent before testing the checkpoint.
 
 The synthetic GitCrab dump exercises four project identities, their runner
 and merge settings, daily fetch counts, a membership request, an account

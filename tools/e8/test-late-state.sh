@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# Sourced by test-schema.sh in its own copy of the current migrated database.
+# Sourced by test-schema.sh in the isolated database migrated through 387.
 set -euo pipefail
 [[ ${BASH_SOURCE[0]} != "$0" ]] || exit 2
 [[ $PGDATABASE == late_state && $(source_sql -c 'SHOW data_directory') == "${root:?}/db" ]]
