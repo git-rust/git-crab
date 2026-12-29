@@ -1,0 +1,313 @@
+"""R02 real child, lease, spool and cancellation controls. No endpoints are contacted."""
+from dataclasses import replace
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+import fixtures
+import ledger
+import publication
+import shard_owned as owned
+import shard_watch as watch
+import shards
+import test_shards
+
+
+HERE = Path(__file__).resolve()
+START = owned.launch
+
+
+def suspend(root, request, output):
+    if request["job"]["case_id"] != "git":
+        return START(root, request, output)
+    with output.open("xb") as target:
+        return subprocess.Popen([sys.executable, "-B", str(HERE), "stall"], env={}, cwd=root,
+                                stdin=subprocess.DEVNULL, stdout=target, stderr=subprocess.DEVNULL,
+                                start_new_session=True)
+
+
+def filename(case):
+    return publication.alias(case)+".json"
+
+
+class Owned(unittest.TestCase):
+    def setUp(self):
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.out = self.home/"evidence"
+        self.scope = self.home/"inventory"
+        self.scope.mkdir()
+        self.inputs, _, _ = test_shards.fixture()
+        run, scope, profile, bindings = self.inputs
+        bindings.pop(profile.pop()["case_id"])
+        inventory = ledger.encode(dict(kind="fixture", id=1, exclusion=None, scenario_ids=list(bindings),
+                                       required_legs=["A", "B"]))
+        scope.update(counts={"fixture": 1}, plan_sha256=ledger.digest(inventory))
+        run.update(scope_sha256=shards.digest(scope), profile_sha256=shards.digest(profile),
+                   plan_sha256=scope["plan_sha256"])
+        (self.scope/"inventory.jsonl").write_bytes(inventory)
+        (self.scope/"scope.lock.json").write_bytes(ledger.encode(scope))
+        self.pin = shards.digest(shards.schedule(*self.inputs))
+        self.spool = self.out/"collection"
+        self.resources = {}
+        self.origins = (self.origin("left", 20105), self.origin("right", 20106))
+
+    def origin(self, key, port):
+        lease = fixtures.Lease(f"http://127.0.0.1:{port}", 1, key, key+"-db", key+"-store")
+        self.resources[key] = lease
+        return fixtures.Origin(lease, lambda: replace(self.resources[key]), "private-canary-"+key)
+
+    def cli(self):
+        args = ["--scope", str(self.scope), "--out", str(self.out), "--parallel", "3", "--schedule-sha256", self.pin]
+        for name, value in zip(("run", "profile", "bindings"), (self.inputs[0], *self.inputs[2:]), strict=True):
+            path = self.home/name
+            path.write_bytes(ledger.encode(value))
+            args.extend(["--"+name, str(path)])
+        return args
+
+    def execute(self, **kw):
+        return owned.exercise(self.out, *self.inputs, parallel=3, trusted=self.pin, **kw)
+
+    def owner(self):
+        return ledger.decode(ledger.read_file(self.out, "owner.json"))
+
+    def test_exact_frozen_slots_retained_as_blocked_after_process_exit(self):
+        expected = owned.lease_digest(self.pin, self.origins)
+        result = self.execute(origins=self.origins, lease_sha256=expected)
+        self.assertEqual(self.owner(), result)
+        self.assertEqual(result["lease_sha256"], expected)
+        self.assertEqual(result["blocked"], 64)
+        self.assertIs(result["release"], False)
+        self.assertEqual([result["jobs"][filename(k)]["wave"] for k in ("prepare", "git", "rest", "readback")],
+                         [1, 2, 2, 3])
+        self.assertEqual([j["exit"] for j in result["jobs"].values()], [0]*4)
+        status = watch.verify(self.spool, *self.inputs, parallel=3, trusted=self.pin,
+                              status_sha256=result["status_sha256"])
+        self.assertEqual(status["receipt"], result["ledger_sha256"])
+        events = ledger.verify(self.spool/"ledger", status["receipt"])[3]
+        self.assertEqual({e["attempt"] for e, _ in events}, {1, 2})
+        self.assertEqual({e["state"] for e, _ in events}, {"blocked"})
+        self.assertEqual({r["owner_sha256"] for _, r in events}, {result["owner_sha256"]})
+        for path in self.out.rglob("*"):
+            if path.is_file():
+                for canary in (b"127.0.0.1", b"private-canary", b"left-db", b"right-store"):
+                    self.assertNotIn(canary, path.read_bytes())
+
+    def test_no_lease_downgrade_or_reordered_origins(self):
+        pin = owned.lease_digest(self.pin, self.origins)
+        with patch.object(owned, "launch") as start:
+            for pair, key in ((None, pin), (self.origins, None), (self.origins[::-1], pin),
+                              (self.origins, owned.lease_digest("a"*64, self.origins))):
+                with self.assertRaises(ValueError):
+                    self.execute(origins=pair, lease_sha256=key)
+            start.assert_not_called()
+        self.assertIs(self.out.exists(), False)
+
+    def test_no_shared_storage_or_boolean_identity(self):
+        left, right = self.origins
+        for changes in (dict(database=left.lease.database), dict(repositories=left.lease.repositories),
+                        dict(admin_id=True), dict(base="https://invalid.example")):
+            with self.subTest(changes=changes), self.assertRaises(fixtures.FixtureError):
+                owned.lease_digest(self.pin, (left, replace(right, lease=replace(right.lease, **changes))))
+
+    def test_ownership_change_between_launch_and_delivery_reaps_child(self):
+        launched = []
+
+        def change(*args):
+            child = START(*args)
+            launched.append(child)
+            self.resources["right"] = replace(self.resources["right"], database="other")
+            return child
+
+        with patch.object(owned, "launch", side_effect=change), self.assertRaises(ValueError):
+            self.execute(origins=self.origins, lease_sha256=owned.lease_digest(self.pin, self.origins))
+        child, = launched
+        self.assertIsNotNone(child.returncode)
+        self.assertEqual(self.owner()["jobs"][filename("prepare")]["exit"], child.returncode)
+        self.assertEqual(list((self.spool/"incoming").iterdir()), [])
+        self.assertIs((self.spool/"wave-2.json").exists(), False)
+
+    def test_lease_change_during_seal_blocks_publication(self):
+        confirm = watch.confirm_ledger
+
+        def changed(*args):
+            confirm(*args)
+            self.resources["left"] = replace(self.resources["left"], admin_id=True)
+
+        with patch.object(watch, "confirm_ledger", side_effect=changed), self.assertRaises(ValueError):
+            self.execute(origins=self.origins, lease_sha256=owned.lease_digest(self.pin, self.origins))
+        self.assertEqual(self.owner()["state"], "invalid")
+        self.assertIs((self.spool/"ledger").exists(), False)
+
+    def test_capacity_stale_pin_and_oversized_schedules_never_spawn(self):
+        args, plan, _ = test_shards.fixture()
+        with patch.object(owned, "launch") as start:
+            with self.assertRaises(ValueError):
+                owned.exercise(self.out, *args, parallel=3, trusted=shards.digest(plan))
+            self.inputs[3]["prepare"]["attempts"] = 1000000
+            with self.assertRaises(ValueError):
+                self.execute()
+            self.pin = shards.digest(shards.schedule(*self.inputs))
+            with self.assertRaises(ValueError):
+                self.execute()
+            start.assert_not_called()
+
+    def test_synthetic_command_and_changed_ticket_block_launch(self):
+        self.inputs[3]["prepare"]["command"] = ["unexpected"]
+
+        def corrupt(base, name, record):
+            payload = dict(record, jobs=[]) if name.startswith("wave-") else record
+            publish(base, name, payload)
+
+        publish = watch.publish
+        with patch.object(owned, "launch") as launch:
+            with self.assertRaises(ValueError):
+                self.execute()
+            del self.inputs[3]["prepare"]["command"]
+            with patch.object(watch, "publish", side_effect=corrupt), self.assertRaises(ValueError):
+                self.execute()
+            launch.assert_not_called()
+        self.assertEqual(self.owner()["jobs"], {})
+
+    def test_nonzero_exit_cannot_deliver_a_completed_file(self):
+        def failed(root, request, output):
+            worker = START(root, request, output)
+            self.assertEqual(worker.wait(timeout=10), 0)
+            return subprocess.Popen([sys.executable, "-B", str(HERE), "abort"], cwd=root, env={},
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+        with patch.object(owned, "launch", side_effect=failed), self.assertRaises(ValueError):
+            self.execute()
+        self.assertEqual(self.owner()["jobs"][filename("prepare")]["exit"], 7)
+        self.assertEqual(list((self.spool/"incoming").iterdir()), [])
+
+    def test_replaced_storage_after_a_wave_prevents_next_launch(self):
+        storage = self.home/"storage"
+        storage.mkdir()
+        original = self.origins[1]
+
+        def current():
+            return replace(original.lease, repositories=str(storage.stat().st_ino))
+
+        origins = (self.origins[0], fixtures.Origin(current(), current, original.admin))
+        barrier = watch.barrier
+
+        def replace_storage(*args):
+            barrier(*args)
+            storage.rename(self.home/"old")
+            storage.mkdir()
+
+        with patch.object(watch, "barrier", side_effect=replace_storage), self.assertRaises(ValueError):
+            self.execute(origins=origins, lease_sha256=owned.lease_digest(self.pin, origins))
+        self.assertEqual(list(self.owner()["jobs"]), [filename("prepare")])
+        self.assertIs((self.spool/"wave-2.json").exists(), False)
+
+    def test_cli_writes_an_offline_receipt_without_service_identity(self):
+        args = [sys.executable, "-B", str(Path(owned.__file__).resolve()), *self.cli()]
+        result = subprocess.run(args, cwd=self.home, env={}, capture_output=True, timeout=30)
+        self.assertEqual((result.returncode, result.stderr), (0, b""))
+        data = ledger.decode(result.stdout)
+        self.assertEqual(data["owner_receipt"], shards.digest(self.owner()))
+        self.assertEqual((data["workers"], data["blocked"], data["behavioral_passes"]), (4, 64, 0))
+        self.assertIsNone(self.owner()["lease_sha256"])
+        self.assertIs(data["paired"], False)
+        self.assertNotIn(str(self.home).encode(), result.stdout)
+        self.assertNotIn(b"prepare", result.stdout)
+
+    def test_previous_success_cannot_supply_a_new_attempt(self):
+        first = self.execute()
+        old = self.out/"workers"/filename("prepare")
+        self.out = self.home/"other"
+
+        def stale(root, request, output):
+            child = START(root, request, output)
+            self.assertEqual(child.wait(timeout=10), 0)
+            output.write_bytes(old.read_bytes())
+            return child
+
+        with patch.object(owned, "launch", side_effect=stale), self.assertRaises(ValueError):
+            self.execute()
+        self.assertNotEqual(first["owner_sha256"], self.owner()["owner_sha256"])
+        self.assertIs((self.out/"collection/ledger").exists(), False)
+
+    def test_child_cannot_create_an_observed_pass(self):
+        def altered(root, request, output):
+            child = START(root, request, output)
+            self.assertEqual(child.wait(timeout=10), 0)
+            record = ledger.decode(output.read_bytes())
+            record["batch"]["records"][0]["event"]["state"] = "observed"
+            output.write_bytes(ledger.encode(record))
+            return child
+
+        with patch.object(owned, "launch", side_effect=altered), self.assertRaises(ValueError):
+            self.execute()
+        self.assertEqual(list((self.spool/"incoming").iterdir()), [])
+
+    def test_partial_child_is_killed_after_timeout_without_replaying_its_sibling(self):
+        self.inputs[3]["git"]["timeout_s"] = 2
+        self.pin = shards.digest(shards.schedule(*self.inputs))
+        with patch.object(owned, "launch", side_effect=suspend), self.assertRaises(TimeoutError):
+            self.execute()
+        self.check_stopped("timeout")
+
+    def check_stopped(self, reason):
+        result = self.owner()
+        self.assertEqual(result["state"], reason)
+        self.assertNotIn("ledger_sha256", result)
+        self.assertEqual(result["jobs"][filename("git")]["exit"], -signal.SIGKILL)
+        self.assertIs(result["jobs"][filename("git")]["forced"], True)
+        self.assertEqual(set(result["jobs"]), {filename(k) for k in ("prepare", "git", "rest")})
+        self.assertEqual(ledger.read_file(self.out/"workers", filename("git")), b'{"partial":')
+        status = ledger.decode(ledger.read_file(self.spool, "status.json"))
+        self.assertEqual(status["state"], reason)
+        self.assertEqual(set(status["deliveries"]), {filename("prepare"), filename("rest")})
+        self.assertEqual(len(status["unaccepted"]), 2)
+        self.assertIs((self.spool/"wave-3.json").exists(), False)
+        self.assertIs((self.spool/"ledger").exists(), False)
+
+    def test_real_interrupt_during_partial_write_preserves_previous_work(self):
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            with self.subTest(signal=sig):
+                self.out = self.home/sig.name
+                self.spool = self.out/"collection"
+                command = [sys.executable, "-B", str(HERE), "supervise", *self.cli()]
+                with subprocess.Popen(command, cwd=self.home, env={}, start_new_session=True,
+                                      stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+                    deadline = time.monotonic()+15
+                    partial = self.out/"workers"/filename("git")
+                    while proc.poll() is None and time.monotonic() < deadline:
+                        if partial.exists() and partial.stat().st_size and (self.out/"accepted").exists():
+                            proc.send_signal(sig)
+                            break
+                        time.sleep(.025)
+                    stdout, stderr = proc.communicate(timeout=10)
+                self.assertEqual((proc.returncode, stdout, stderr), (130, b"", b"Offline rehearsal interrupted.\n"))
+                self.check_stopped("interrupted")
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["abort"]:
+        raise SystemExit(7)
+    if sys.argv[1:2] == ["stall"]:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        sys.stdout.write('{"partial":')
+        sys.stdout.flush()
+        time.sleep(20)
+        raise SystemExit(4)
+    if sys.argv[1:2] == ["supervise"]:
+        poll = owned.Controller.poll
+
+        def mark_after_acceptance(controller, *args):
+            # A second poll after linking the sibling means the collector accepted it.
+            if filename("rest") in controller.digests:
+                (controller.root.parent/"accepted").touch()
+            poll(controller, *args)
+
+        with (patch.object(owned, "launch", side_effect=suspend),
+              patch.object(owned.Controller, "poll", mark_after_acceptance)):
+            raise SystemExit(owned.main(sys.argv[2:]))
+    unittest.main()

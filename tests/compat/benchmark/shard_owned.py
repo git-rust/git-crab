@@ -1,0 +1,205 @@
+"""R02 offline exercise of a complete schedule with supervised, non-networked children."""
+import argparse
+from contextlib import ExitStack
+from dataclasses import asdict
+import os
+from pathlib import Path
+import secrets
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+import fixtures
+import ingest
+import ledger
+import publication
+import shard_blocked
+import shard_watch as watch
+import shards
+
+
+def lease_digest(trusted, origins):
+    """The trusted supervisor keeps administrator material out of the pin and every child."""
+    ledger.hexadecimal(trusted)
+    ledger.require(type(origins) is tuple and len(origins) == 2, "need two leases")
+    fixtures.validate_pair(origins)
+    return shards.digest(dict(schedule_sha256=trusted, leases=[asdict(o.lease) for o in origins]))
+
+
+def size(job):
+    return len(job["legs"]) * job["attempts"] * len(job["steps"]) * len(ledger.SIDES)
+
+
+def launch(root, request, output):
+    # No inherited environment, worker-supplied executable, input-derived argv or shell.
+    command = [sys.executable, "-I", "-S", "-B", str(Path(shard_blocked.__file__).resolve())]
+    with tempfile.TemporaryFile(dir=root) as source, output.open("xb") as target:
+        source.write(ledger.encode(request))
+        source.seek(0)
+        return subprocess.Popen(command, cwd=root, env={"LC_ALL": "C", "TZ": "UTC"}, start_new_session=True,
+                                stdin=source, stdout=target, stderr=subprocess.DEVNULL)
+
+
+class Controller:
+    def __init__(self, root, plan, trusted, origins, pin):
+        self.root, self.plan, self.trusted = root, plan, trusted
+        self.origins, self.pin = origins, pin
+        self.owner = shards.digest(dict(schedule_sha256=trusted, lease_sha256=pin, nonce=secrets.token_hex(32)))
+        self.cancelled = False
+        self.wave = 0
+        self.active = {}
+        self.storage = None
+        self.jobs = {}
+        self.digests = {}
+        self.guard()
+
+    def cancel(self, *_):
+        # Defer raising until the newly created child is registered for cleanup.
+        self.cancelled = True
+
+    def guard(self):
+        if self.cancelled:
+            raise KeyboardInterrupt
+        if self.storage is not None:
+            entry = self.root.lstat()
+            ledger.require((entry.st_dev, entry.st_ino) == self.storage, "worker directory changed")
+        if self.origins is None:
+            ledger.require(self.pin is None, "no live lease")
+            return
+        ledger.require(lease_digest(self.trusted, self.origins) == self.pin, "unbound lease")
+        for origin in self.origins:
+            current = origin.verify()
+            ledger.require(isinstance(current, fixtures.Lease) and fixtures.positive(current.admin_id)
+                           and current == origin.lease, "changed lease")
+
+    def start(self, name, job):
+        self.guard()
+        ledger.require(name not in self.jobs, "repeat launch")
+        request = dict(job=job, run_id=self.plan["run_id"], run_sha256=self.plan["run_sha256"],
+                       schedule_sha256=self.trusted, owner_sha256=self.owner)
+        self.active[name] = launch(self.root, request, self.root/name)
+        self.jobs[name] = dict(wave=self.wave, slots=size(job), exit=None, forced=False)
+
+    def poll(self, folder, index, wave, expires):
+        self.guard()
+        expected = watch.ticket(self.trusted, index, self.plan["waves"][index-1])
+        ledger.require(ledger.read_file(folder.parent, f"wave-{index}.json") == ledger.encode(expected),
+                       "unexpected ticket")
+        if self.wave != index:
+            ledger.require(ledger.encode(wave) == ledger.encode(expected["jobs"]), "changed dispatch")
+            ledger.require(index == self.wave + 1 and not self.active, "unfinished wave")
+            self.wave = index
+            for job in wave:
+                name = publication.alias(job["case_id"])+".json"
+                if watch.now() >= min(expires.values()):
+                    raise TimeoutError
+                self.start(name, job)
+        for name, child in list(self.active.items()):
+            if watch.now() >= expires[name]:
+                raise TimeoutError
+            code = child.poll()
+            if code is None:
+                continue
+            self.jobs[name]["exit"] = code
+            del self.active[name]
+            ledger.require(code == 0, "offline worker failed")
+            raw = ledger.read_file(self.root, name)
+            item = ledger.decode(raw)
+            # The collector separately checks every slot, driver, run, envelope and deadline.
+            for record in item["batch"]["records"]:
+                ledger.require(record["event"]["state"] == "blocked" and record["observation"] ==
+                               dict(stage="offline_rehearsal", owner_sha256=self.owner), "foreign observation")
+            self.guard()
+            self.digests[name] = ledger.digest(raw)
+            os.link(self.root/name, folder/name)
+
+    def accept(self, name, digest):
+        self.guard()
+        ledger.require(self.digests.get(name) == digest, "unowned delivery")
+
+    def stop(self):
+        # The fixed interpreter never forks. Signal only our unreaped child handles.
+        for child in self.active.values():
+            child.terminate()
+        deadline = time.monotonic() + 1
+        for name, child in self.active.items():
+            try:
+                code = child.wait(timeout=max(0, deadline-time.monotonic()))
+            except subprocess.TimeoutExpired:
+                self.jobs[name]["forced"] = True
+                child.kill()
+                code = child.wait(timeout=5)
+            self.jobs[name]["exit"] = code
+        self.active.clear()
+
+
+def exercise(out, run, scope, profile, bindings, *, parallel, trusted, origins=None, lease_sha256=None):
+    spool = out/"collection"
+    plan = watch.schedule(spool, run, scope, profile, bindings, parallel, trusted)
+    jobs = [job for wave in plan["waves"] for job in wave]
+    slots = sum(map(size, jobs))
+    ledger.require(len(jobs) <= 4096 and slots <= 100_000 and max(map(size, jobs)) <= 4096
+                   and plan["deadline_s"] <= 86400, "rehearsal exceeds local budget")
+    controller = Controller(out/"workers", plan, trusted, origins, lease_sha256)
+    out.mkdir(mode=0o700)
+    receipt = dict(state="invalid", schedule_sha256=trusted, lease_sha256=lease_sha256,
+                   owner_sha256=controller.owner, jobs=controller.jobs, release=False, behavioral_passes=0)
+    with ExitStack() as stack:
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            stack.callback(signal.signal, sig, signal.signal(sig, controller.cancel))
+        try:
+            controller.root.mkdir(mode=0o700)
+            entry = controller.root.lstat()
+            controller.storage = entry.st_dev, entry.st_ino
+            status = watch.collect(spool, run, scope, profile, bindings, parallel=parallel,
+                                   trusted=trusted, controller=controller)
+            ledger.require(not controller.active and controller.digests == status["deliveries"]
+                           and controller.jobs.keys() == controller.digests.keys(), "incomplete local ownership")
+            pin = shards.digest(status)
+            watch.verify(spool, run, scope, profile, bindings, parallel=parallel, trusted=trusted, status_sha256=pin)
+            controller.guard()
+            receipt.update(state="rehearsed", blocked=slots, status_sha256=pin, ledger_sha256=status["receipt"])
+        except KeyboardInterrupt:
+            receipt["state"] = "interrupted"
+            raise
+        except TimeoutError:
+            receipt["state"] = "timeout"
+            raise
+        finally:
+            controller.stop()
+            watch.publish(out, "owner.json", receipt)
+    return receipt
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    for name in ("run", "scope", "profile", "bindings", "out"):
+        parser.add_argument("--"+name, type=Path, required=True)
+    parser.add_argument("--parallel", type=int, required=True)
+    parser.add_argument("--schedule-sha256", required=True)
+    args = parser.parse_args(argv)
+    try:
+        ledger.require(not args.out.resolve().is_relative_to(args.scope.resolve()), "private output required")
+        profile = ingest.read(args.profile)
+        scope = ledger.check_inventory(args.scope, profile)
+        result = exercise(args.out, ingest.read(args.run), scope, profile, ingest.read(args.bindings),
+                          parallel=args.parallel, trusted=args.schedule_sha256)
+    except KeyboardInterrupt:
+        print("Offline rehearsal interrupted.", file=sys.stderr)
+        return 130
+    except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError,
+            subprocess.SubprocessError, fixtures.FixtureError):
+        print("Offline rehearsal blocked.", file=sys.stderr)
+        return 2
+    print(ledger.encode(dict(state=result["state"], workers=len(result["jobs"]), blocked=result["blocked"],
+                             owner_receipt=shards.digest(result), status_sha256=result["status_sha256"],
+                             ledger_sha256=result["ledger_sha256"], paired=False,
+                             release=False, behavioral_passes=0)).decode().strip())
+    return 0
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    sys.exit(main())
