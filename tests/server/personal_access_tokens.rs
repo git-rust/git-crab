@@ -770,3 +770,45 @@ fn profile_tokens_filter_count_and_paginate() {
         );
     }
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables and curl"]
+fn self_inspection_distinguishes_revoked_and_unknown_personal_tokens() {
+    let root = tempfile::tempdir().expect("temporary root");
+    let db = Postgres::start(root.path());
+    let (_app, base) = serve(db.forge(), root.path());
+    let admin = super::GitAccount::create(&db, root.path(), &base, "admin");
+    let user = super::GitAccount::create(&db, root.path(), &base, "member");
+    checked(db.forge().args(["grant-instance-admin", "admin"]));
+    let id = super::Api::new(&base, &user).get("/api/v4/user")["id"].clone();
+    let token = super::Api::new(&base, &admin).post(
+        &format!("/api/v4/users/{id}/personal_access_tokens"),
+        json!({"name":"revoke-self","scopes":["api"]}),
+    );
+    let secret = token["token"].as_str().expect("created token");
+    let path = "/api/v4/personal_access_tokens/self";
+    let header = format!("PRIVATE-TOKEN: {secret}");
+    let read = |auth: &str, status| {
+        let (actual, body) = request(&base, path, &["--header", auth]);
+        assert_eq!(actual, status);
+        serde_json::from_str::<Value>(&body).expect("token response")
+    };
+    assert_eq!(read(&header, 200)["id"], token["id"]);
+    assert_eq!(
+        request(&base, path, &["--header", &header, "-X", "DELETE"]).0,
+        204
+    );
+    let revoked = json!({
+        "error":"invalid_token",
+        "error_description":"Token was revoked. You have to re-authorize from the user."
+    });
+    assert_eq!(read(&header, 401), revoked);
+    assert_eq!(
+        read(&format!("Authorization: Bearer {secret}"), 401),
+        revoked
+    );
+    assert_eq!(
+        read("PRIVATE-TOKEN: unknown-synthetic-token", 401),
+        json!({"message":"Invalid access token"})
+    );
+}

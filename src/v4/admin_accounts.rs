@@ -1093,16 +1093,37 @@ pub(super) async fn token(
     State(app): State<App>,
     headers: HeaderMap,
     Path(key): Path<String>,
-) -> WebResult<Json<Value>> {
+) -> WebResult<Response> {
+    use sha2::{Digest, Sha256};
+
     let operation = if key == "self" {
         Operation::InspectSelf
     } else {
         Operation::Inspect
     };
-    let (me, mut tx) = actor(&app, &headers, operation).await?;
+    let (me, mut tx) = match actor(&app, &headers, operation).await {
+        Err(err) if operation == Operation::InspectSelf && err.0 == StatusCode::UNAUTHORIZED => {
+            if let Some(secret) = crate::access::v4_header_token(&headers)?
+                && sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS(SELECT FROM personal_access_tokens WHERE digest=$1 AND revoked_at IS NOT NULL)",
+                )
+                .bind(Sha256::digest(secret.as_bytes()).as_slice())
+                .fetch_one(&app.db)
+                .await
+                .map_err(internal)?
+            {
+                return Ok((err.0, Json(json!({
+                    "error":"invalid_token",
+                    "error_description":"Token was revoked. You have to re-authorize from the user."
+                }))).into_response());
+            }
+            return Err(err);
+        }
+        result => result?,
+    };
     let item = find_token(&mut tx, &me, &key, operation).await?;
     tx.commit().await.map_err(internal)?;
-    Ok(Json(item.json()))
+    Ok(Json(item.json()).into_response())
 }
 pub(super) async fn revoke_token(
     State(app): State<App>,

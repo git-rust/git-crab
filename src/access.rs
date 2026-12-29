@@ -507,11 +507,7 @@ pub(crate) async fn authenticated_v4_any_scope(
     authenticate_v4_with_scopes(db, headers, None).await
 }
 
-async fn authenticate_v4_with_scopes(
-    db: &PgPool,
-    headers: &HeaderMap,
-    scopes: Option<&[&str]>,
-) -> WebResult<(String, [u8; 32])> {
+pub(crate) fn v4_header_token(headers: &HeaderMap) -> WebResult<Option<&str>> {
     let denied = || WebError(StatusCode::UNAUTHORIZED, "Invalid access token");
     let token = if let Some(value) = headers.get("private-token") {
         value.to_str().map_err(|_| denied())?
@@ -523,11 +519,23 @@ async fn authenticate_v4_with_scopes(
     {
         value
     } else {
-        return authenticate_basic(db, headers, scopes).await;
+        return Ok(None);
     };
     if token.is_empty() || token.len() > 512 {
-        return Err(WebError(StatusCode::UNAUTHORIZED, "Invalid access token"));
+        return Err(denied());
     }
+    Ok(Some(token))
+}
+
+async fn authenticate_v4_with_scopes(
+    db: &PgPool,
+    headers: &HeaderMap,
+    scopes: Option<&[&str]>,
+) -> WebResult<(String, [u8; 32])> {
+    let denied = || WebError(StatusCode::UNAUTHORIZED, "Invalid access token");
+    let Some(token) = v4_header_token(headers)? else {
+        return authenticate_basic(db, headers, scopes).await;
+    };
     let digest: [u8; 32] = Sha256::digest(token.as_bytes()).into();
     let actor = if !headers.contains_key("private-token") && token.starts_with("gloas-") {
         oauth_owner(db, &digest, scopes).await?
