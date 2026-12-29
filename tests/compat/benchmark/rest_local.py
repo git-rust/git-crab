@@ -19,6 +19,7 @@ import rest_labels as labels
 import rest_milestones as milestones
 import rest_boards as boards
 import rest_integrations as integrations
+import rest_variables as variables
 import rest_schedules as schedules
 import rest_branches as adapter
 import rest_client as client
@@ -257,6 +258,10 @@ def resource_reader(origin, credentials, users, contract):
     handles = {}
 
     def check(app):
+        if contract is variables:
+            actor = api(app, credentials["admin"], "/user")
+            require(actor["username"] == contract.OPERATOR and actor["is_admin"] is True
+                    and type(actor["id"]) is int and actor["id"] > 0 and actor["id"] not in users.values())
         g = api(app, owner, f"/groups/{gid}")
         p = api(app, owner, f"/projects/{ids['project']}")
         require(g["id"] == gid and p["id"] == ids["project"] and p["namespace"]["id"] == gid
@@ -279,9 +284,9 @@ def resource_reader(origin, credentials, users, contract):
 
 def diagnostic(output, binary, *, tag_pages=False, unsigned=False, file_head=False,
                commit_statuses=False, markdown_uploads=False, group_uploads=False, badge_scope=False, label_scope=False,
-               milestone_scope=False, board_scope=False, schedule_scope=False, integration_scope=False):
+               milestone_scope=False, board_scope=False, schedule_scope=False, integration_scope=False, variable_scope=False):
     require(sum((tag_pages, unsigned, file_head, commit_statuses, markdown_uploads, group_uploads, badge_scope,
-                 label_scope, milestone_scope, board_scope, schedule_scope, integration_scope)) <= 1)
+                 label_scope, milestone_scope, board_scope, schedule_scope, integration_scope, variable_scope)) <= 1)
     reader = files.read if file_head else refs.read if unsigned else tags.read if tag_pages else read
     tag_pages = tag_pages or unsigned
     env = {k: os.environ[k] for k in ("PATH", "LD_LIBRARY_PATH", "PGSHAREDIR") if k in os.environ}
@@ -302,9 +307,15 @@ def diagnostic(output, binary, *, tag_pages=False, unsigned=False, file_head=Fal
             output["stage"] = "accounts"
             credentials = {role: smoke.run(binary, "create-user", name, env=env).stdout.decode().strip()
                            for role, name in NAMES.items()}
-            resource = (integrations if integration_scope else schedules if schedule_scope else boards if board_scope else milestones
-                        if milestone_scope else labels if label_scope else badges)
-            if label_scope or milestone_scope or board_scope:
+            if variable_scope:
+                token = smoke.run(binary, "create-user", variables.OPERATOR, env=env).stdout.decode().strip()
+                require(token and token not in credentials.values())
+                smoke.run(binary, "grant-instance-admin", variables.OPERATOR, env=env)
+                credentials["admin"] = token
+            choices = ((variable_scope, variables), (integration_scope, integrations), (schedule_scope, schedules),
+                       (board_scope, boards), (milestone_scope, milestones), (label_scope, labels), (badge_scope, badges))
+            resource = next((module for selected, module in choices if selected), None)
+            if resource in (labels, milestones, boards):
                 token = smoke.run(binary, "create-user", resource.GUEST, env=env).stdout.decode().strip()
                 require(token and token not in credentials.values())
                 credentials["guest"] = token
@@ -315,7 +326,7 @@ def diagnostic(output, binary, *, tag_pages=False, unsigned=False, file_head=Fal
                 port = client.endpoint(origin)
                 output["stage"] = "seed"
                 fixture = seed(origin, credentials, source, file_head=file_head)
-                if badge_scope or label_scope or milestone_scope or board_scope or schedule_scope or integration_scope:
+                if resource is not None:
                     reader = resource_reader(origin, credentials, fixture[0], resource)
                 if group_uploads:
                     reader = group_reader(origin, credentials, fixture[0])
@@ -355,6 +366,7 @@ def main():
     parser.add_argument("--source-sha", required=True)
     parser.add_argument("--binary-sha256", required=True)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--ci-variables", action="store_true", help="check scoped CI variable lifecycles")
     mode.add_argument("--task-integrations", action="store_true", help="check task integrations and legacy service aliases")
     mode.add_argument("--schedules", action="store_true", help="check inactive pipeline schedules")
     mode.add_argument("--boards", action="store_true", help="check group and project boards and list ordering")
@@ -376,7 +388,9 @@ def main():
     output = dict(format_version=1, request_plan_sha256=request_plan_sha256(),
                   mode="single_engine", stage="pins", outcome="blocked", routes=list(plan.ROUTES),
                   ce_sha=ledger.CE, paired=False, behavioral_passes=0, blocked_legs=list(ledger.LEGS))
-    if args.task_integrations:
+    if args.ci_variables:
+        output.update(request_plan_sha256=variables.digest(), mode=variables.MODE, routes=list(variables.ROUTES))
+    elif args.task_integrations:
         output.update(request_plan_sha256=integrations.digest(), mode=integrations.MODE, routes=list(integrations.ROUTES))
     elif args.schedules:
         output.update(request_plan_sha256=schedules.digest(), mode=schedules.MODE, routes=list(schedules.ROUTES))
@@ -421,7 +435,9 @@ def main():
             files.check_ce(args.ce_source)
         if args.commit_statuses:
             statuses.check_ce(args.ce_source)
-        if args.task_integrations:
+        if args.ci_variables:
+            variables.check_ce(args.ce_source)
+        elif args.task_integrations:
             integrations.check_ce(args.ce_source)
         elif args.schedules:
             schedules.check_ce(args.ce_source)
@@ -439,7 +455,8 @@ def main():
                    file_head=args.file_head, commit_statuses=args.commit_statuses,
                    markdown_uploads=args.markdown_uploads, group_uploads=args.group_uploads, badge_scope=args.badges,
                    label_scope=args.labels, milestone_scope=args.milestones, board_scope=args.boards,
-                   schedule_scope=args.schedules, integration_scope=args.task_integrations)
+                   schedule_scope=args.schedules, integration_scope=args.task_integrations,
+                   variable_scope=args.ci_variables)
     except Exception as error:
         # Keep command lines, server logs, URLs and HTTP bodies in the disposable workspace.
         output["fault"] = type(error).__name__

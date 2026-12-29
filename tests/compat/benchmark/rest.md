@@ -589,3 +589,31 @@ and subsequent reads separately. Both project paths must keep the original
 project integration ID, distinct from the group ID. Review the individual
 `route_gaps` and compare the restart snapshot even on a failed response
 check. These source-derived expectations still need live CE verification.
+
+## CI variables
+
+Use `--ci-variables` for both `rest_local.py` and `rest_tag_bindings.py`.
+Run `python3 -B scripts/compat.py run compat.benchmark.test_rest_variables --timeout 90`
+for the offline controls. This fixture creates an additional administrator
+in the disposable PostgreSQL cluster only. Verify the operator identity
+and the private group and project memberships before and after each pass.
+No pipeline runs. Variable values are synthetic and stay out of captures.
+
+Use the same key with distinct values at instance, group and project level.
+Only the operator can manage instance variables. Test the group owner,
+Reporter, outsider and anonymous client for the two private resources.
+Create protected files, require hidden values to be null, check duplicate
+and absent keys, edit a scoped value without changing the wildcard value,
+and repeat deletion. Check each single-item page, the first empty page,
+pagination links and the encoded path after restart. A missing scope must
+not select another row. An ambiguous key must point the caller to the
+environment filter.
+
+Use the CE CI variable entity and the three REST request specs for response
+shape. The generic `variable.json` requires an ID and a string value.
+The entity has no ID and returns null for a hidden value. The generic
+`variables.json` requires a wrapper while these endpoints return arrays.
+Pin both schema files to detect upstream changes. The fixture's shape
+verdict checks the entity fields. It does not certify conformance to those
+generic schemas. Verify the order, conflict messages, links and each
+role against live CE before assigning any paired credit.
