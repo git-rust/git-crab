@@ -590,6 +590,33 @@ project integration ID, distinct from the group ID. Review the individual
 `route_gaps` and compare the restart snapshot even on a failed response
 check. These source-derived expectations still need live CE verification.
 
+## Integration validation
+
+Select `--integration-validation` in both `rest_local.py` and
+`rest_tag_bindings.py`. Run the offline controls with
+`python3 -B scripts/compat.py run compat.benchmark.test_rest_integration_validation --timeout 90`.
+
+The other 42 production integrations have three PUT routes each. Use the
+required strings in the pinned CE OpenAPI request schemas. The two schemas
+without required fields still declare the Boolean inheritance switch.
+First submit a malformed switch as anonymous, outsider, Reporter and owner
+to distinguish parent authorization from parameter validation. Then omit
+one required field at a time. Check the exact error and read the settings
+as owner. The step belongs to the PUT case and makes a GET request. It
+does not replace the existing list or detail bindings.
+
+The CE group guard checks `params[:slug]` on detail reads. Expect the
+unavailable message for the three project-only slugs there. The PUT path
+has a literal slug and declares its parameters separately. The expected
+order of these validation failures needs confirmation on a live CE server.
+
+Use Emails on push as a successful write control with reserved addresses,
+both push events disabled and no delivery. Check a rejected update against
+the stored recipients. The legacy alias must update the same ID. A group
+write must use a different ID. Repeat the final 126 reads after restart.
+Captures retain verdicts, without raw responses or credentials. This
+schedule does not test successful setup for the other 41 integrations.
+
 ## CI variables
 
 Use `--ci-variables` for both `rest_local.py` and `rest_tag_bindings.py`.
