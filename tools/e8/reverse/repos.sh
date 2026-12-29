@@ -49,15 +49,16 @@ while read -r -u 3 uuid id project; do
         fi
         if [[ ! -s $id.applied ]]; then
             created=$(api owner GET "projects/$id" | jq -er 'select(.builds_access_level=="disabled") | .created_at | strings')
-            [[ -z $(git ls-remote --refs "$url" 'refs/heads/*' 'refs/tags/*') ]] ||
-                git ls-remote --refs "$url" 'refs/heads/*' 'refs/tags/*' | cmp - "$id.refs" >&2
+            # v2 ls-refs sends an upload-pack POST counted by CE as a fetch.
+            [[ -z $(git -c protocol.version=0 ls-remote --refs "$url" 'refs/heads/*' 'refs/tags/*') ]] ||
+                git -c protocol.version=0 ls-remote --refs "$url" 'refs/heads/*' 'refs/tags/*' | cmp - "$id.refs" >&2
             git -C "$dst" push --quiet --atomic origin 'refs/heads/*:refs/heads/*' 'refs/tags/*:refs/tags/*' >&2
             wait_for_push "$id" "$project" "$created"
             [[ $(target_sql -c 'SELECT NOT EXISTS (SELECT FROM p_ci_pipelines) AND NOT EXISTS (SELECT FROM p_ci_builds)') == t ]]
             sha256sum "$id.refs" > "$id.applied"
         fi
         sha256sum --check --status "$id.applied"
-        git ls-remote --refs "$url" 'refs/heads/*' 'refs/tags/*' | cmp - "$id.refs" >&2
+        git -c protocol.version=0 ls-remote --refs "$url" 'refs/heads/*' 'refs/tags/*' | cmp - "$id.refs" >&2
         jq -e 'has("main") and all(.[]; .push_access_level==40 and .merge_access_level==40 and .allow_force_push==false)' \
             "$src/forge-protected-branches.json" >/dev/null
         # CE's post-receive worker creates the default rule. A competing POST

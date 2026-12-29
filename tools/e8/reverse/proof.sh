@@ -47,7 +47,7 @@ while read -r uuid id project; do
     code=$(curl -qsS --noproxy '*' --max-time 30 --header "@$FBASE/outsider.hdr" \
         -o /dev/null -w '%{http_code}' "$CE_REVERSE_URL/api/v4/projects/$id")
     [[ $code == 404 ]]
-    git ls-remote --refs "$CE_REVERSE_URL/$project.git" 'refs/heads/*' 'refs/tags/*' |cmp - "$id.refs" >&2
+    git -c protocol.version=0 ls-remote --refs "$CE_REVERSE_URL/$project.git" 'refs/heads/*' 'refs/tags/*' |cmp - "$id.refs" >&2
     api_id=$(jq -er --arg u "$uuid" '.projects[$u].api_id' "$MAP")
     api owner GET "projects/$id/members/all?per_page=100" | jq -er --arg id "$api_id" -f "$base/project-grants.jq"
 done <projects >observed.unsorted
@@ -85,6 +85,7 @@ SQL
 cp queue-events observed.events
 bash "$base/compare.sh"
 bash "$base/negative.sh"
+bash "$base/fetches.sh" verify
 jq -e '.complete and .packages==102 and .manifests==102 and .configs==102 and .layers==102 and
        .reporter_publish=={generic:403,oci:401} and .outsider_read=={generic:404,oci:401}' pkg-read.json >/dev/null
 jq -e '.traces==44 and .archives==22 and .entries==22 and .denied==2' ci-read.json >/dev/null
