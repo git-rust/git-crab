@@ -11,7 +11,7 @@ use crate::{
 use axum::{
     extract::{FromRequest, OriginalUri, Path, Query, Request, State},
     http::{HeaderMap, StatusCode},
-    response::Response,
+    response::{IntoResponse, Response},
 };
 use chrono::{DateTime, SecondsFormat};
 use regex::RegexBuilder;
@@ -401,7 +401,13 @@ pub(super) async fn branches(
     Query(q): Query<RefQuery>,
 ) -> WebResult<Response> {
     let (project, repo) = readable_repository(&app, &headers, &id).await?;
-    let page = q.pagination.validate()?;
+    let page = match q.pagination.validate() {
+        Ok(page) => page,
+        Err(crate::access::WebError(StatusCode::BAD_REQUEST, "Invalid per_page")) => {
+            return Ok(super::parameter_error("per_page is invalid").into_response());
+        }
+        Err(error) => return Err(error),
+    };
     let sort = branch_sort(q.sort.as_deref().unwrap_or("name_asc"))?;
     let items = references(&repo, "refs/heads/", sort, q.search.as_deref()).await?;
     let total = items.len() as u64;

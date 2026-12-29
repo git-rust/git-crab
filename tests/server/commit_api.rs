@@ -593,3 +593,27 @@ fn tag_creation_returns_a_string_message_and_null_creation_time() {
         }
     });
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn branch_list_reports_invalid_per_page_by_id_and_path() {
+    fixture(|base, scope, sha, owner, _| {
+        for project in [scope, "/api/v4/projects/owner%2Fhistory"] {
+            let path = format!("{project}/repository/branches");
+            assert_eq!(
+                get_error(base, &format!("{path}?per_page=a"), owner, 400),
+                json!({"error":"per_page is invalid"})
+            );
+            let list = api(
+                base,
+                &format!("{path}?per_page=1&search=feature"),
+                owner,
+                "GET",
+                None,
+                200,
+            );
+            assert_eq!(list.as_array().map(Vec::len), Some(1));
+            assert_eq!(list[0]["commit"]["id"], sha);
+        }
+    });
+}
