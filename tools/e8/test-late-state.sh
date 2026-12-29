@@ -39,6 +39,7 @@ source_sql -d template1 -c 'CREATE DATABASE late_copy TEMPLATE template0'
 pg_dump --no-owner --no-acl -d late_state | source_sql -d late_copy >/dev/null
 export PGDATABASE=late_copy
 source_sql -f tools/e8/test-late-indexes.sql
+source_sql -f tools/e8/test-issue-times.sql >/dev/null
 for bad_index in 'DROP INDEX pending_removals_due' \
     'DROP INDEX reviews_project_author; CREATE INDEX reviews_project_author ON reviews(author,project_id)' \
     "DROP INDEX delivery_effects_uncertain; CREATE INDEX delivery_effects_uncertain
@@ -153,6 +154,10 @@ deny_late '370-374 unmapped discussion' \
 deny_late '370-374 unmapped discussion' \
     "INSERT INTO review_comments(review_id,author,body,imported_discussion_id)
         SELECT id,author,'review',repeat('b',40) FROM reviews" 'DELETE FROM review_comments'
+# Omission is encoded by a flag and an empty string, never a physical SQL NULL.
+deny_late '377 inconsistent review description' \
+    'ALTER TABLE reviews ALTER COLUMN description DROP NOT NULL; UPDATE reviews SET description=NULL' \
+    "UPDATE reviews SET description=''; ALTER TABLE reviews ALTER COLUMN description SET NOT NULL"
 deny_late '381 imported closure' \
     "INSERT INTO gitlab_review_imports(target_project,source_project,source_review,review_id,source_updated_at,fingerprint)
         SELECT project_id,1,1,id,now(),sha256('review') FROM reviews;

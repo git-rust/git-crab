@@ -14,12 +14,16 @@ JOIN public.projects p ON p.id=(m->'target'->>'id')::bigint
     AND p.namespace_id=(m->'target'->>'namespace')::bigint
     AND p.project_namespace_id=(m->'target'->>'project_namespace')::bigint
 JOIN public.namespaces parent ON parent.id=p.namespace_id AND parent.type='User'
+    AND parent.organization_id=p.organization_id
 JOIN public.namespaces child ON child.id=p.project_namespace_id AND child.type='Project'
-    AND child.parent_id=parent.id AND child.path=p.path
+    AND child.parent_id=parent.id AND child.path=p.path AND child.organization_id=p.organization_id
 JOIN public.routes r ON r.source_type='Project' AND r.source_id=p.id
     AND r.namespace_id=child.id AND r.path=parent.path||'/'||p.path AND r.path=s.path;
 DO $$
 BEGIN
+    IF pg_typeof((SELECT fetch_count FROM public.project_daily_statistics LIMIT 0))<>'integer'::regtype
+       OR pg_typeof((SELECT date FROM public.project_daily_statistics LIMIT 0))<>'date'::regtype
+    THEN RAISE EXCEPTION 'Unexpected CE daily fetch column types'; END IF;
     IF (SELECT count(*) FROM public.projects)<>4 OR (SELECT count(*) FROM mapped_fetch_projects)<>4
        OR (SELECT count(DISTINCT uuid) FROM mapped_fetch_projects)<>4
        OR (SELECT count(DISTINCT project_id) FROM mapped_fetch_projects)<>4

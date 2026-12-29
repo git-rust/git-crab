@@ -5,7 +5,9 @@ check_early_state() {
     (( version >= 321 )) || return 0
     local -a unsupported=(
         # CE stores integer counts. Keep the comparison in bigint until insertion.
-        [321]="SELECT FROM public.project_daily_fetches f
+        [321]="SELECT 1 WHERE pg_typeof((SELECT fetches FROM public.project_daily_fetches LIMIT 0))<>'bigint'::regtype
+                  OR pg_typeof((SELECT day FROM public.project_daily_fetches LIMIT 0))<>'date'::regtype
+               UNION ALL SELECT 1 FROM public.project_daily_fetches f
                WHERE f.fetches IS NULL OR f.fetches NOT BETWEEN 1 AND 2147483647
                   OR f.day IS NULL OR NOT isfinite(f.day)
                   OR f.day > (now() AT TIME ZONE 'UTC')::date

@@ -5,21 +5,6 @@ set -euo pipefail
 umask 077
 source tools/e8/exchange.sh
 source tools/e8/reverse/schema.sh
-check_recorded_server() {
-    jq -es --arg revision "$E8_FORGE_SHA" --arg digest "$server_sha256" '
-      length==1 and (.[0].environment.forge | .revision==$revision and .sha256==$digest)' "$E8_A" >/dev/null || {
-        echo 'The server build differs from round A.' >&2
-        return 1
-    }
-}
-check_unchanged_server() {
-    local digest
-    digest=$(sha256sum < "$FORGE_BIN") || return 1
-    [[ ${digest%% *} == "$server_sha256" ]] || {
-        echo 'The server build changed after preflight.' >&2
-        return 1
-    }
-}
 # A rebuild can replace the server between the initial check and either run.
 check_prerequisites() {
     local ci_help flag
@@ -30,7 +15,7 @@ check_prerequisites() {
             return 1
         }
     fi
-    if [[ $1 == --from-checkpoint ]]; then check_recorded_server || return 1; fi
+    if [[ $1 == --from-checkpoint ]]; then e8_check_recorded_server "$server_sha256" || return 1; fi
     ci_help=$("$FORGE_BIN" import-ci-history --help) || return 1
     for flag in --preflight --preserve-source-ids; do
         grep -Eq "^[[:space:]]*$flag([[:space:]]|$)" <<<"$ci_help" || {
@@ -47,7 +32,7 @@ if [[ ${1:-} == --check-candidate ]]; then
     [[ $# == 1 ]] || exit 2
     check_candidate_schema "${E8_FORGE_SHA:?}" --require-local
     check_prerequisites "$1"
-    check_unchanged_server
+    e8_check_unchanged_server "$server_sha256"
     exit 0
 fi
 check_candidate_schema "${E8_FORGE_SHA:?}"
@@ -83,7 +68,7 @@ if [[ $# == 0 ]]; then
     [[ ! -e $E8_LAB && ! -e $E8_CHECKPOINT ]]
     projects=$(target_sql -c 'SELECT count(*) FROM projects')
     [[ $projects == 0 ]]
-    check_unchanged_server
+    e8_check_unchanged_server "$server_sha256"
     mkdir -m 700 "$E8_LAB"
     echo "Private paired run in $E8_LAB"
 
@@ -101,8 +86,8 @@ else
 fi
 e8_check_ui_clients "$E8_A"
 e8_check_transport_clients "$E8_A"
-check_unchanged_server
-check_recorded_server
+e8_check_unchanged_server "$server_sha256"
+e8_check_recorded_server "$server_sha256"
 jq -e '.error=="" and .rounds.B==null and .rounds.A!=null and
     ([.exchange.ce_to_forge,.exchange.forge_to_ce] | all(.direct |
         .restore=="passed" and .passed==false and .compatible==false and .projects==4)) and

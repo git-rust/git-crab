@@ -8,8 +8,11 @@ SELECT * FROM json_to_recordset(:'issues'::json)
 CREATE TEMP TABLE imported_events ON COMMIT DROP AS
 SELECT m.target AS issue_id, i.namespace_id, u.id AS user_id,
        CASE e.state WHEN 'closed' THEN 2 WHEN 'reopened' THEN 5 END AS state,
-       e.created_at AT TIME ZONE 'UTC' AS created_at
-FROM json_to_recordset(:'events'::json) AS e(issue_id bigint,author text,state text,created_at timestamptz)
+       -- CE records event instants as timestamptz. Issue rows below use UTC wall time.
+       e.created_at, e.position
+FROM ROWS FROM (json_to_recordset(:'events'::json)
+   AS (issue_id bigint,author text,state text,created_at timestamptz))
+   WITH ORDINALITY AS e(issue_id,author,state,created_at,position)
 JOIN issue_map m ON m.source=e.issue_id JOIN issues i ON i.id=m.target
 JOIN users u ON u.username=e.author;
 LOCK TABLE resource_state_events IN SHARE ROW EXCLUSIVE MODE;
@@ -20,9 +23,10 @@ FROM issue_map m WHERE i.id=m.target
     AND NOT EXISTS (SELECT FROM issue_map WHERE retry)
     AND NOT EXISTS (SELECT FROM resource_state_events WHERE issue_id IN (SELECT target FROM issue_map));
 INSERT INTO resource_state_events(issue_id,namespace_id,user_id,state,created_at)
-SELECT e.* FROM imported_events e WHERE NOT EXISTS (
+-- The input array follows the original event IDs, including ties and backdated events.
+SELECT e.issue_id,e.namespace_id,e.user_id,e.state,e.created_at FROM imported_events e WHERE NOT EXISTS (
    SELECT FROM resource_state_events a WHERE a.issue_id=e.issue_id AND a.created_at=e.created_at
-) ORDER BY created_at;
+) ORDER BY e.position;
 DO $$
 BEGIN
    IF (SELECT count(*) FROM issue_map)<>3 OR
@@ -31,11 +35,14 @@ BEGIN
          AND i.created_at=m.created_at AT TIME ZONE 'UTC'
          AND i.updated_at=m.updated_at AT TIME ZONE 'UTC')<>3
    THEN RAISE EXCEPTION 'Divergent issue timestamps'; END IF;
+   IF EXISTS (SELECT FROM resource_state_events WHERE issue_id IN (SELECT target FROM issue_map)
+              AND source_commit IS NOT NULL)
+   THEN RAISE EXCEPTION 'Unexpected commit on a manual issue transition'; END IF;
    IF (SELECT count(*) FROM imported_events)<>44 OR EXISTS (
       (SELECT issue_id,namespace_id,user_id,state,created_at FROM resource_state_events WHERE issue_id IN (SELECT target FROM issue_map)
-       EXCEPT ALL TABLE imported_events)
+       EXCEPT ALL SELECT issue_id,namespace_id,user_id,state,created_at FROM imported_events)
       UNION ALL
-      (TABLE imported_events EXCEPT ALL
+      (SELECT issue_id,namespace_id,user_id,state,created_at FROM imported_events EXCEPT ALL
        SELECT issue_id,namespace_id,user_id,state,created_at FROM resource_state_events WHERE issue_id IN (SELECT target FROM issue_map))
    ) THEN RAISE EXCEPTION 'Divergent issue history'; END IF;
 END $$;

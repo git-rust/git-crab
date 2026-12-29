@@ -35,7 +35,7 @@ SELECT CASE
    OR EXISTS (SELECT FROM public.review_comments WHERE imported_discussion_id IS NOT NULL)
    THEN '370-374 unmapped discussion'
  WHEN EXISTS (SELECT projects_sort FROM public.user_preferences) THEN '376-383 user preferences'
- WHEN EXISTS (SELECT FROM public.reviews WHERE description_is_null IS NULL
+ WHEN EXISTS (SELECT FROM public.reviews WHERE description IS NULL OR description_is_null IS NULL
               OR (description_is_null AND description<>'')) THEN '377 inconsistent review description'
  WHEN EXISTS (SELECT FROM public.gitlab_review_closures) THEN '381 imported closure'
  WHEN EXISTS (SELECT FROM public.issue_review_mentions) THEN '382 issue mention'

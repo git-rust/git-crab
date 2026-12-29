@@ -33,6 +33,13 @@ for change in '/^321$/d' '/^363$/d' 's/^328$/329/' 's/^374$/375/' 's/^386$/385/'
         exit 1
     fi
 done
+# Keep every migration and both subsequences in order but move 315 before 311.
+awk '$1==311 {next} {print} $1==315 {print 311}' complete >reordered
+if check_sqlx_prefix "$(tail -n1 complete)" <reordered 2>error; then
+    echo 'Accepted SQLx migration 315 before 311' >&2
+    exit 1
+fi
+grep -Fxq 'Expected 285 migrations through 311, found 284.' error
 if check_schema_version '' 2>error; then exit 1; fi
 grep -Fxq 'No valid SQLx migration version found.' error
 
@@ -220,6 +227,21 @@ for input in "{\"environment\":{\"driver_revision\":\"$older\"}}" '{}' "$(cat or
     fi
 done
 mv original "$saved"
+
+# A direct resume must reject a different build before even checking clients.
+# The matching build reaches the UI client stub and stops there.
+check_resume_build() {
+    local expected=$1 status=0
+    E7_RUN=$E8_LAB/b E8_A=$saved E8_OUTPUT=$E8_LAB/converted FBASE=$E8_LAB/reverse \
+        bash "$driver/resume.sh" 2>error || status=$?
+    [[ $status == "$expected" && ! -e $E8_LAB/b ]]
+    if [[ $expected == 1 ]]; then grep -Fq 'server build' error; fi
+}
+check_resume_build 42
+E8_FORGE_SHA=$current check_resume_build 1
+echo '# replaced before resume' >> "$FORGE_BIN"
+check_resume_build 1
+cp original-server "$FORGE_BIN"
 
 # A stale receipt must stop the run before round A or a checkpoint conversion.
 cp "$driver/reverse/slot.sh" tools/e8/reverse/

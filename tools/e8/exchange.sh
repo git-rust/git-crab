@@ -15,6 +15,23 @@ e8_check_driver_revision() {
     fi
 }
 
+# Both entry points must verify the server before starting it on a restored copy.
+e8_check_recorded_server() {
+    jq -es --arg revision "$E8_FORGE_SHA" --arg digest "$1" '
+      length==1 and (.[0].environment.forge | .revision==$revision and .sha256==$digest)' "$E8_A" >/dev/null || {
+        echo 'The server build differs from round A.' >&2
+        return 1
+    }
+}
+e8_check_unchanged_server() {
+    local digest
+    digest=$(sha256sum < "$FORGE_BIN") || return 1
+    [[ ${digest%% *} == "$1" ]] || {
+        echo 'The server build changed after preflight.' >&2
+        return 1
+    }
+}
+
 # Match tools/e7/ui.sh. CPU order selects the CE and Forge clients respectively.
 e8_ui_clients() {
     local cpus=${E8_BROWSER_CPUS:-}
