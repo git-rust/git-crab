@@ -27,7 +27,8 @@ async fn data(repo: &Repo, reference: &str) -> WebResult<Response> {
             &[
                 "log",
                 "--no-merges",
-                "-6000",
+                "--max-count=6000",
+                "--no-show-signature",
                 "--format=%an%x00%ae%x00%cs",
                 &sha,
                 "--",

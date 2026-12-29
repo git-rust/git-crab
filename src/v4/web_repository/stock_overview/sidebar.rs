@@ -148,7 +148,7 @@ fn disabled(html: &mut String, label: &str, reason: &str) {
     let icon = sprite("plus", "gl-fill-icon-subtle gl-mr-3");
     html.push_str(&format!(r#"<li class="nav-item gl-leading-1">
 <span class="gl-inline-block has-tooltip" tabindex="0" title="{}">
-<button class="gl-button btn disabled btn-md btn-default stat-text gl-flex gl-items-center btn-link !gl-px-0" disabled aria-disabled="true" type="button"><span class="gl-button-text">
+<button class="gl-button btn disabled btn-md btn-default stat-text gl-flex gl-items-center btn-link !gl-px-0 !gl-pb-2" disabled aria-disabled="true" type="button"><span class="gl-button-text">
 <span>{icon}{}</span></span></button></span></li>"#, escape(reason), escape(label)));
 }
 

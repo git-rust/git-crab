@@ -62,7 +62,7 @@ repository	edit	/P/-/edit/*id	/P?view=edit-file	developer	projects/blob/edit	=	=
 repository	history	/P/-/commits/*id	/P?view=history /P/-/commits	reporter	projects/commits/show	=	=	getCommitList branches tags	src/v4/web_history.rs#page	upstream	visual/capture.py	History alias and file filters
 repository	commit	/P/-/commit/:id	/P?view=commit&sha=:sha	reporter	projects/commit/show	=	=	CommitReferences, Rapid Diffs, discussions, cherry_pick and revert	src/v4/web_repository/stock_commit.rs#page	upstream	commit_comments_browser.py	Commit metadata, diffs, line and general comments, cherry-pick and revert for writers
 repository	contributors	/P/-/graphs/:ref	-	reporter	projects/graphs/show	=	=	GET /P/-/graphs/:ref?format=json	src/v4/web_repository/stock_contributors.rs#show	upstream	repository_browser.py	Last 6000 non-merge commits
-repository	branches	/P/-/branches	-	reporter	projects/branches/index	=	=	branches/diverging_commit_counts	src/v4/refs/pages.rs#page	upstream	visual/capture.py	Protected branches and deletion
+repository	branches	/P/-/branches	-	reporter	projects/branches/index	=	=	branches/diverging_commit_counts POST /P/-/merged_branches	src/v4/refs/pages.rs#page	upstream	visual/capture.py	Protected branches and deletion
 repository	new branch	/P/-/branches/new	-	developer	projects/branches/new	=	=	POST /P/-/branches	src/v4/refs/pages.rs#page	upstream	visual/ce_native_branch.py	Compare validation state
 repository	tags	/P/-/tags	-	reporter	projects/tags/index	=	=	tags HTML	src/v4/refs/pages.rs#page	upstream	visual/capture.py	Populated tag list
 repository	new tag	/P/-/tags/new	-	developer	projects/tags/new	=	=	POST /P/-/tags	src/v4/refs/pages.rs#page	upstream	reference_pages.py	Compare protected tag denial

@@ -629,6 +629,7 @@ impl<'a> Api<'a> {
     }
 }
 
+#[track_caller]
 fn request_bytes(base: &str, path: &str, options: &[&str]) -> (u16, Vec<u8>) {
     request_response(base, path, options, None)
 }
@@ -648,6 +649,7 @@ fn request_with_headers(
     )
 }
 
+#[track_caller]
 fn request_response(
     base: &str,
     path: &str,

@@ -324,6 +324,28 @@ fn merged_cleanup_preserves_protected_unmerged_and_default_branches() {
             None,
             404,
         );
+        let cleanup = |auth: &NamedTempFile, origin: &str, method: &str| {
+            super::request(
+                p.base,
+                "/owner/repository-ops/-/merged_branches",
+                &[
+                    "-H",
+                    &format!("@{}", auth.path().display()),
+                    "-H",
+                    &format!("Origin: {origin}"),
+                    "--data",
+                    &format!("_method={method}"),
+                ],
+            )
+            .0
+        };
+        assert_eq!(cleanup(p.owner, "https://other.invalid", "delete"), 404);
+        assert_eq!(cleanup(p.owner, p.base, "get"), 404);
+        assert_eq!(cleanup(p.other, p.base, "delete"), 404);
+        assert_eq!(p.get("/repository/branches/copy")["commit"]["id"], a);
+        assert_eq!(cleanup(p.owner, p.base, "delete"), 303);
+        p.call("/repository/branches/copy", "GET", None, 404);
+        p.create("/repository/branches", json!({"branch":"copy","ref":a}));
         p.call(path, "DELETE", None, 202);
         p.call("/repository/branches/copy", "GET", None, 404);
         assert_eq!(p.get("/repository/branches/main")["commit"]["id"], head);

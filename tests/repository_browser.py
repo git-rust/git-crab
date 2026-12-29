@@ -37,6 +37,17 @@ def assert_commit_downloads(url, env, clone, sha):
 
 
 def pipeline_template(page, project, base):
+    desktop = page.viewport_size
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(project.web_url)
+    buttons = page.get_by_test_id("project-buttons")
+    setup = buttons.get_by_role("link", name="Set up CI/CD")
+    expect(setup).to_have_attribute("href", f"/{project.path_with_namespace}/-/ci/editor")
+    for action in ("Enable Auto DevOps", "Add Kubernetes cluster"):
+        unavailable = buttons.get_by_role("button", name=action)
+        expect(unavailable).to_be_disabled()
+        assert unavailable.bounding_box()["height"] == setup.bounding_box()["height"]
+    page.set_viewport_size(desktop)
     page.goto(project.web_url + "/-/pipelines")
     expect(page.get_by_role("heading", name="Get started with GitCrab CI/CD")).to_be_visible()
     with page.expect_popup() as popup:

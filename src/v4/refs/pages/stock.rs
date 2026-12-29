@@ -174,7 +174,12 @@ async fn branches(
 ) -> WebResult<String> {
     use std::fmt::Write as _;
     let can_delete_branches = repo.permission >= Permission::Write
-        && !crate::protection::branches::pending_default(&repo.path).map_err(internal)?;
+        && !crate::protection::branches::pending_default(&repo.path).map_err(internal)?
+        && crate::v4::lifecycle::is_writable(
+            &mut *app.db.acquire().await.map_err(internal)?,
+            repo.id,
+        )
+        .await?;
     let base = with_path(root, &["-", "branches"])?;
     let state = query.state.as_deref().unwrap_or("overview");
     let sorted_by = query.sort.as_deref().unwrap_or(if state == "stale" {
@@ -209,7 +214,7 @@ async fn branches(
         .unwrap();
     }
     let path = escape(root.path());
-    let actions = if repo.permission >= Permission::Write {
+    let actions = if can_delete_branches {
         let rules = if repo.permission >= Permission::Maintain {
             format!(
                 r#"<a data-testid="view-branch-rules" class="gl-button btn btn-md btn-confirm btn-confirm-tertiary " href="{path}/-/settings/repository#branch-rules"><span class="gl-button-text">
@@ -222,6 +227,7 @@ View branch rules
         format!(
             include_str!("../../../../web/refs/branch_actions.html"),
             rules = rules,
+            default = escape(default),
             root = path
         )
     } else {
@@ -659,6 +665,21 @@ fn download(root: &Url, project_id: i64, name: &str, kind: &str) -> String {
 pub(super) struct DeleteRef {
     #[serde(rename = "_method")]
     method: String,
+}
+
+pub(super) async fn delete_merged(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path((owner, project)): Path<(String, String)>,
+    Form(form): Form<DeleteRef>,
+) -> WebResult<Redirect> {
+    if form.method != "delete" || !crate::sessions::same_origin(&app, &headers) {
+        return Err(missing());
+    }
+    let id = format!("{owner}/{project}");
+    let list = stock_shell::with_path(&app.origin, id.split('/').chain(["-", "branches"]))?;
+    let _ = write::delete_merged(State(app), headers, Path(id)).await?;
+    Ok(Redirect::to(list.path()))
 }
 
 pub(super) async fn delete(
