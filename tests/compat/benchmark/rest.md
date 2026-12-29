@@ -730,6 +730,41 @@ with HTTP 200. Only the local process compares response bytes across
 restart. The review package contains projections. All six paired legs
 remain blocked until both engines and the transfer cases run.
 
+## Personal queues, subscriptions and issue links (W01, W04, W05 and W06)
+
+Use `--subscriptions` with `rest_local.py` and `rest_tag_bindings.py`.
+Run `python3 -B scripts/compat.py run compat.benchmark.test_rest_subscriptions --timeout 90`
+for offline controls. This plan covers 14 routes for the owner, Maintainer,
+Reporter, outsider and anonymous caller. Two private projects each have
+an issue and a merge request with IID 1. Link the issues across projects.
+Check the other issue from each list, preserve source and target orientation
+on both detail paths, reject duplicate links and delete a second link.
+A third issue in the same project must never expose the surviving link.
+
+The author starts subscribed. A Reporter can mark a merge request as a
+to-do but lacks the update permission required to subscribe to it.
+Exercise state transitions and empty 304 retries. Check the subscription
+flags through both parent GETs for each member before and after restart.
+The CE default for `work_item_legacy_url` is off. Expect ordinary issue
+links under `/-/work_items/` and merge requests under `/-/merge_requests/`.
+
+Check pending and completed to-dos by ID, target, author, timestamps and
+project. Traverse one-item pages through the empty page and check combined
+author, group and project filters at a page size of 100. Verify the default
+pending filter, invalid pagination, action and target filters, foreign IDs,
+single-item retries and bulk completion. Each actor has a distinct final
+queue. For `GET /user_counts` include both open merge requests without a
+reviewer in the author's assigned counts, as in `User#assigned_open_merge_requests_count`.
+Changing only one Reporter's count on HTTP 200 must leave a role-specific
+route gap.
+
+The checks use the required fields in the pinned issue, merge request
+and link schemas for these unassigned fixtures. They also check the
+to-do and user count entities. The plan makes 183 initial requests and
+repeats 43 reads after restart, plus six parent GETs in each phase.
+Only the local process handles raw responses. The package retains
+verdicts and leaves the six paired legs blocked.
+
 ## Branch and tag mutations and protections (W03)
 
 Use `--protections` with `rest_local.py` and `rest_tag_bindings.py`.
