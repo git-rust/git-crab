@@ -19,6 +19,7 @@ import rename_access
 import rename_clients as transport
 import rename_data as c
 import rename_events
+import rename_issues
 import rest
 import rest_client as client
 import rest_local as local
@@ -142,6 +143,8 @@ def summarize(output):
 
 def verify_stage(journey, output, prefix, index):
     journey.verify(prefix, index)
+    if output.get("fork_issues"):
+        rename_issues.observe(journey, output["control"] == "wrong-fork-issue")
     if output.get("event_pages"):
         rename_events.observe(journey, output["control"] == "repeat-event-page")
     if output["git_access"]:
@@ -195,6 +198,8 @@ def run(output, binary):
                         )
                         output["steps"] = journey.rows
                         journey.seed()
+                        if output["fork_issues"]:
+                            rename_issues.seed(journey)
                         verify_stage(journey, output, "before", 0)
                         if not handoff(journey, output):
                             output["summary"] = summarize(output)
@@ -211,6 +216,12 @@ def run(output, binary):
                         journey.client = transport.Client(origin, tokens, root)
                     verify_stage(journey, output, stage + ".verify", 2)
                 ledger.require(child.poll() is not None, "child alive")
+    if output["fork_issues"]:
+        output["stage"] = "fork_issues_check"
+        fault = output["control"] == "wrong-fork-issue"
+        rename_issues.check(output["steps"], fault)
+        if fault:
+            output["fork_issues_control_matched"] = True
     if output["event_pages"]:
         output["stage"] = "event_pages_check"
         fault = output["control"] == "repeat-event-page"
@@ -252,11 +263,19 @@ def main():
     parser.add_argument(
         "--lfs", action="store_true", help="fetch the source and fork objects with Git LFS"
     )
+    parser.add_argument("--fork-issues", action="store_true", help="check overlapping issue numbers in the fork")
     parser.add_argument("--event-pages", action="store_true", help="check push event pagination in both orders")
     parser.add_argument("--git-access", action="store_true", help="read each Git alias with the inherited roles")
     parser.add_argument("--disconnect-transfer", action="store_true", help="close the socket before reading status")
-    parser.add_argument("--fault", choices=("none", "wrong-fork-lfs", "wrong-transfer-readback", "wrong-git-actor", "repeat-event-page"), default="none")
+    parser.add_argument(
+        "--fault",
+        choices=("none", "wrong-fork-lfs", "wrong-transfer-readback", "wrong-git-actor",
+                 "repeat-event-page", "wrong-fork-issue"),
+        default="none",
+    )
     args = parser.parse_args()
+    if args.fault == "wrong-fork-issue" and not args.fork_issues:
+        parser.error("--fault wrong-fork-issue requires --fork-issues")
     if args.fault == "repeat-event-page" and not args.event_pages:
         parser.error("--fault repeat-event-page requires --event-pages")
     if args.fault == "wrong-transfer-readback" and not args.disconnect_transfer:
@@ -285,6 +304,7 @@ def main():
         with_lfs=args.lfs,
         git_access=args.git_access,
         event_pages=args.event_pages,
+        fork_issues=args.fork_issues,
         disconnect_transfer=args.disconnect_transfer,
         control=args.fault,
         blocked_legs=list(ledger.LEGS),

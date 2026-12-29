@@ -13,6 +13,7 @@ MOVED = TARGET + "/origin"
 FINAL = TARGET + "/renamed"
 FORK = "swap-lab/private-copy"
 TITLE = "Pending R00needle"
+REMOVED = "Pending removed"
 PROOF = b"R00-needle\n"
 BLOB = b"R00\x00byte integrity\n"
 POINTER = (
@@ -30,6 +31,9 @@ FILES = {
 PROJECTS = "spec/requests/api/projects_spec.rb"
 GIT_HTTP = "spec/requests/git_http_spec.rb"
 RULES = {
+    "issue_iid": ("lib/api/helpers.rb", 399, "find_by!(iid: iid)"),
+    "issue_project": ("lib/api/helpers.rb", 397, "project_id: project.id"),
+    "search_project": ("lib/api/search.rb", 382, "project_id: user_project.id"),
     "event_sort": ("lib/api/project_events.rb", 21, "asc or desc order by created_at"),
     "event_pages": ("lib/api/project_events.rb", 34, "use :pagination"),
     "git_moved": (GIT_HTTP, 1227, "have_gitlab_http_status(:ok)"),

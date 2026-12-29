@@ -112,16 +112,16 @@ class Journey:
         self.issue = self.api(
             "active", "W04", "issue", self.pid, data=dict(title=d.TITLE), expected=201
         )
-        removed = self.api(
+        self.removed = self.api(
             "remove.create",
             "W04",
             "issue",
             self.pid,
-            data=dict(title="Pending removed"),
+            data=dict(title=d.REMOVED),
             expected=201,
         )
-        self.deleted = removed["iid"]
-        self.check(distinct=self.deleted != self.issue["iid"] and removed["id"] != self.issue["id"])
+        self.deleted = self.removed["iid"]
+        self.check(distinct=self.deleted != self.issue["iid"] and self.removed["id"] != self.issue["id"])
         self.api("remove", "W04", "remove", self.pid, self.deleted, expected=204)
         self.api(
             "wiki",
@@ -244,16 +244,21 @@ class Journey:
                 )
 
     def search(self, scope):
-        route = f"/api/v4/projects/{self.pid}/search?scope={scope}&search=R00needle"
+        hits = self.search_results("search." + scope, self.pid, scope, "R00needle")
+        return self.one(hits)
+
+    def search_results(self, label, project, scope, term):
+        ledger.require(d.positive(project), "unbound project search")
+        route = f"/api/v4/projects/{project}/search?scope={scope}&search={term}"
         result = self.client.request("GET", route)
         self.record(
-            "search." + scope,
+            label,
             "W06",
             result["status"],
             expected=200,
             extension="GET /projects/:id/search",
         )
-        return self.one(result["body"])
+        return result["body"]
 
     def one(self, data):
         ok = isinstance(data, list) and len(data) == 1 and isinstance(data[0], dict)
