@@ -80,6 +80,18 @@ from `::API::Base` and have its own mount. For example, the two Jira
 `Subscriptions` classes retain their distinct `JiraConnect` and `JiraForge`
 owners. The parent mount supplies no URL path or endpoint by itself.
 
+For the two qualified Error Tracking class names, check the `request_spec`
+field in each proposed link. `lib/api/error_tracking/client_keys.rb` and
+`project_settings.rb` declare `ErrorTracking::ClientKeys` and
+`ErrorTracking::ProjectSettings` under `module API`. Require one direct
+v4 mount for each full name, a direct `::API::Base` superclass and a
+single defining file among the inspected API sources. Each of the three
+verb and path pairs per file must match its own literal request description
+under the same fully qualified RSpec owner. The declaration and spec blobs
+are pinned separately. A conflicting owner, missing description or
+duplicate mount blocks the draft. The review reads these specs without
+executing Ruby examples or inferring feature availability.
+
 For the two MLflow entrypoints, check the extra `entrypoint` record.
 It contains the reviewed CE file and blob, the outer mount, the project
 prefix and the inner mount line for the child class. The prefix constant

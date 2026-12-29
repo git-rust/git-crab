@@ -1,6 +1,8 @@
 """F01 links require an exact CE declaration and a matching registered path."""
 from copy import deepcopy
+import hashlib
 import unittest
+from unittest.mock import patch
 
 import ledger
 import rest
@@ -261,7 +263,6 @@ class InheritedPaths(unittest.TestCase):
         self.assertFalse(list(routes.classes([tree], {"API::Integrations": [318]})))
 
     def test_reopened_parent_mount_does_not_register_an_unmounted_child(self):
-        from unittest.mock import patch
         tree, _, _ = self.nested()
         mounted = {"API::Integrations": [318], "API::Integrations::JiraConnect::Subscriptions": [322]}
         path = "lib/api/integrations/jira_forge/subscriptions.rb"
@@ -280,6 +281,110 @@ class InheritedPaths(unittest.TestCase):
         tree, parent, child = self.nested()
         parent[3][1] = [block("get", "wrong"), ["if", [], [child], None]]
         self.assertFalse(list(routes.classes([tree], {"API::Integrations": [318]})))
+
+
+class QualifiedOwners(unittest.TestCase):
+    def setUp(self):
+        def const(name):
+            return ["@const", name, [4, 8]]
+
+        self.path = "lib/api/error_tracking/client_keys.rb"
+        self.spec = "spec/requests/api/error_tracking/client_keys_spec.rb"
+        self.owner = "API::ErrorTracking::ClientKeys"
+        self.mounted = {self.owner: [291]}
+        self.routes = ["GET /projects/:id/error_tracking/client_keys",
+                       "POST /projects/:id/error_tracking/client_keys",
+                       "DELETE /projects/:id/error_tracking/client_keys/:key_id"]
+        self.lines = [""] * 4 + [
+            f"RSpec.describe {self.owner}, feature_category: :observability do",
+            *(f'  describe "{route}" do' for route in self.routes),
+        ]
+        segment = block("segment", ":id/error_tracking", block("get", "/client_keys"),
+                        block("post", "/client_keys"), block("delete", "/client_keys/:key_id"))
+        name = ["const_path_ref", ["var_ref", const("ErrorTracking")], const("ClientKeys")]
+        base = ["const_path_ref", ["top_const_ref", const("API")], const("Base")]
+        self.child = ["class", name, base, ["bodystmt", [block("resource", "projects", segment)], None, None, None]]
+        self.wrapper = ["module", ["const_ref", const("API")],
+                        ["bodystmt", [["void_stmt"], self.child], None, None, None]]
+        self.tree = ["program", [self.wrapper]]
+
+    def collect(self, *, source=BLOB, spec=None, mounts=None, extra=None):
+        raw = "\n".join(self.lines).encode()
+        digest = hashlib.sha1(b"blob %d\0" % len(raw) + raw, usedforsecurity=False).hexdigest()
+        pins = {self.path: (BLOB, self.spec, digest)}
+        trees = {self.path: self.tree}
+        if extra is not None:
+            trees["lib/api/other.rb"] = extra
+        files = {path: {"ce_blob": source} for path in trees}
+        with (patch.dict(routes.QUALIFIED, pins),
+              patch.object(routes.rest, "git_blob", return_value=raw if spec is None else spec),
+              patch.object(routes, "mounts", return_value=self.mounted if mounts is None else mounts),
+              patch.object(routes, "nested_mounts", return_value={}),
+              patch.object(routes.ruby_sources, "parse", return_value=trees)):
+            return routes.collect(None, files, list(files))
+
+    def test_exact_owner_mount_and_request_evidence(self):
+        items = self.collect()
+        self.assertEqual([item["route"] for item in items], self.routes)
+        for i, item in enumerate(items, 6):
+            self.assertEqual(item["owner"], self.owner)
+            self.assertEqual(item["mounts"], [291])
+            self.assertEqual(item["request_spec"]["path"], self.spec)
+            self.assertEqual(item["request_spec"]["line"], i)
+
+    def test_no_indirect_wrong_or_duplicate_mount(self):
+        for mounted in ({}, {"API::ClientKeys": [291]}, {"API::ErrorTracking": [291]},
+                        {self.owner: [291, 292]}):
+            with self.subTest(mounted=mounted), self.assertRaises(ValueError):
+                self.collect(mounts=mounted)
+
+    def test_other_outer_module_or_relative_base_is_not_the_mounted_owner(self):
+        self.wrapper[1][1][1] = "Other"
+        with self.assertRaises(ValueError):
+            self.collect()
+        self.wrapper[1][1][1] = "API"
+        self.child[2][1][0] = "var_ref"
+        with self.assertRaises(ValueError):
+            self.collect()
+
+    def test_dynamic_qualified_receiver_and_extra_declaration_are_blocked(self):
+        self.child[1][1][0] = "vcall"
+        with self.assertRaises(ValueError):
+            self.collect()
+        self.child[1][1][0] = "var_ref"
+        self.wrapper[2][1].append(deepcopy(self.child))
+        with self.assertRaises(ValueError):
+            self.collect()
+
+    def test_rehashed_wrong_owner_or_different_request_does_not_bind(self):
+        original = self.lines.copy()
+        for index, replacement in ((4, original[4].replace("ClientKeys", "ProjectSettings")),
+                                   (5, original[6]), (6, original[6].replace("POST", "PUT")),
+                                   (7, original[7].replace(":key_id", ":id")), (7, "")):
+            with self.subTest(index=index), self.assertRaises(ValueError):
+                self.lines = original.copy()
+                self.lines[index] = replacement
+                self.collect()
+
+    def test_unreviewed_copy_of_the_qualified_class_blocks_linking(self):
+        with self.assertRaises(ValueError):
+            self.collect(extra=deepcopy(self.tree))
+
+    def test_second_owner_file_is_ambiguous_even_without_static_routes(self):
+        child = deepcopy(self.child)
+        child[1] = ["const_ref", child[1][2]]
+        child[3][1] = [block("helpers", "other")]
+        scope = ["module", ["const_ref", ["@const", "ErrorTracking", [4, 8]]], ["bodystmt", [child]]]
+        root = deepcopy(self.wrapper)
+        root[2][1] = [scope]
+        with self.assertRaises(ValueError):
+            self.collect(extra=["program", [root]])
+
+    def test_changed_source_or_request_blob_is_rejected(self):
+        with self.assertRaises(ValueError):
+            self.collect(source="b" * 40)
+        with self.assertRaises(ValueError):
+            self.collect(spec=b"changed")
 
 
 class NestedMounts(unittest.TestCase):
@@ -329,7 +434,6 @@ class NestedMounts(unittest.TestCase):
                 routes.entrypoint(lines, self.name, self.mounts, 43)
 
     def test_independently_pinned_entrypoint_bytes_are_required(self):
-        from unittest.mock import patch
         files = {name: {"ce_blob": pin} for name, (pin, _, _) in routes.ENTRYPOINTS.items()}
         with patch.object(routes.rest, "git_blob", return_value=b"changed"), self.assertRaises(ValueError):
             routes.nested_mounts(None, files, self.mounts)

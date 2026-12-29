@@ -117,6 +117,61 @@ def mounts(raw):
     return result
 
 
+QUALIFIED = {
+    "lib/api/error_tracking/client_keys.rb": (
+        "9dde280ade783287ef56250d7dfc647a07e9c86e",
+        "spec/requests/api/error_tracking/client_keys_spec.rb",
+        "1d38bbc871d16f814f3554239a3817ab8440f749",
+    ),
+    "lib/api/error_tracking/project_settings.rb": (
+        "4502157503470766762c6f412337c0e464c69a99",
+        "spec/requests/api/error_tracking/project_settings_spec.rb",
+        "ddd2481807314095f457716ef0727159c8f6e4d1",
+    ),
+}
+
+
+def blob_id(raw):
+    return hashlib.sha1(b"blob %d\0" % len(raw) + raw, usedforsecurity=False).hexdigest()
+
+
+def qualified_class(tree):
+    """Match one relative two-part class name directly under module API."""
+    match tree:
+        case ["program", [["module", ["const_ref", ["@const", "API", _]],
+                           ["bodystmt", body, None, None, None]]]]:
+            match [node for node in body if node != ["void_stmt"]]:
+                case [["class", ["const_path_ref", ["var_ref", ["@const", scope, _]], ["@const", name, _]],
+                       ["const_path_ref", ["top_const_ref", ["@const", "API", _]], ["@const", "Base", _]],
+                       ["bodystmt", statements, None, None, None]]]:
+                    return f"API::{scope}::{name}", statements
+    return None
+
+
+def qualified_routes(checkout, path, source, declaration, mounted):
+    expected, spec, digest = QUALIFIED[path]
+    ledger.require(declaration is not None, "unexpected qualified API declaration")
+    owner, body = declaration
+    ledger.require(source == expected and len(mounted.get(owner, [])) == 1, "wrong qualified API owner")
+    raw = rest.git_blob(checkout, ledger.CE, spec)
+    ledger.require(blob_id(raw) == digest, "changed request spec")
+    lines = raw.decode().splitlines()
+    heading = f"RSpec.describe {owner}, feature_category: :observability do"
+    ledger.require([line for line in lines if line.startswith("RSpec.describe ")] == [heading],
+                   "different request spec owner")
+    requests = {}
+    for number, line in enumerate(lines, 1):
+        if match := re.fullmatch(r'  describe "([A-Z]+ /[^"]+)" do', line):
+            ledger.require(match[1] not in requests, "duplicate request description")
+            requests[match[1]] = number
+    declarations = list(methods(body))
+    ledger.require(len(declarations) == len(requests) == 3 and {route for _, route in declarations} == requests.keys(),
+                   "unmatched qualified API route")
+    for line, route in declarations:
+        yield dict(path=path, line=line, owner=owner, mounts=mounted[owner], ce_blob=source, route=route,
+                   request_spec=dict(path=spec, line=requests[route], ce_blob=digest))
+
+
 ENTRYPOINTS = {
     "lib/api/ml/mlflow/entrypoint.rb":
         ("5bdf99b547f584be0bdeedd6e9004bea7763065a", "API::Ml::Mlflow", 43),
@@ -147,8 +202,7 @@ def nested_mounts(checkout, files, mounted):
     children = {}
     for path, (blob, namespace, resource) in ENTRYPOINTS.items():
         raw = rest.git_blob(checkout, ledger.CE, path)
-        oid = hashlib.sha1(b"blob %d\0" % len(raw) + raw, usedforsecurity=False).hexdigest()
-        ledger.require(oid == files[path]["ce_blob"] == blob, "changed entrypoint blob")
+        ledger.require(blob_id(raw) == files[path]["ce_blob"] == blob, "changed entrypoint blob")
         for owner, edge in entrypoint(raw.decode().splitlines(), namespace, mounted, resource).items():
             children[owner] = dict(edge, path=path, ce_blob=blob)
     return children
@@ -157,13 +211,21 @@ def nested_mounts(checkout, files, mounted):
 def collect(checkout, files, paths):
     mounted = mounts(rest.git_blob(checkout, ledger.CE, MOUNT))
     nested = nested_mounts(checkout, files, mounted)
+    owners = defaultdict(set)
     result = []
     for offset in range(0, len(paths), 16):
         group = {p: files[p] for p in paths[offset:offset+16]}
         entries = {p: row["ce_blob"] for p, row in group.items()}
         trees = ruby_sources.parse(group, ce_sources.blobs(checkout, entries), ".rb")
         for path, tree in trees.items():
+            declaration = qualified_class(tree)
+            if declaration is not None:
+                owners[declaration[0]].add(path)
+            if path in QUALIFIED:
+                result.extend(qualified_routes(checkout, path, entries[path], declaration, mounted))
+                continue
             for owner, body in classes(tree[1], mounted):
+                owners[owner].add(path)
                 via = nested.get(owner)
                 if owner not in mounted and not via:
                     continue
@@ -173,6 +235,8 @@ def collect(checkout, files, paths):
                     if via:
                         item["entrypoint"] = via
                     result.append(item)
+    ledger.require(all(len(owners[item["owner"]]) == 1 for item in result if "request_spec" in item),
+                   "multiple files for qualified API owner")
     return result
 
 
