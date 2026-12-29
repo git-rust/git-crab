@@ -523,7 +523,7 @@ compat.benchmark.test_fixtures_restore	tests/compat/benchmark/test_fixtures_rest
 compat.benchmark.test_fixtures_restore_git	tests/compat/benchmark/test_fixtures_restore_git.py	pr	10	database-exchange	fixture	git,python	-	-
 compat.benchmark.lab_driver	tests/compat/benchmark/lab_driver.py	manual	1	database-exchange	files	python	-	plan
 compat.benchmark.direct_b	tests/compat/benchmark/direct_b.py	manual	1	database-exchange	fixture	ce-source,git,local,python	-	--ce-source <checkout> --candidate <sha> --binary <binary> --binary-sha256 <digest>
-compat.benchmark.test_direct_b	tests/compat/benchmark/test_direct_b.py	pr	9	database-exchange	fixture	python	-	-
+compat.benchmark.test_direct_b	tests/compat/benchmark/test_direct_b.py	pr	12	database-exchange	fixture	python	-	-
 compat.benchmark.direct_b_objects	tests/compat/benchmark/direct_b_objects.py	manual	1	database-exchange	files	python	-	<results.json> --sha256 <digest> --candidate <sha>
 compat.benchmark.test_direct_b_objects	tests/compat/benchmark/test_direct_b_objects.py	pr	12	database-exchange	fixture	python	-	-
 compat.benchmark.mr_schema	tests/compat/benchmark/mr_schema.py	manual	1	benchmark-reproduction	files	ce-source,git,python,ruby	-	<results.json> --sha256 <digest> --candidate <sha> --ce-source <checkout>
@@ -567,7 +567,7 @@ compat.benchmark.test_schema_impact	tests/compat/benchmark/test_schema_impact.py
 compat.benchmark.schema_declarations	tests/compat/benchmark/schema_declarations.py	manual	1	database-exchange	files	ce-source,git,python	-	write --ce-source <checkout> --scope <scope> --scope-receipt <digest> --d02 <reports> --receipt <digest> --ce-catalog-sha256 <digest> --candidate <sha> --binary-sha256 <digest> --out <new-directory>
 compat.benchmark.test_schema_declarations	tests/compat/benchmark/test_schema_declarations.py	pr	15	database-exchange	fixture	python	-	-
 compat.benchmark.schema_receiver	tests/compat/benchmark/schema_receiver.py	manual	1	database-exchange	files	ce-source,git,python	-	--ce-source <checkout> --candidate <sha> --binary-sha256 <digest> --d02 <reports> --d03 <startup> --receipt <digest>
-compat.benchmark.test_schema_receiver	tests/compat/benchmark/test_schema_receiver.py	pr	10	database-exchange	fixture	python	-	-
+compat.benchmark.test_schema_receiver	tests/compat/benchmark/test_schema_receiver.py	pr	13	database-exchange	fixture	python	-	-
 compat.benchmark.migration_reviews	tests/compat/benchmark/migration_reviews.py	manual	1	database-exchange	fixture	git,local,postgres,python	-	--candidate <sha> --binary <binary> --binary-sha256 <digest>
 compat.benchmark.test_migration_reviews	tests/compat/benchmark/test_migration_reviews.py	pr	9	database-exchange	fixture	git,python	-	-
 compat.benchmark.migration_ci	tests/compat/benchmark/migration_ci.py	manual	1	database-exchange	fixture	git,local,postgres,python	-	--candidate <sha> --binary <binary> --binary-sha256 <digest>

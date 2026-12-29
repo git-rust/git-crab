@@ -29,6 +29,13 @@ python3 -B tests/compat/benchmark/schema_receiver.py \
 ## Interpretation
 
 * The verifier re-reads both migration sets from pinned Git objects and compares the SHA-384 SQLx values, order and success fields with D02. It recomputes the D03 native ledger digest and both catalog fingerprints from the corresponding D02 evidence. Both receiver copies must start on that exact CE catalog.
+* The D03 v2 profile binds every CE table count and sequence state to the original
+  D02 inventory. Replay starts from zero rows and each sequence's own uncalled start,
+  applies only reported changes to known objects and verifies each digest. Unknown
+  names, incomplete coverage, a missing relation without catalog drift or a positive
+  row count hidden by a false flag invalidate the evidence. A valid sequence-only
+  change on refusal yields `refusal_with_changes`. Older v1 receipts lack this
+  evidence and require a fresh capture.
 * All ten query shapes are required on both engines. Native and shared probes are controls. The reported opposite-schema SQLSTATEs describe read-only PostgreSQL preparation, independently of any first error at application startup.
 * The D03 verdict is recomputed. A repeated refusal identifying `projects.id` must match both catalogs. An example negative control is a native ledger with the correct row count and a different checksum. Tests also cover a future ready receiver, mismatched source revisions, missing probes and writes incorrectly marked as exercised.
 * Exit 0 means verified startup on two empty-schema copies. Exit 1 means a verified repeated refusal. Exit 2 means invalid, incomplete or inconsistent evidence. All outcomes leave populated Phase B, previous data, mutations, restart and performance unverified. A valid refusal does not establish that an application can read or write opposite-origin data.

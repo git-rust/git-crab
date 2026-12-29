@@ -12,6 +12,8 @@ import schema_receiver as receiver
 
 def catalog(native):
     rows = [["database", "", "", "", {"version": "170012"}],
+            ["table", "public", "projects", "", {"kind": "r"}],
+            ["sequence", "public", "projects_id_seq", "", {"start": 1}],
             ["column", "public", "projects", "id", {"type": "uuid" if native else "bigint"}]]
     if native:
         rows.append(["table", "public", "_sqlx_migrations", "", {"kind": "r"}])
@@ -24,9 +26,11 @@ class Receiver(unittest.TestCase):
         self.archive = dict(rails_source={}, sqlx_expected={"1": self.expected[1]}, sqlx_errors=[],
                             sqlx_applied=[[1, True, "a"*96]])
         empty = dict(present=False, rows=0, success=0, sha256=None)
-        self.ce = receiver.catalog(catalog(False), empty)
-        self.rust = receiver.catalog(catalog(True), receiver.history(self.archive, self.expected, {}))
-        origin = dict(schema=self.ce, counts=dict(projects=0, issues=0, users=0, versions=0))
+        self.ce, rows = receiver.catalog(catalog(False), empty)
+        self.rust, _ = receiver.catalog(catalog(True), receiver.history(self.archive, self.expected, {}))
+        self.plan = direct_b.data_plan(rows)
+        data = direct_b.data_summary(self.plan, self.plan)
+        origin = dict(schema=self.ce, data=data)
         control = dict(target="native", state="ready_empty_list", target_verified=True,
                        listener=True, first_read_ns=1, first_write_ns=None,
                        before=dict(sqlx=empty, postgres="170012", project_id=None), after=self.rust)
@@ -35,14 +39,15 @@ class Receiver(unittest.TestCase):
         attempts = [dict(target=name, target_verified=True, listener=False, exit=1,
                          state="exited", failure=failure, before=self.ce, after=self.ce,
                          first_read_ns=None, first_write_ns=None, repository_changed=False,
-                         catalog_changed=False, counts_changed=False) for name in direct_b.COPIES]
-        self.report = dict(profile="ce-ddl-empty-git-v1", source=origin, source_after=origin,
+                         catalog_changed=False, counts_changed=False,
+                         data_before=deepcopy(data), data_after=deepcopy(data)) for name in direct_b.COPIES]
+        self.report = dict(profile=direct_b.PROFILE, source=origin, source_after=origin,
                            source_unchanged=True, control=control, attempts=attempts, exit=1,
                            outcome="refusal_unchanged", issue_249="not_observed", phase_b="not_exercised",
                            blocked=dict.fromkeys(direct_b.STEPS, "no_populated_checkpoint"))
 
     def check(self):
-        return receiver.startup_check(self.report, self.ce, self.rust)
+        return receiver.startup_check(self.report, self.ce, self.rust, self.plan)
 
     def test_refusal_and_future_readiness_remain_separate(self):
         self.assertEqual(self.check(), ("refusal_unchanged", 1))
@@ -92,6 +97,46 @@ class Receiver(unittest.TestCase):
         self.report["blocked"].pop("writes")
         with self.assertRaises(ValueError):
             self.check()
+
+    def test_d02_starts_and_all_copy_observations_are_required(self):
+        for side in ("data_before", "data_after"):
+            for name, value in (("tables", True), ("sequences", 0), ("sha256", "9"*64)):
+                altered = deepcopy(self.report)
+                altered["attempts"][0][side][name] = value
+                with self.subTest(side=side, name=name), self.assertRaises(ValueError):
+                    receiver.startup_check(altered, self.ce, self.rust, self.plan)
+        self.plan["sequences"]["public.projects_id_seq"] = direct_b.sequence_digest([2, False])
+        with self.assertRaises(ValueError):
+            self.check()
+
+    def test_reconstruct_sequence_drift_and_reject_concealed_refusal_mutations(self):
+        attempt = self.report["attempts"][0]
+        state = deepcopy(self.plan)
+        state["sequences"]["public.projects_id_seq"] = direct_b.sequence_digest([1, True])
+        attempt["data_after"] = direct_b.data_summary(self.plan, state)
+        with self.assertRaises(ValueError):
+            self.check()
+        self.report["outcome"] = "refusal_with_changes"
+        self.assertEqual(self.check(), ("refusal_with_changes", 1))
+        attempt["data_after"]["changes"]["sequences"].clear()
+        with self.assertRaises(ValueError):
+            self.check()
+
+    def test_aggregate_count_flag_and_typed_sparse_row_changes(self):
+        attempt = self.report["attempts"][0]
+        state = deepcopy(self.plan)
+        self.report["outcome"] = "refusal_with_changes"
+        state["tables"]["public.projects"] = 1
+        attempt["data_after"] = direct_b.data_summary(self.plan, state)
+        with self.assertRaises(ValueError):
+            self.check()
+        attempt["counts_changed"] = True
+        self.assertEqual(self.check(), ("refusal_with_changes", 1))
+        for value in (True, None, -1):
+            state["tables"]["public.projects"] = value
+            attempt["data_after"] = direct_b.data_summary(self.plan, state)
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                self.check()
 
     def test_type_error_must_match_both_catalogs(self):
         self.report["attempts"][0]["failure"]["observed"] = "integer"

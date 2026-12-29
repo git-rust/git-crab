@@ -40,10 +40,20 @@ before interpreting any exit code.
   two copy attempts. Each attempt creates a database from the CE template and a distinct
   empty repository directory. The first receiver database is dropped before creating
   the second. No identifiers are translated and no migration or table is injected.
-* Each receiver's structural digest, SQLx presence and history, counts of projects,
-  users, issues and Rails migration rows, and empty storage state are compared before
-  and after startup. The same projection and storage emptiness are rechecked on the
-  original. This detects changes in the selected projections only.
+* Each receiver's structural digest, SQLx presence and history, repository emptiness
+  and physical data are compared before and after startup. Repeat the same checks
+  on the original. The `ce-ddl-empty-git-v2` profile uses every ordinary and
+  partitioned table and sequence in the pinned CE catalog. Read-only statements
+  count rows with `ONLY` so a partition contributes its rows once. Each sequence
+  observation covers both `last_value` and `is_called`. An uncalled sequence can
+  change even when no insert succeeds and the catalog definition stays identical.
+* Require an empty origin with every sequence at its own uncalled start. Compare
+  the two input copies to that baseline. `data_before` and `data_after` include
+  coverage counts, a digest of the complete projection and sparse changes. Table
+  changes contain counts. Sequence changes contain digests. A missing or replaced
+  relation has a null observation. Read the changes separately for each attempt.
+  The [D02 cross-check](schema_receiver.md) reconstructs the baseline and verifies
+  the recorded changes.
 * A refusal requires two nonzero exits before the listener, matching diagnostic classes,
   a valid native control and proof of the selected target on each attempt. The first
   recognized diagnostic is classified using the [exchange log parser](../db_swap/exchange.py).
@@ -57,3 +67,6 @@ The recorded durations include polling and local startup. The first verified rea
 refers only to the empty project list. No application write, SSH operation, old project,
 populated repository, object store, queue or restart is exercised. All downstream steps
 stay blocked until a populated matching checkpoint is available.
+This detects persistent differences in the original relations. Transient changes
+that are reversed before shutdown, writes to newly created tables and same-count
+substitutions on populated databases need other controls.
