@@ -10,7 +10,7 @@ const PACKAGE: &str = "/packages/generic/migration-drain/1.0.0/proof.txt";
 fn date(value: &Value) -> i64 {
     chrono::DateTime::parse_from_rfc3339(value.as_str().unwrap())
         .unwrap()
-        .timestamp_millis()
+        .timestamp_micros()
 }
 
 fn check_planning(owner: Api<'_>, scope: &str, saved: &Value, source: &Value) -> Value {
