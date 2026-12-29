@@ -1,4 +1,4 @@
-"""Review T02 repository reads and project uploads against exact F01 routes."""
+"""Review T02 repository reads and Markdown uploads against exact F01 routes."""
 import argparse
 from collections import Counter
 import os
@@ -24,6 +24,7 @@ PLAN = "3853037368309b12fe2985b207049c639574113ecd7a6a27ba51e09a2c8dc292"
 UNSIGNED = "cb3b3eee8029c6243b0d12c7c6557987e67faf2052ef11a1d8745da676a1fbee"
 FILE_HEAD = "b2e4941316211e9b8fcbd9c7f1d6f785997fb33f9d09eaa9478a3782597e8200"
 STATUSES = "7a26f4a6a2bbe366b0fdf06dc7386f6d84c8f85f664baf7d6dd7287389b63ba9"
+GROUP_UPLOADS = "745995f73ccd74909546dc893aea6134cae0db290fd7a5da5f35bf3e678ef454"
 UPLOADS = "8e43902ddd90a82285979fa46a0f26f913f55e3dbc738e42c98f2869107654b5"
 FIXTURE = "private-five-tags"
 SLUGS = {rest_tags.ROUTE: "tags", statuses.ROUTE: "statuses",
@@ -51,8 +52,8 @@ def attempt(row, request):
 
 
 def replay(data, source, binary, driver, *, unsigned=False, file_head=False, commit_statuses=False,
-           markdown_uploads=False):
-    ledger.require(sum((unsigned, file_head, commit_statuses, markdown_uploads)) <= 1, "mixed T02 plans")
+           markdown_uploads=False, group_uploads=False):
+    ledger.require(sum((unsigned, file_head, commit_statuses, markdown_uploads, group_uploads)) <= 1, "mixed T02 plans")
     pins = selector_inventory.pins("rest", data)
     ledger.require(pins == dict(driver_sha=driver, source_sha_declared=source, binary_sha256=binary),
                    "different T02 build")
@@ -60,9 +61,10 @@ def replay(data, source, binary, driver, *, unsigned=False, file_head=False, com
                   "binary_sha256 driver_sha driver_dirty postgres commit initial reloaded unchanged format_version "
                   "request_plan_sha256".split())
     ledger.hexadecimal(data["commit"], 40)
-    if markdown_uploads:
-        ledger.require(data["request_plan_sha256"] == uploads.digest() == UPLOADS, "wrong upload plan")
-        return uploads.cases_and_links(data)
+    if markdown_uploads or group_uploads:
+        pin = GROUP_UPLOADS if group_uploads else UPLOADS
+        ledger.require(data["request_plan_sha256"] == uploads.digest(group=group_uploads) == pin, "wrong upload plan")
+        return uploads.cases_and_links(data, group=group_uploads)
     if commit_statuses:
         mode, routes, state = statuses.MODE, [statuses.ROUTE], statuses.STATE
         planned = list(statuses.requests(1, data["commit"], 1))
@@ -118,14 +120,16 @@ def replay(data, source, binary, driver, *, unsigned=False, file_head=False, com
 
 
 def bind(row, cases, route=rest_tags.ROUTE):
-    ledger.require(route in SLUGS or route in uploads.ROUTES, "unknown route")
+    ledger.require(route in SLUGS or route in uploads.ALIASES, "unknown route")
     domain, roles = "W03", list(ROLES)
-    if route in uploads.ROUTES:
-        fixture, state, domain = uploads.FIXTURE, uploads.STATE, "W06"
-        roles = sorted({req["role"] for req in uploads.requests(False) if req["id"] == route})
-        expected = {f"t02.markdown.{uploads.ROUTES[route]}.{role}" for role in roles}
+    if route in uploads.ALIASES:
+        group_upload = route in uploads.GROUP_ROUTES
+        fixture = uploads.GROUP_FIXTURE if group_upload else uploads.FIXTURE
+        state, domain = uploads.STATE, "W06"
+        roles = sorted({req["role"] for req in uploads.requests(False, group=group_upload) if req["id"] == route})
+        expected = {f"t02.markdown.{uploads.ALIASES[route]}.{role}" for role in roles}
         ledger.require(len(cases) == len(expected)
-                       and all(item["case_id"] == f"t02.markdown.{uploads.ROUTES[route]}.{item['role']}"
+                       and all(item["case_id"] == f"t02.markdown.{uploads.ALIASES[route]}.{item['role']}"
                                and item["domain"] == domain and item["config"] == fixture
                                and item["data_state"] == state for item in cases)
                        and {item["case_id"] for item in cases} == expected, "wrong upload case group")
@@ -166,8 +170,8 @@ def run(args):
         ledger.require(ledger.digest(ledger.read_file(ledger.ROOT, path)) == lock["inputs"][path],
                        "different scope compiler")
     rest.check_ce(args.ce_source)
-    if args.markdown_uploads:
-        uploads.check_ce(args.ce_source)
+    if args.markdown_uploads or args.group_uploads:
+        uploads.check_ce(args.ce_source, group=args.group_uploads)
     elif args.commit_statuses:
         statuses.check_ce(args.ce_source)
     elif args.file_head:
@@ -182,7 +186,7 @@ def run(args):
     data = coverage_audit.pinned(args.capture.parent, args.capture.name, args.receipt)
     cases, links = replay(data, args.source_sha, args.binary_sha256, args.driver_sha,
                           unsigned=args.unsigned_refs, file_head=args.file_head, commit_statuses=args.commit_statuses,
-                          markdown_uploads=args.markdown_uploads)
+                          markdown_uploads=args.markdown_uploads, group_uploads=args.group_uploads)
     routes = data["routes"]
     matches = {}
 
@@ -197,7 +201,7 @@ def run(args):
     ledger.require(matches.keys() == set(routes), "missing T02 route")
     patches = []
     for route in routes:
-        prefix = "markdown."+uploads.ROUTES[route] if args.markdown_uploads else SLUGS[route]
+        prefix = "markdown."+uploads.ALIASES[route] if route in uploads.ALIASES else SLUGS[route]
         group = [case for case in cases if case["case_id"].startswith(f"t02.{prefix}.")]
         patches.append(bind(matches[route], group, route))
     profile = prior + cases
@@ -212,7 +216,7 @@ def run(args):
                    unchanged=data["unchanged"], outcome=data["outcome"], paired=False, approved=False,
                    behavioral_passes=0, blocked_legs=list(ledger.LEGS),
                    files={name: ledger.digest(raw) for name, raw in files.items()})
-    if args.unsigned_refs or args.file_head or args.commit_statuses or args.markdown_uploads:
+    if args.unsigned_refs or args.file_head or args.commit_statuses or args.markdown_uploads or args.group_uploads:
         summary["routes"] = routes
     else:
         summary["route"] = rest_tags.ROUTE
@@ -229,6 +233,7 @@ def main():
     for key in ("source-sha", "driver-sha", "binary-sha256", "receipt", "scope-receipt", "profile-receipt"):
         cli.add_argument("--" + key, required=True)
     plan = cli.add_mutually_exclusive_group()
+    plan.add_argument("--group-uploads", action="store_true")
     plan.add_argument("--markdown-uploads", action="store_true")
     plan.add_argument("--unsigned-refs", action="store_true")
     plan.add_argument("--commit-statuses", action="store_true")

@@ -1,4 +1,4 @@
-"""T02 project Markdown uploads on the private local REST fixture."""
+"""T02 project and group Markdown uploads on the private local REST fixture."""
 from datetime import datetime
 import http.client
 import re
@@ -16,13 +16,19 @@ BY_ID, BY_NAME = LIST+"/:upload_id", LIST+"/:secret/:filename"
 DROP_ID, DROP_NAME = "DELETE "+BASE+"/:upload_id", "DELETE "+BASE+"/:secret/:filename"
 ROUTES = {CREATE: "upload", LIST: "uploads", BY_ID: "download.id", BY_NAME: "download.name",
           DROP_ID: "delete.id", DROP_NAME: "delete.name"}
+GROUP_MODE = "single_engine_group_uploads"
+GROUP_FIXTURE = "private-group-uploads"
+GROUP_IDS = {key: key.replace("/projects/", "/groups/") for key in ROUTES}
+GROUP_OPERATIONS = {group: project for project, group in GROUP_IDS.items()}
+GROUP_ROUTES = {GROUP_IDS[key]: "group."+alias for key, alias in ROUTES.items()}
+ALIASES = ROUTES | GROUP_ROUTES
 KEEP, LEFT, RIGHT = "keep.bin", "left.bin", "right.bin"
 CONTENT = {KEEP: bytes(range(256))*2048+b"\x00", LEFT: b"\x00left\xff", RIGHT: b"\x00right\xfe"}
 ADMIN, READER = "maintainer", "reporter"
 
 
-def check_ce(checkout):
-    for path, checks in {
+def check_ce(checkout, *, group=False):
+    sources = {
         "lib/api/api.rb": {331: "mount ::API::MarkdownUploads"},
         "lib/api/markdown_uploads.rb": {
             21: "before { authenticate_non_get! }", 43: "resource :projects,",
@@ -39,15 +45,32 @@ def check_ce(checkout):
             274: "expect_paginated_array_response(uploads.reverse.map(&:id))",
             425: "expect(response).to have_gitlab_http_status(:no_content)",
             475: "expect(response).to have_gitlab_http_status(:no_content)"},
-    }.items():
+    }
+    if group:
+        sources["lib/api/markdown_uploads.rb"] = {
+            21: "before { authenticate_non_get! }", 232: "resource :groups,",
+            275: "post ':id/uploads'", 277: "authorize! :upload_file, group",
+            303: "get ':id/uploads'", 304: "authorize! :admin_upload, user_group",
+            325: "get ':id/uploads/:upload_id'", 328: "authorize! :admin_upload, user_group",
+            359: "get ':id/uploads/:secret/:filename'", 360: "authorize! :read_upload, user_group",
+            382: "delete ':id/uploads/:upload_id'", 383: "authorize! :destroy_upload, user_group",
+            411: "delete ':id/uploads/:secret/:filename'", 412: "authorize! :destroy_upload, user_group"}
+        sources["spec/requests/api/markdown_uploads_spec.rb"] = {
+            548: "expect(response).to have_gitlab_http_status(:created)",
+            553: "expect(json_response['full_path']).to start_with",
+            606: "expect_paginated_array_response(uploads.reverse.map(&:id))",
+            698: "expect(response).to have_gitlab_http_status(:not_found)",
+            757: "expect(response).to have_gitlab_http_status(:no_content)",
+            795: "expect(response).to have_gitlab_http_status(:no_content)"}
+    for path, checks in sources.items():
         lines = rest.git_blob(checkout, ledger.CE, path).decode().splitlines()
         ledger.require(all(lines[n-1].strip().startswith(text) for n, text in checks.items()),
                        "wrong CE Markdown upload source")
 
 
-def requests(reloaded):
+def requests(reloaded, *, group=False):
     def call(route, role, step, expected, name=KEEP):
-        return dict(id=route, role=role, step=step, expected=expected, file=name)
+        return dict(id=GROUP_IDS[route] if group else route, role=role, step=step, expected=expected, file=name)
 
     if not reloaded:
         yield call(CREATE, "anonymous", "unsigned", 401)
@@ -61,6 +84,13 @@ def requests(reloaded):
             yield call(BY_NAME, READER, "retained."+name, 200, name)
             yield call(route, ADMIN, "remove", 204, name)
             yield call(route, ADMIN, "repeat", 404, name)
+        if group:
+            for route in (DROP_ID, DROP_NAME):
+                yield call(route, ADMIN, "sibling", 404)
+    if group:
+        for route in (BY_ID, BY_NAME):
+            yield call(route, ADMIN, "sibling", 404)
+        yield call(LIST, ADMIN, "sibling", 200)
     for route in (LIST, BY_ID, BY_NAME):
         for role, expected in ((ADMIN, 200), (READER, 200 if route == BY_NAME else 403),
                                ("outsider", 404), ("anonymous", 404)):
@@ -70,8 +100,9 @@ def requests(reloaded):
             yield call(route, ADMIN, "removed."+name, 404, name)
 
 
-def digest():
-    return ledger.digest(ledger.encode(dict(initial=list(requests(False)), reloaded=list(requests(True)),
+def digest(*, group=False):
+    return ledger.digest(ledger.encode(dict(initial=list(requests(False, group=group)),
+                                            reloaded=list(requests(True, group=group)),
                                             files={k: ledger.digest(v) for k, v in CONTENT.items()})))
 
 
@@ -89,9 +120,19 @@ def exchange(origin, token, method, path, file):
     if method == "POST":
         headers["Content-Type"], body = multipart(file)
     try:
-        conn.request(method, path, body, headers)
-        response = conn.getresponse()
+        try:
+            conn.request(method, path, body, headers)
+        except BrokenPipeError:
+            # A private endpoint may answer before the entire multipart body is sent.
+            # Read that response once. A partial write can never establish an upload.
+            if method != "POST":
+                raise
+            response = conn.getresponse()
+            ledger.require(response.status >= 400, "incomplete multipart upload")
+        else:
+            response = conn.getresponse()
         raw = response.read(1024*1024+1)
+        ledger.require(response.length in (None, 0), "truncated upload response")
         ledger.require(len(raw) <= 1024*1024, "oversized upload response")
         return response.status, response.getheader("Content-Type", "").split(";")[0], raw
     finally:
@@ -120,6 +161,8 @@ def listed(item, name, files, actor):
 
 def body_ok(req, raw, files, pid, actor):
     route, name, expected = req["id"], req["file"], req["expected"]
+    scope = "group" if route in GROUP_ROUTES else "project"
+    route = GROUP_OPERATIONS.get(route, route)
     if expected == 204:
         return not raw
     if expected == 200 and route in (BY_ID, BY_NAME):
@@ -131,8 +174,10 @@ def body_ok(req, raw, files, pid, actor):
         if route == CREATE:
             number, secret = files[name]
             url = f"/uploads/{secret}/{name}"
-            return data == dict(id=number, url=url, alt=name, full_path=f"/-/project/{pid}"+url,
+            return data == dict(id=number, url=url, alt=name, full_path=f"/-/{scope}/{pid}"+url,
                                 markdown=f"[{name}]({url})")
+        if req["step"] == "sibling":
+            return data == []
         names = (RIGHT, LEFT, KEEP) if req["step"] == "newest" else (KEEP,)
         return isinstance(data, list) and len(data) == len(names) and all(
             listed(row, key, files, actor) for row, key in zip(data, names, strict=True))
@@ -148,14 +193,20 @@ def project(req, status, media_ok, valid):
                 body_ok=valid, differences=[key for key, ok in checks.items() if not ok])
 
 
-def read(origin, credentials, _commit, pid, *, actor, files):
+def read(origin, credentials, _commit, pid, *, actor, files, groups=None):
     reloaded = bool(files)
     ledger.require(not reloaded or files.keys() == CONTENT.keys(), "incomplete upload fixture")
     rows, snapshots = [], []
-    for req in requests(reloaded):
+    for req in requests(reloaded, group=groups is not None):
         route, name, expected = req["id"], req["file"], req["expected"]
         method = route.split()[0]
-        path = f"/api/v4/projects/{pid}/uploads"
+        if groups is None:
+            target = pid
+            path = f"/api/v4/projects/{target}/uploads"
+        else:
+            target = groups[1] if req["step"] == "sibling" else groups[0]
+            path = f"/api/v4/groups/{target}/uploads"
+            route = GROUP_OPERATIONS[route]
         if route in (BY_ID, DROP_ID):
             path += "/"+str(files[name][0])
         elif route in (BY_NAME, DROP_NAME):
@@ -168,26 +219,27 @@ def read(origin, credentials, _commit, pid, *, actor, files):
             files[name] = number, secret
         binary = route in (BY_ID, BY_NAME) and expected == 200
         mime = "application/octet-stream" if binary else "" if expected == 204 else "application/json"
-        rows.append(project(req, status, media == mime, body_ok(req, raw, files, pid, actor)))
+        rows.append(project(req, status, media == mime, body_ok(req, raw, files, target, actor)))
         snapshots.append([status, media, ledger.digest(raw)])
-    return rows, snapshots[-len(list(requests(True))):]
+    return rows, snapshots[-len(list(requests(True, group=groups is not None))):]
 
 
-def cases_and_links(data):
+def cases_and_links(data, *, group=False):
+    mode, routes, fixture = (GROUP_MODE, GROUP_ROUTES, GROUP_FIXTURE) if group else (MODE, ROUTES, FIXTURE)
     ledger.require(type(data["format_version"]) is int and data["format_version"] == 1
-                   and data["mode"] == MODE and data["routes"] == list(ROUTES)
+                   and data["mode"] == mode and data["routes"] == list(routes)
                    and re.fullmatch(r"17\.[0-9]+", data["postgres"]) and type(data["unchanged"]) is bool,
                    "unexpected upload capture")
     cases, links = {}, []
     for phase in ("initial", "reloaded"):
         batch = data[phase]
         ledger.require(isinstance(batch, list), "missing upload requests")
-        for index, (req, row) in enumerate(zip(requests(phase == "reloaded"), batch, strict=True)):
+        for index, (req, row) in enumerate(zip(requests(phase == "reloaded", group=group), batch, strict=True)):
             ledger.require(row == project(req, row["status"], row["media_ok"], row["body_ok"]),
                            "changed upload selector or projection")
             route, role = req["id"], req["role"]
-            key = f"t02.markdown.{ROUTES[route]}.{role}"
-            case = cases.setdefault(key, dict(case_id=key, domain="W06", config=FIXTURE, role=role,
+            key = f"t02.markdown.{routes[route]}.{role}"
+            case = cases.setdefault(key, dict(case_id=key, domain="W06", config=fixture, role=role,
                                               data_state=STATE, client="rest-v4", driver="contract",
                                               legs=list(ledger.LEGS), steps=[]))
             step = phase+"."+req["step"]
