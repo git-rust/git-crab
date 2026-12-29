@@ -216,6 +216,15 @@ grep -q 'Unsupported SQLx migration 383' "$root/error"
 source_sql -c 'DELETE FROM _sqlx_migrations WHERE version=363'
 if check_sqlx_history migrations 383 2>"$root/error"; then exit 1; fi
 grep -q 'history does not match' "$root/error"
+mkdir "$root/missing363"
+for file in migrations/*.sql; do
+    [[ $file == migrations/0363_* ]] || ln -s "$PWD/$file" "$root/missing363/"
+done
+if check_sqlx_history "$root/missing363" 383 2>"$root/error"; then
+    echo 'Accepted 363 missing from both the restored ledger and the checkout' >&2
+    exit 1
+fi
+grep -Fxq 'Expected SQLx migration 363, found 364.' "$root/error"
 echo 'Verified 336 SQLx rows through 0387, prefixes 0386, 0385, 0384 and 0383, and rejection of invalid histories.'
 reject_snapshot() {
     if check_schema migrations "$version" "${git_id:-}" "${wiki_head:-}" 2>"$root/error"; then

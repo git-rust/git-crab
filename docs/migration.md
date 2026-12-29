@@ -590,6 +590,13 @@ incoming forks under `unsupported_fork_inline_history`. The check walks only
 the target project's local branches and tags. A commit available only in the
 fork is unreachable here.
 
+For each version with both tips reachable, the check compares the exported
+`base_commit_sha` with `git merge-base` on the start and head commits.
+The private `base_mismatches` list identifies the MR and version, the
+expected base from CE and the actual Git base (null for unrelated histories).
+A mismatch blocks the entire review. A version missing a tip remains in
+`unreachable` and has no merge-base result. The console prints counts only.
+
 Exit 2 means the project check is incomplete. For example, a deleted source
 branch can leave a valid fork ID, but a null or missing `source_project_id`
 stops the whole check. Do not count earlier rows as verified. Discard partial
@@ -609,7 +616,7 @@ counts the MR's `DiffNote` records and distinct discussion IDs. If the
 SQL null means no matching notes. The counts describe the supplied snapshot.
 Check thread contents, resolution and permissions separately against CE.
 
-Exit 0 confirms this reachability check only. The identity digest covers
+Exit 0 confirms reachability and merge bases only. The identity digest covers
 version IDs. Still compare the SHA triples with CE and run strict audit
 to check patches, approvals, notes and restored API responses. Do not add
 refs to hide a missing version.
@@ -786,6 +793,28 @@ PGSERVICE=ce_snapshot psql -XqAt -v project_id=42 \
 
 Add `-v pipeline_id=5` to select one pipeline. This skips the project-wide link checks. Run the full export before evaluating the project for migration.
 
+For a full project, also take an independent inventory from the same frozen
+CE database. The [inventory query](../scripts/export-ci-inventory.sql) reads
+the three tables separately, so a missing child in the nested export still
+contributes to the expected totals. Keep the result with your private
+checkpoint and discard it if the query fails.
+
+```sh
+umask 077
+PGSERVICE=ce_snapshot psql -XqAt -v project_id=42 \
+  -f scripts/export-ci-inventory.sql > ci-inventory.json
+```
+
+Add both `--project-inventory ci-inventory.json` and
+`--variables-snapshot pipeline-variables.json` to the preflight and import
+commands below. This mode checks counts and ordered identity digests for
+pipelines, builds, bridges and artifacts. Identities include the partition,
+pipeline IID and SHA, job parent and type, and artifact parent and type.
+A mismatched group blocks the batch even when its count is unchanged.
+Every pipeline needs an explicit [variable snapshot](#pipeline-variables-and-schedule-recovery).
+A failed read cannot establish that the pipeline had no variables.
+Keep checking artifact bytes, access and source response statuses separately.
+
 Keep the exporter and importer at the same revision. Build records include runner tags from the job definition in `tag_list`. CE may have expanded variables into these names. Keep the file private and check who can view job metadata before import. A deleted definition instance has no recoverable tags. An inconsistent definition link stops the export with `invalid_ci_job_definition`.
 
 GitCrab accepts up to 50 stored strings and 50 distinct names per build. It splits unquoted comma-separated entries, trims ASCII whitespace and removes blank and repeated names in first-seen order. A leading quote, embedded control character or name longer than 255 UTF-8 bytes blocks import with `unsupported_job_tags`. GitCrab leaves variable references as stored. Compare the sorted list in REST and the original distinct order in GraphQL `project.jobs`. The separate `tag` flag identifies a Git tag.
@@ -839,7 +868,7 @@ Compare source and target IDs and IIDs, trigger type, owner, SHA, job results, p
 
 For historical variables, take `GET /api/v4/projects/:id/pipelines/:pipeline_id/variables` from the same snapshot. Create a mode `0600` JSON array of `project_id`, `partition_id`, `pipeline_id`, `sha` and `variables`. Each variable contains `key`, `value`, `variable_type` and `raw`. Pass the file via `--variables-snapshot` together with the original NDJSON. Include only pipelines in that batch.
 
-Record `"variables": []` only when an authorized request returns `200 OK` with `[]`. Preflight checks only the snapshots you supply. A missing snapshot or a `404` response leaves the source variables unverified. Reconcile pipeline IDs and response statuses against the export without logging keys or values.
+Record `"variables": []` only when an authorized request returns `200 OK` with `[]`. Without `--project-inventory`, preflight checks only the snapshots you supply. A missing snapshot or a `404` response leaves the source variables unverified. Reconcile pipeline IDs and response statuses against the export without logging keys or values.
 
 GitCrab encrypts variable values and the snapshot fingerprint with the CI key. Back up that key and test rotation and restore. Confirm that an unchanged replay succeeds and a changed snapshot fails. Test REST read permissions. Historical values must stay out of Runner jobs and scheduler inputs.
 
