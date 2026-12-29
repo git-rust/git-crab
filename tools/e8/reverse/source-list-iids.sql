@@ -8,6 +8,11 @@ BEGIN
     IF EXISTS (SELECT FROM feature_flag_user_lists WHERE iid IS NULL OR iid NOT BETWEEN 1 AND 2147483647) THEN
         RAISE EXCEPTION '327 list IID outside the positive CE integer range';
     END IF;
+    IF EXISTS (SELECT FROM feature_flag_user_lists
+               WHERE created_at IS NULL OR NOT isfinite(created_at)
+                  OR updated_at IS NULL OR NOT isfinite(updated_at)) THEN
+        RAISE EXCEPTION '327 missing or non-finite user list timestamp';
+    END IF;
     IF EXISTS (SELECT FROM feature_flag_user_list_counters WHERE last_iid IS NULL OR last_iid<1) THEN
         RAISE EXCEPTION '327 invalid retained project list counter';
     END IF;
@@ -27,7 +32,9 @@ END $$;
 -- The API addresses lists by IID, while feature flag strategies reference id.
 -- Keep names and membership private. A deleted list still reserves its counter.
 SELECT count(*),encode(sha256(convert_to(coalesce(jsonb_agg(
-    jsonb_build_array(c.project_id,c.last_iid,l.iid,l.id,l.name,l.user_xids)
+    -- Epoch microseconds compare instants independently of the session TimeZone.
+    jsonb_build_array(c.project_id,c.last_iid,l.iid,l.id,l.name,l.user_xids,
+        trunc(extract(epoch FROM l.created_at)*1000000),trunc(extract(epoch FROM l.updated_at)*1000000))
     ORDER BY c.project_id,l.iid,l.id),'[]')::text,'UTF8')),'hex')
 FROM feature_flag_user_list_counters c LEFT JOIN feature_flag_user_lists l USING(project_id);
 COMMIT;
