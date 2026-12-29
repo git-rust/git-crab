@@ -576,8 +576,8 @@ compat.benchmark.test_migration_roundtrip	tests/compat/benchmark/test_migration_
 compat.benchmark.migration_manifest	tests/compat/benchmark/migration_manifest.py	manual	1	database-exchange	fixture	git,local,postgres,python	-	--candidate <sha> --binary <binary> --binary-sha256 <digest> --native
 compat.benchmark.test_migration_manifest	tests/compat/benchmark/test_migration_manifest.py	pr	15	database-exchange	fixture	git,python	-	-
 compat.benchmark.rollback	tests/compat/benchmark/rollback.py	manual	1	database-exchange	fixture	git,postgres,python	-	--synthetic
-compat.benchmark.test_rollback	tests/compat/benchmark/test_rollback.py	pr	8	database-exchange	fixture	python	-	-
-compat.benchmark.test_rollback_pg	tests/compat/benchmark/test_rollback_pg.py	manual	4	database-exchange	fixture	git,postgres,python	-	-
+compat.benchmark.test_rollback	tests/compat/benchmark/test_rollback.py	pr	10	database-exchange	fixture	python	-	-
+compat.benchmark.test_rollback_pg	tests/compat/benchmark/test_rollback_pg.py	manual	8	database-exchange	fixture	git,postgres,python	-	-
 compat.benchmark.rollback_budgets	tests/compat/benchmark/rollback_budgets.py	manual	1	database-exchange	fixture	git,postgres,python	-	--synthetic --rpo-ns <loss> --rto-ns <recovery> --downtime-ns <outage>
 compat.benchmark.test_rollback_budgets	tests/compat/benchmark/test_rollback_budgets.py	pr	9	database-exchange	fixture	python	-	-
 compat.benchmark.snapshot	tests/compat/benchmark/snapshot.py	manual	1	database-exchange	fixture	git,postgres,python	-	--synthetic

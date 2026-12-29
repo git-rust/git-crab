@@ -17,10 +17,11 @@ import migration
 import snapshot
 
 IDS = (3, 4, 5)
+OPERATIONS = tuple(f"write-{i}" for i in IDS)
 PHASES = ("direct_b", "direct_c", "migration_only", "converted_forward", "converted_reverse", "converted_round_b")
 COPY_OUT = """COPY (
-  SELECT 'project' AS kind, to_jsonb(p) AS body FROM projects p WHERE id > 2
-  UNION ALL SELECT 'outbox', to_jsonb(o) FROM outbox o WHERE id > 13
+  SELECT 'project' AS kind, to_jsonb(p) AS body FROM projects p WHERE id <> 1
+  UNION ALL SELECT 'outbox', to_jsonb(o) FROM outbox o WHERE id NOT IN (12,13)
 ) TO STDOUT WITH (FORMAT binary)"""
 
 
@@ -31,11 +32,7 @@ class Mismatch(snapshot.CheckpointError):
         self.discrepancies = discrepancies
 
 
-def compare(accepted, observed, leg):
-    """Match logical IDs before hashing, so duplicates cannot cancel missing effects."""
-    expected = {entry["operation"]: entry for entry in accepted}
-    snapshot.require(len(expected) == len(accepted) and list(expected) == [f"write-{i}" for i in IDS],
-                     "incomplete acknowledgement ledger")
+def multiplicity_errors(expected, observed):
     counts = Counter(entry["operation"] for entry in observed)
     errors = []
     for key in expected:
@@ -46,6 +43,25 @@ def compare(accepted, observed, leg):
             errors.append(dict(operation=key, kind="unauthorized"))
         if count > 1:
             errors.append(dict(operation=key, kind="duplicate", count=count))
+    return errors
+
+
+def pair_effects(projects, events, leg):
+    """Count each store independently to avoid multiplying duplicates in a join."""
+    errors = [dict(error, store=store) for store, rows in (("projects", projects), ("outbox", events))
+              for error in multiplicity_errors(OPERATIONS, rows)]
+    if errors:
+        raise Mismatch(leg, errors)
+    receipts = {event["operation"]: event for event in events}
+    return [{**project, **receipts[project["operation"]]} for project in projects]
+
+
+def compare(accepted, observed, leg):
+    """Match logical IDs before hashing, so duplicates cannot cancel missing effects."""
+    expected = {entry["operation"]: entry for entry in accepted}
+    snapshot.require(len(expected) == len(accepted) and tuple(expected) == OPERATIONS,
+                     "incomplete acknowledgement ledger")
+    errors = multiplicity_errors(expected, observed)
     for entry in observed:
         original = expected.get(entry["operation"])
         if original and ledger.encode(original) != ledger.encode(entry):
@@ -140,13 +156,20 @@ def accepted_events(events):
     return result
 
 
-def readback(env, marker, base, tag):
+def readback(env, marker, base, tag, leg):
     """Reconstruct operation bytes from the database, Git tree and parent chain."""
     snapshot.git(env, "fsck", "--full", "--strict")
-    rows = migration.records(env, """SELECT coalesce(p.marker,o.operation) AS operation,
-        p.id AS project, p.head, o.id AS receipt, o.pending
-        FROM (SELECT * FROM projects WHERE id>2) p
-        FULL JOIN (SELECT * FROM outbox WHERE id>13) o ON p.marker=o.operation ORDER BY p.id,o.id""")
+    # Exclude only the checkpoint rows. A replay may have an explicitly assigned low ID.
+    projects = migration.records(env, """SELECT marker AS operation, id AS project, head
+        FROM projects WHERE id<>1 ORDER BY id""")
+    events = migration.records(env, """SELECT operation, id AS receipt, pending
+        FROM outbox WHERE id NOT IN (12,13) ORDER BY id""")
+    rows = pair_effects(projects, events, leg)
+    # Reading last_value alone cannot distinguish setval(5, false) from a consumed ID.
+    if snapshot.sql(env, """SELECT last_value=5 AND is_called AND seqincrement=1 AND seqmax>5
+        AND seqcache=1 AND NOT seqcycle AND seqrelid=pg_get_serial_sequence('projects','id')::regclass
+        FROM projects_id_seq CROSS JOIN pg_sequence WHERE seqrelid='projects_id_seq'::regclass""").strip() != b"t":
+        raise Mismatch(leg, [dict(store="projects_id_seq", operation="next_project_id", kind="changed")])
     for row in rows:
         oid = row["head"]
         if oid is not None:
@@ -169,8 +192,7 @@ def readback(env, marker, base, tag):
         NOT EXISTS (SELECT FROM projects WHERE id=2) AND
         EXISTS(SELECT FROM outbox WHERE id=12 AND operation='deleted:2' AND pending) AND
         EXISTS(SELECT FROM outbox WHERE id=13 AND operation='checkpoint:1' AND NOT pending) AND
-        (SELECT count(*) FROM outbox WHERE id<=13)=2 AND
-        (SELECT last_value FROM projects_id_seq)=5""").strip() == b"t", "baseline or sequence drift")
+        (SELECT count(*) FROM outbox WHERE id<=13)=2""").strip() == b"t", "baseline drift")
     snapshot.require(snapshot.sql(env, "SELECT marker,head FROM projects WHERE id=1").strip().decode()
                      == marker+"|"+base, "base identity changed")
     return rows, ancestry
@@ -246,7 +268,7 @@ def exercise(timeline=None):
                 start = mark("interrupted")
                 snapshot.fence(env)
                 frozen = mark("frozen")
-                rows, ancestry = readback(env, checkpoint.marker, base, tag)
+                rows, ancestry = readback(env, checkpoint.marker, base, tag, "recovered")
                 ambiguous = [row for row in rows if row["operation"] == "write-5"]
                 snapshot.require(len(ambiguous) == 1, "unsettled write")
                 append(stream, "confirmed_by_read", ambiguous[0])
@@ -260,9 +282,9 @@ def exercise(timeline=None):
             mark("restored")
             apply_delta(env, home, base, delta, data)
             mark("applied")
-            rows, ancestry = readback(env, checkpoint.marker, base, tag)
+            rows, ancestry = readback(env, checkpoint.marker, base, tag, "rolled_back")
             rolled = reconcile(entries, rows, ancestry, "rolled_back")
-            visible = snapshot.sql(env, "SELECT marker,head FROM projects WHERE id>2 ORDER BY id", writer=True)
+            visible = snapshot.sql(env, "SELECT marker,head FROM projects WHERE id<>1 ORDER BY id", writer=True)
             snapshot.require(visible.decode().splitlines() == [e["operation"]+"|"+e["head"] for e in entries],
                              "reader unavailable")
             read = mark("read")
@@ -271,7 +293,7 @@ def exercise(timeline=None):
             visible_xid = snapshot.sql(env, "SELECT xmin FROM projects WHERE id=5", writer=True).strip()
             snapshot.require(xid.isdigit() and visible_xid == xid, "writer unavailable")
             complete = mark("write")
-            rows, ancestry = readback(env, checkpoint.marker, base, tag)
+            rows, ancestry = readback(env, checkpoint.marker, base, tag, "rolled_back")
             post_write = reconcile(entries, rows, ancestry, "rolled_back")
             verified = mark("verified")
             snapshot.fence(env)

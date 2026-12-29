@@ -34,6 +34,23 @@ class Ledger(unittest.TestCase):
         self.assertEqual(failed.exception.discrepancies, [
             dict(operation="write-4", kind="lost"), dict(operation="write-3", kind="duplicate", count=2)])
 
+    def test_pair_by_operation_without_assuming_read_order(self):
+        projects = [dict(operation=e["operation"], project=e["project"]) for e in self.entries]
+        events = [dict(operation=e["operation"], receipt=e["project"]+11) for e in self.entries]
+        self.assertEqual(rollback.pair_effects(projects, events[::-1], "recovered"),
+                         [dict(operation=f"write-{i}", project=i, receipt=i+11) for i in rollback.IDS])
+
+    def test_independent_multiplicities_and_unexpected_effects(self):
+        projects = [*self.entries, self.entries[0], dict(operation=None)]
+        events = [self.entries[0], self.entries[0], self.entries[0], self.entries[1]]
+        with self.assertRaises(rollback.Mismatch) as failed:
+            rollback.pair_effects(projects, events, "rolled_back")
+        self.assertCountEqual(failed.exception.discrepancies, [
+            dict(store="projects", operation="write-3", kind="duplicate", count=2),
+            dict(store="projects", operation=None, kind="unauthorized"),
+            dict(store="outbox", operation="write-3", kind="duplicate", count=3),
+            dict(store="outbox", operation="write-5", kind="lost")])
+
     def test_unauthorized_effect_and_missing_payload(self):
         altered = fixture()
         altered[1]["operation"] = "stray"
