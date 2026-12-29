@@ -398,6 +398,98 @@ impl ScheduleOwner {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[graphql(complexity = "50 + child_complexity")]
+    async fn assigned_merge_requests(
+        &self,
+        ctx: &Context<'_>,
+        first: Option<i32>,
+        after: Option<String>,
+        sort: Option<super::mr_list::Sort>,
+        state: Option<super::blob_merge_requests::State>,
+        review_state: Option<super::mr_list::MergeRequestReviewState>,
+        review_states: Option<Vec<super::mr_list::MergeRequestReviewState>>,
+        merged_after: Option<Time>,
+        draft: Option<bool>,
+        reviewer_wildcard_id: Option<super::mr_list::ReviewerWildcard>,
+        ignored_reviewer_username: Option<String>,
+        not: Option<super::mr_list::MergeRequestsResolverNegatedParams>,
+        or: Option<super::mr_list::UnionedMergeRequestFilterInput>,
+    ) -> Result<super::mr_list::MergeRequestConnection> {
+        use super::dashboard_merge_requests::{Filters, Scope};
+        Filters {
+            sort,
+            state,
+            review_state,
+            review_states,
+            merged_after,
+            draft,
+            reviewer_wildcard_id,
+            ignored_reviewer_username,
+            not,
+            or,
+            ..Default::default()
+        }
+        .list(
+            ctx,
+            Some(&self.username),
+            Scope::Assigned,
+            super::mr_list::Pagination {
+                first,
+                after,
+                before: None,
+                last: None,
+            },
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[graphql(complexity = "50 + child_complexity")]
+    async fn assignee_or_reviewer_merge_requests(
+        &self,
+        ctx: &Context<'_>,
+        first: Option<i32>,
+        after: Option<String>,
+        sort: Option<super::mr_list::Sort>,
+        state: Option<super::blob_merge_requests::State>,
+        review_state: Option<super::mr_list::MergeRequestReviewState>,
+        review_states: Option<Vec<super::mr_list::MergeRequestReviewState>>,
+        merged_after: Option<Time>,
+        draft: Option<bool>,
+        reviewer_wildcard_id: Option<super::mr_list::ReviewerWildcard>,
+        ignored_reviewer_username: Option<String>,
+        not: Option<super::mr_list::MergeRequestsResolverNegatedParams>,
+        or: Option<super::mr_list::UnionedMergeRequestFilterInput>,
+    ) -> Result<super::mr_list::MergeRequestConnection> {
+        use super::dashboard_merge_requests::{Filters, Scope};
+        Filters {
+            sort,
+            state,
+            review_state,
+            review_states,
+            merged_after,
+            draft,
+            reviewer_wildcard_id,
+            ignored_reviewer_username,
+            not,
+            or,
+            ..Default::default()
+        }
+        .list(
+            ctx,
+            Some(&self.username),
+            Scope::AssigneeOrReviewer,
+            super::mr_list::Pagination {
+                first,
+                after,
+                before: None,
+                last: None,
+            },
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
     async fn contributed_projects(
         &self,
         ctx: &Context<'_>,

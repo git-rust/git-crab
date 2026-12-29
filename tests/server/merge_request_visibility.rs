@@ -554,6 +554,28 @@ fn project_merge_request_visibility_controls_direct_and_related_reads() {
         mr["iid"]
     );
 
+    let dashboard = |actor, assigned: i32, combined: i32| {
+        let response = api(
+            actor,
+            "POST",
+            "/api/graphql",
+            Some(
+                json!({"query":"{currentUser{assignedMergeRequests{count} assigneeOrReviewerMergeRequests{count}}}"}),
+            ),
+            200,
+        );
+        assert!(response.get("errors").is_none(), "{response}");
+        let user = &response["data"]["currentUser"];
+        assert_eq!(
+            user["assignedMergeRequests"]["count"], assigned,
+            "{response}"
+        );
+        assert_eq!(
+            user["assigneeOrReviewerMergeRequests"]["count"], combined,
+            "{response}"
+        );
+    };
+    dashboard(reporter, 0, 0);
     let count_path = "/api/v4/user_counts";
     api(None, "GET", count_path, None, 401);
     assert_eq!(
@@ -567,6 +589,7 @@ fn project_merge_request_visibility_controls_direct_and_related_reads() {
         Some(json!({"assignee_id":number})),
         200,
     );
+    dashboard(reporter, 1, 1);
     assert_eq!(
         api(reporter, "GET", count_path, None, 200),
         json!({"merge_requests":1,"assigned_merge_requests":1,
@@ -579,6 +602,7 @@ fn project_merge_request_visibility_controls_direct_and_related_reads() {
         Some(json!({"reviewer_ids":[number]})),
         200,
     );
+    dashboard(reporter, 1, 1);
     assert_eq!(
         api(reporter, "GET", count_path, None, 200),
         json!({"merge_requests":0,"assigned_merge_requests":0,
