@@ -10,7 +10,7 @@ const PACKAGE: &str = "/packages/generic/migration-drain/1.0.0/proof.txt";
 fn date(value: &Value) -> i64 {
     chrono::DateTime::parse_from_rfc3339(value.as_str().unwrap())
         .unwrap()
-        .timestamp_millis()
+        .timestamp_micros()
 }
 
 fn check_planning(owner: Api<'_>, scope: &str, saved: &Value, source: &Value) -> Value {
@@ -315,7 +315,7 @@ pub(super) fn verify(source: &Path) {
             };
             assert_eq!(note["internal"], true);
             assert_eq!(note["body"], expected["notes"][0]["note"]);
-            assert_eq!(note["author"]["username"], PEER);
+            assert_eq!(note["author"]["username"], closer);
             assert_eq!(note["noteable_id"], saved["id"]);
             let detail = format!("{issue}/notes/{}", note["id"]);
             assert!(owner.get(&detail) == *note);
@@ -347,6 +347,10 @@ pub(super) fn verify(source: &Path) {
             assert_eq!(events[0]["state"], "closed");
             assert_eq!(events[0]["user"]["username"], closer);
             assert_eq!(events[0]["user"]["id"], saved["closed_by"]["id"]);
+            assert_eq!(events[0]["user"]["id"], note["author"]["id"]);
+            if name == "moved-second" {
+                assert_eq!(events[0]["created_at"], note["created_at"]);
+            }
             assert_eq!(events[0]["resource_id"], saved["id"]);
             let origin = &expected["resource_state_events"][0]["source_commit"];
             assert_eq!(origin.is_null(), closer == PEER);
@@ -406,6 +410,40 @@ pub(super) fn verify(source: &Path) {
         observe(&restored, root, false);
         import(&restored, root, false);
         observe(&restored, root, false);
+
+        // Delete only on the restored copy. The other project has the same issue IID.
+        let (app, previous) = serve(restored.forge(), root);
+        let admin = Api::new(&previous, &owner);
+        let [first, second] = fixtures
+            .each_ref()
+            .map(|(_, scope, _, issue)| format!("{scope}/issues/{}/notes", issue["iid"]));
+        let removed = format!("{first}/{}", admin.get(&first)[0]["id"]);
+        let mut retained = admin.get(&second);
+        admin.expect("DELETE", &removed, None, 204);
+        // Package replay needs the same exclusive storage lock as the server.
+        drop(app);
+        import(&restored, root, false);
+        let (_app, base) = serve(restored.forge(), root);
+        // Only the local port changes on restart. Keep both profile paths exact.
+        for key in ["avatar_url", "web_url"] {
+            let url = &mut retained[0]["author"][key];
+            let path = url
+                .as_str()
+                .and_then(|value| value.strip_prefix(&previous))
+                .expect("retained note author URL must use the previous server origin");
+            *url = json!(format!("{base}{path}"));
+        }
+        let admin = Api::new(&base, &owner);
+        let author = Api::new(&base, &peer);
+        let outside = Api::new(&base, &outsider);
+        for reader in [admin, author] {
+            assert_eq!(reader.get(&first), json!([]));
+            reader.expect("GET", &removed, None, 404);
+            assert_eq!(reader.get(&second), retained);
+        }
+        for path in [&first, &second, &removed] {
+            outside.expect("GET", path, None, 404);
+        }
     }
     println!("\nCE_IMPORT active-restored");
     assert_eq!(account(&db, "blocked"), mapping);

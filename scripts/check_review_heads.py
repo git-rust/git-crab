@@ -49,7 +49,7 @@ def diff_counts(row, project, review, seen):
     return count, len(threads)
 
 
-def read_versions(project, source, inventory):
+def read_versions(project, source, inventory, *, stored_externally=False):
     reviews, iids, versions, notes = {}, set(), set(), set()
     identities, checks, forks = [], [], []
     for line in source:
@@ -69,7 +69,7 @@ def read_versions(project, source, inventory):
         for key, version in zip(ids, row["inline_diffs"], strict=True):
             require(number(version["project_id"]) == project and number(version["merge_request_id"]) == review
                     and number(version["id"]) == key and key not in versions
-                    and number(version["diff_type"]) == 1 and version["stored_externally"] is False)
+                    and number(version["diff_type"]) == 1 and version["stored_externally"] is stored_externally)
             versions.add(key)
             identities.append(f"{review}:{key}")
             refs = {field: version[field] for field in ("base_commit_sha", "start_commit_sha", "head_commit_sha")}
