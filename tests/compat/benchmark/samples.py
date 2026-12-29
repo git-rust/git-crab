@@ -201,3 +201,33 @@ def verify(performance, *, target, count):
     summary = summarize(performance["raw"], target=target, count=count)
     require(same(performance["summary"], summary), "summary does not match samples")
     return summary
+
+
+def verify_run(run, *, target, count):
+    """Reconcile a DB Swap leg with its four-GET series, including honest failures."""
+    cases = run.get("cases", {})
+    check = cases.get("perf.success")
+    if "performance" not in run:
+        require(run.get("metrics", {}) == {} and "latency_ms" not in run
+                and ("perf.success" not in cases or
+                     (isinstance(check, dict) and check.get("kind") == "skip" and check.get("ok") is False)),
+                "performance claim without samples")
+        return None
+    require(run.get("started") is True and run.get("target") == target and run.get("phase") == PHASE[target],
+            "measurement on the wrong DB Swap leg")
+    summary = verify(run["performance"], target=target, count=count)
+    require(same(check, dict(kind="check", ok=summary["all_successful"])), "incorrect perf.success")
+
+    # The historical mixed rate counts payloads and excludes pauses. P01 uses wall time and semantic success.
+    rows = run["performance"]["raw"]["requests"][CYCLE:]
+    durations = [(r["end_ns"] - r["start_ns"]) / 1e6 for r in rows]
+    successes = sum(r["payload_ok"] for r in rows)
+    metrics = dict(samples=count, failures=count-successes, rps=round(successes*1000/sum(durations), 2))
+    for rank, ns in summary["all"]["latency_ns"].items():
+        metrics[rank + "_ms"] = round(ns/1e6, 3)
+    pss = summary["pss"]
+    if pss["complete"]:
+        metrics.update(scope=PSS_SCOPE, mean_mib=round(pss["mean_mib"], 2), peak_mib=round(pss["peak_mib"], 2))
+    require(same(run.get("metrics"), metrics) and same(run.get("latency_ms"), [round(d, 4) for d in durations]),
+            "mixed metrics do not match samples")
+    return summary

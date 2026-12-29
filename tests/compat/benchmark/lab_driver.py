@@ -20,6 +20,7 @@ import time
 import clients as transport
 import lab_build
 import ledger
+import samples as timings
 import schema
 from snapshot import CheckpointError
 
@@ -438,13 +439,11 @@ def review(args, scratch, raw, saved, markdown_sha256, clients):
                 raise ValueError("unexpected native PostgreSQL version")
             if origin == "rust" and run["runtime"]["postgres"]["sqlx_sha256"] != sqlx_digest(args.candidate):
                 raise ValueError("unexpected SQLx history")
-    if result["passed"]:
-        for run in result["runs"].values():
-            metrics = run["metrics"]
-            if (type(metrics.get("samples")) is not int or metrics["samples"] != args.samples
-                    or type(metrics.get("failures")) is not int or metrics["failures"] != 0
-                    or not run["upstream_checks"]):
-                raise ValueError("invalid samples or missing upstream coverage")
+    for target in timings.PHASE:
+        summary = timings.verify_run(raw["runs"][target], target=target, count=args.samples)
+        if result["passed"] and (summary is None or not summary["all_successful"]
+                                 or not result["runs"][target]["upstream_checks"]):
+            raise ValueError("invalid samples or missing upstream coverage")
     legs = {name: dict(startup=run["startup"], errors=len(run["errors"]), counts=run["counts"])
             for name, run in result["runs"].items()}
     return legs, result["passed"]
