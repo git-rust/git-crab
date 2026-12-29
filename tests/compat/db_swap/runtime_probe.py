@@ -95,6 +95,7 @@ def verify(item, origin):
 GRACE = dict(push=180, ci=90, webhook=60, system_webhook=60, rebase=120, ci_child=120,
              ci_delayed=90, ci_merge_request=120, schedule=90, mail=60, integration=60, export=300,
              housekeeping=300, removal=180, package_cleanup=180, registry_cleanup=180)
+QUEUE_COUNTS = ("depth", "running", "uncertain", "retries", "terminal_failures")
 
 
 def verify_workers(summary, origin):
@@ -106,10 +107,18 @@ def verify_workers(summary, origin):
                 or summary["concurrency"] < summary["processes"]):
             raise ValueError("no usable Sidekiq capacity")
         return
-    if (origin != "rust" or summary.keys() != {"sample_age", "lease_age", "heartbeats"}
+    if (origin != "rust" or summary.keys() != {"sample_age", "lease_age", "heartbeats", "workload"}
             or not isinstance(summary["heartbeats"], dict) or summary["heartbeats"].keys() != GRACE.keys()):
         raise ValueError("invalid GitCrab worker sample")
+    _verify_workload(summary["workload"])
     _verify_ages(summary)
+
+
+def _verify_workload(workload):
+    if (not isinstance(workload, dict) or workload.keys() != {*QUEUE_COUNTS, "active_transfers", "transfer_limit"}
+            or not all(type(count) is int for count in workload.values()) or workload["transfer_limit"] <= 0
+            or workload["active_transfers"] != 0 or any(workload[key] for key in QUEUE_COUNTS)):
+        raise ValueError("expected an idle GitCrab origin before seeding")
 
 
 def _verify_ages(summary):
@@ -154,21 +163,33 @@ def heartbeats(data):
             or not isinstance(queues, dict) or queues.keys() != GRACE.keys()):
         raise ValueError("invalid GitCrab worker snapshot")
     ages = {}
+    workload = dict.fromkeys(QUEUE_COUNTS, 0)
     for name, row in queues.items():
         if not isinstance(row, dict) or "last_success_unix_seconds" not in row:
             raise ValueError("invalid queue data")
         state, last = row.get("state"), row["last_success_unix_seconds"]
         if type(row.get("cycle_errors")) is not int or row["cycle_errors"] != 0 or row.get("truncated") is not False:
             raise ValueError("unhealthy worker cycle")
+        # Starting and disabled queues can mask outstanding work in their state label.
+        if (row.get("oldest_pending_age_seconds", False) is not None
+                or row.get("oldest_uncertain_age_seconds", False) is not None):
+            raise ValueError("unexpected GitCrab queue age before seeding")
+        for key in QUEUE_COUNTS:
+            count = row.get(key)
+            if type(count) is not int or count < 0:
+                raise ValueError("invalid GitCrab queue count")
+            workload[key] += count
         if state == "starting" and last is None:
             continue
         if state == "disabled" and name == "registry_cleanup" and last is None:
             ages[name] = None
-        elif state in ("idle", "running", "pending") and type(last) is int:
+        elif state == "idle" and type(last) is int:
             ages[name] = sample - last
         else:
             raise ValueError("unhealthy GitCrab worker")
-    summary = dict(sample_age=int(time.time()) - sample, lease_age=sample - lease, heartbeats=ages)
+    workload.update(active_transfers=data.get("active_transfers"), transfer_limit=data.get("transfer_limit"))
+    _verify_workload(workload)
+    summary = dict(sample_age=int(time.time()) - sample, lease_age=sample - lease, heartbeats=ages, workload=workload)
     if ages.keys() != queues.keys():
         # A starting queue permits another poll only after checking the rest of this snapshot.
         _verify_ages(summary)

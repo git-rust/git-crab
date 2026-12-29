@@ -91,7 +91,8 @@ def completed(args, raw, owner, facts, clusters):
         clusters.add(cluster)
     # review() checked every age. Preserve the sample separately from the configuration.
     sample = runtime["rust"]["workers"]
-    runtime["rust"]["workers"] = dict(enabled={q: age is not None for q, age in sample["heartbeats"].items()})
+    runtime["rust"]["workers"] = dict(enabled={q: age is not None for q, age in sample["heartbeats"].items()},
+                                      workload=sample["workload"])
     status = dict(exit=int(not passed), legs=legs, blockers=[], container="stopped")
     return status, ledger.digest(ledger.encode(runtime)), ledger.digest(ledger.encode(sample))
 

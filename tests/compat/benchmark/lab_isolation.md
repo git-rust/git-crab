@@ -80,8 +80,10 @@ digests across the two pairs. The interrupted run stops before readiness.
 Older captures without database digests cannot establish this property.
 
 The `runtime_sha256` comparison excludes the checked cluster identifiers.
-For GitCrab workers, it compares the queue names and enabled flags after
-checking both samples against the [readiness limits](lab.md#origin-readiness).
+For GitCrab workers, it compares queue names, enabled flags and the
+`workload` summaries after checking both samples against the
+[readiness limits](lab.md#origin-readiness). Transfer limits must agree
+even when both samples show zero activity.
 Sample age, lease age and each queue's heartbeat age can differ in seconds.
 For example, a mail heartbeat age of 2 seconds in one run and 3 in the
 other is valid. An age of 61 seconds fails even if repeated in both runs.

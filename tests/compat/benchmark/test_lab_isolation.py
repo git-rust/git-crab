@@ -145,6 +145,12 @@ class Isolation(Captures):
             self.alter(index, "db_swap/results.json",
                        lambda raw: raw["runs"]["ce"]["runtime"]["workers"].update(concurrency=5))
 
+    def test_rehashed_workload_must_still_be_idle_with_matching_transfer_capacity(self):
+        for index in (0, 1):
+            for edit in (dict(depth=1), dict(active_transfers=1), dict(transfer_limit=7)):
+                self.alter(index, "db_swap/results.json",
+                           lambda raw: raw["runs"]["rust"]["runtime"]["workers"]["workload"].update(edit))
+
     def test_optional_build_pin_binds_all_three_preflights(self):
         self.args_cli.extend(["--build-receipt", "8"*64])
         self.audit()

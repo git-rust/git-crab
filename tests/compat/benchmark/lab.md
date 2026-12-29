@@ -154,11 +154,21 @@ a GitCrab queue in its starting state can trigger another sample.
   an untruncated sample. Check every other queue and the sample and lease
   ages before retrying. An error during startup stops provisioning even
   if a subsequent response would be healthy.
+* On the fresh GitCrab origin, require idle queues and positive transfer
+  capacity with no active transfers. Even a starting or disabled queue
+  must report zero depth, running jobs, uncertain outcomes, retries and
+  terminal failures, with both oldest pending and uncertain ages null.
+  For example, a CI job waiting for a runner can have a recent successful
+  worker cycle and a pending age of zero seconds. It still blocks seeding.
+  This check applies before the first workload, outside the exchange replays.
 
 The offline review requires both `runtime.workers` summaries. It rechecks
-capacity and heartbeat ages at capture time. Registration and successful
-cycles cannot establish job delivery. An authenticated Git exchange also
-requires its own workload observations.
+capacity and heartbeat ages at capture time. GitCrab's `workload` records
+the five totals across all queues, active transfers and the transfer limit.
+Older captures without these fields cannot establish readiness. The status
+endpoint samples selected work at one instant. It cannot rule out future
+scheduled jobs, prove exclusive ownership or establish job delivery. An
+authenticated Git exchange also requires its own workload observations.
 
 The private `runs.ce.runtime` and `runs.rust.runtime` records in `db_swap/results.json`
 include the observed PostgreSQL version number, encoding, collation, character type,
