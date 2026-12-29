@@ -460,3 +460,36 @@ mismatches in the private capture even when both processes return the same
 response. Keep tokens, response bodies and raw identifiers out of the report.
 The disposable databases and repositories are discarded on exit. These
 expectations still require execution against a live CE instance.
+
+## Group and project milestones
+
+Use the same private capture, write and verify commands as for labels,
+selecting `--milestones` in all three. Use fresh output paths. Run
+`python3 -B scripts/compat.py run compat.benchmark.test_rest_milestones --timeout 90`.
+The disposable project has a README, default branch main and builds disabled.
+The owner prepares three project milestones. The group and project each have
+a milestone with one issue and one open MR, plus another with neither.
+The existing W04 project creation and deletion cases stay separate. The
+review binds 11 W04 routes and two W05 merge request lists.
+
+The 110 calls cover five actors, group creation and deletion, invalid
+parameters, closing and reactivation, promotion and retry, numeric and
+encoded project paths, date ordering, state, date and text filters,
+inheritance and pages through the first empty result. Repeat the final 77
+reads after restarting the application. Check IDs, scope, state, links,
+dates, timestamps and typed milestone fields. For nested issue and MR
+lists, check the exact linked IDs, project, title, state and milestone.
+Preserve status, body, media and paging differences, including old
+project IDs that still resolve after promotion. The CE promotion service
+creates a separate group milestone and destroys the originals.
+
+The two date checks deliberately report separate results. The pinned
+`lib/api/milestone_responses.rb` lines 13–14 describe date-only inputs.
+Check their round trip as calendar dates. The pinned
+`spec/fixtures/api/schemas/public_api/v4/milestone.json` requires the
+`date-time` format for non-null dates. Check this independently on
+successful milestone objects and pages. A body match can have a schema
+difference. Related issues and MRs use the field checks above. Do not infer
+CE runtime behavior from these source expectations or count a restart as
+a paired result. Only synthetic selectors and comparison outcomes appear
+in the capture.

@@ -71,6 +71,17 @@ def schema_valid(body, schema="branches.json"):
     return valid(body, spec[schema])
 
 
+def resource_pagination(req, headers, base, path, ids):
+    got = {key: value for key, value in headers.items() if key != "content-type"}
+    if "page" not in req:
+        return sorted(got)
+    expected = page_fields(req["page"], len(req["visible"]), per_page=1, id=str(ids[req["kind"]]), **req["query"])
+    if "link" in got:
+        got["link"] = links(got["link"], base, path.partition("?")[0])
+    values = {k.removeprefix("/headers/"): v for k, v in expected.items() if k.startswith("/headers/")}
+    return sorted(k for k in got.keys() | values.keys() if k not in values or got.get(k) != values[k])
+
+
 def links(raw, origin, path=plan.PATH):
     """Reject duplicate targets, extra arguments, lost filters and cross-instance Links."""
     if not isinstance(raw, str):
