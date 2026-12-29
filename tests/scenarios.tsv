@@ -507,7 +507,7 @@ compat.benchmark.test_fixtures_group_share	tests/compat/benchmark/test_fixtures_
 compat.benchmark.fixtures_share	tests/compat/benchmark/fixtures_share.py	helper	0	database-exchange	fixture	python	compat.benchmark.fixtures_local	-
 compat.benchmark.fixtures_expiry	tests/compat/benchmark/fixtures_expiry.py	helper	0	database-exchange	fixture	python	compat.benchmark.fixtures_local	-
 compat.benchmark.fixtures_bot	tests/compat/benchmark/fixtures_bot.py	helper	0	database-exchange	fixture	python	compat.benchmark.test_fixtures_bot	-
-compat.benchmark.test_fixtures	tests/compat/benchmark/test_fixtures.py	pr	45	database-exchange	fixture	python	-	-
+compat.benchmark.test_fixtures	tests/compat/benchmark/test_fixtures.py	pr	54	database-exchange	fixture	python	-	-
 compat.benchmark.test_fixtures_bot	tests/compat/benchmark/test_fixtures_bot.py	pr	9	database-exchange	fixture	python	-	-
 compat.benchmark.fixtures_repeat	tests/compat/benchmark/fixtures_repeat.py	manual	1	database-exchange	temp	local,git,postgres,python	-	--help
 compat.benchmark.test_fixtures_repeat	tests/compat/benchmark/test_fixtures_repeat.py	pr	10	database-exchange	fixture	python	-	-

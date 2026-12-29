@@ -1,5 +1,5 @@
 """F04. Exercise GitCrab's UTC expiry boundary through the project membership API."""
-from datetime import datetime, timedelta, timezone
+from datetime import date, timedelta
 
 import fixtures
 import fixtures_share
@@ -9,8 +9,14 @@ PHASES = ("before", "active", "expired", "renewed", "revoked")
 LEVEL = fixtures.LEVELS["reporter"]
 
 
-def today():
-    return datetime.now(timezone.utc).date()
+def parse_expiry(value):
+    fixtures.require(isinstance(value, str), "invalid expiry date")
+    try:
+        expiry = date.fromisoformat(value)
+    except ValueError:
+        raise fixtures.FixtureError("invalid expiry date") from None
+    fixtures.require(expiry.isoformat() == value, "invalid expiry date")
+    return expiry
 
 
 def expected(phase):
@@ -35,9 +41,8 @@ def observe(tenant, phase):
         if status == 200:
             fixtures_share.identity(tenant, member)
             level = member.get("access_level")
-            date = member["expires_at"]
-            if date is not None:
-                days = (datetime.strptime(date, "%Y-%m-%d").date() - tenant.start.date()).days
+            if member["expires_at"] is not None:
+                days = (parse_expiry(member["expires_at"]) - tenant.start.date()).days
         row.update({name: status, name + "_level": level, name + "_days": days})
     main, can_push = fixtures_share.branch_access(tenant)
     return dict(row, main=main, can_push=can_push)
@@ -59,7 +64,7 @@ def grant(tenant, days, *, edit=False):
 
 def cycle(pair, results):
     for tenant in pair:
-        fixtures.require(today() == tenant.start.date(), "UTC date changed")
+        tenant.window.same_day = True
         phases = results[tenant.side] = {}
         uid = tenant.ids["users"]["outsider"]
         phases["before"] = observe(tenant, "before")
@@ -73,7 +78,6 @@ def cycle(pair, results):
         finally:
             tenant.request("owner", "DELETE", tenant.project + f"/members/{uid}", status=204, shape=None)
         phases["revoked"] = observe(tenant, "revoked")
-        fixtures.require(today() == tenant.start.date(), "UTC date changed")
 
 
 def differences(results):
