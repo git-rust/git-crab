@@ -7,6 +7,11 @@ SET LOCAL datestyle = 'ISO, YMD';
 
 DO $$
 BEGIN
+    -- The API reserves its next trigger ID from this sequence before insertion.
+    IF EXISTS (
+        SELECT FROM ci_pipeline_triggers_id_seq
+        WHERE last_value-(NOT is_called)::int < (SELECT max(id) FROM ci_pipeline_triggers)
+    ) THEN RAISE EXCEPTION '385 trigger sequence behind assigned IDs'; END IF;
     IF EXISTS (
         SELECT FROM ci_pipeline_triggers t
         LEFT JOIN projects p ON p.id=t.project_id

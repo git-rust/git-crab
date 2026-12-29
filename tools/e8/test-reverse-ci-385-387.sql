@@ -9,10 +9,12 @@ INSERT INTO projects(id,name,owner,ready,updated_at)
     SELECT gen_random_uuid(),project,owner,true,'2001-02-03 04:05:06.123456+00'
     FROM (VALUES ('personal','owner'),('locked','strict'),('inherited','top'),
                  ('override','top'),('child','top/middle/leaf')) fixture(project,owner);
-INSERT INTO ci_pipeline_triggers(id,project_id,owner,token_digest,encrypted_token,short_token,last_used)
-    SELECT number,p.id,'owner',sha256(int4send(number)),''::bytea,'test','2001-02-04 00:00:00+00'
+-- Allocate IDs in fixture order so the next trigger uses an unassigned ID.
+INSERT INTO ci_pipeline_triggers(project_id,owner,token_digest,encrypted_token,short_token,last_used)
+    SELECT p.id,'owner',sha256(int4send(number)),''::bytea,'test','2001-02-04 00:00:00+00'
     FROM generate_series(1,4) number
-    JOIN projects p ON p.name=CASE WHEN number=4 THEN 'locked' ELSE 'personal' END;
+    JOIN projects p ON p.name=CASE WHEN number=4 THEN 'locked' ELSE 'personal' END
+    ORDER BY number;
 INSERT INTO ci_pipelines(iid,project_id,sha,branch,actor,status,checkout_id,source,created_at)
     SELECT 1,id,repeat('a',40),'main','owner','success',gen_random_uuid(),'trigger','2001-02-04 00:00:00+00'
     FROM projects WHERE name='personal';
