@@ -90,6 +90,16 @@ agree on the major version. An older major of pg_dump cannot dump the
 native server for C. A mismatched tool name, unsupported version string
 or incompatible combination gives the `postgres_toolchain` blocker.
 
+Use absolute PATH entries for those five programs. Preflight records each
+launcher version and SHA-256 under `facts.pg_clients`, checking the file
+on both sides of its version probe. The driver repeats the checks after
+the child exits. A changed launcher adds `pg_clients_changed`. An unreadable
+or invalid one adds `pg_clients_unverified`. Both prevent success even
+when the recorded exchange passed. The isolation check requires identical
+fingerprints in the two completed runs and the interrupted one. If the
+installation uses a wrapper, this identifies the wrapper and reported
+version. It does not measure downstream binaries or shared libraries.
+
 ## Origin readiness
 
 Before issuing the CE admin token, repeat the startup check against

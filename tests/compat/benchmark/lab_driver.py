@@ -123,6 +123,38 @@ def postgres_version(clients):
     return major * 10000 + patch
 
 
+def verify_pg_clients(tools, versions):
+    ledger.fields(tools, PG_TOOLS)
+    for name in PG_TOOLS:
+        item = tools[name]
+        ledger.fields(item, ("version", "sha256"))
+        ledger.hexadecimal(item["sha256"])
+        ledger.require(item["version"] == versions[name], "different PostgreSQL version")
+    postgres_version(versions)
+
+
+def pg_clients(env):
+    tools = {}
+    for name in PG_TOOLS:
+        selected = shutil.which(name, path=env["PATH"])
+        ledger.require(selected and Path(selected).is_absolute(), "missing PostgreSQL launcher")
+        path = Path(selected)
+        before = digest(path)
+        version = pg_client(env, name)
+        ledger.require(shutil.which(name, path=env["PATH"]) == selected and digest(path) == before,
+                       "PostgreSQL launcher changed during probe")
+        tools[name] = dict(version=version, sha256=before)
+    return tools
+
+
+def check_pg_clients(env, facts):
+    tools = pg_clients(env)
+    if "postgres" in facts.get("clients", {}):
+        verify_pg_clients(tools, facts["clients"])
+    facts["pg_clients"] = tools
+    return None
+
+
 GIT_TOOLS = ("git", "ssh", "ssh-keygen")
 
 
@@ -247,6 +279,7 @@ def preflight(args, env):
                  locale=env["LC_ALL"], timezone=env["TZ"])
     blockers = []
     for label, check in (("runtime", lambda: check_runtime(env, facts)),
+                         ("pg_clients", lambda: check_pg_clients(env, facts)),
                          ("git_clients", lambda: check_git_clients(env, facts)),
                          ("sources", lambda: check_sources(args, env, facts)),
                          ("build", lambda: check_build(args, facts)),
@@ -399,11 +432,12 @@ def execute(args, scratch):
             status["blockers"].append("child_cleanup_unverified")
         if status["container"] != "stopped":
             status["blockers"].append("container_" + status["container"])
-        try:
-            if git_clients(env) != checks["facts"]["git_clients"]:
-                status["blockers"].append("git_clients_changed")
-        except ERRORS:
-            status["blockers"].append("git_clients_unverified")
+        for key, inspect in (("git_clients", git_clients), ("pg_clients", pg_clients)):
+            try:
+                if inspect(env) != checks["facts"][key]:
+                    status["blockers"].append(key + "_changed")
+            except ERRORS:
+                status["blockers"].append(key + "_unverified")
         try:
             status["legs"], passed = evidence(args, scratch, clients)
             if code in (0, 1) and passed is not (code == 0):

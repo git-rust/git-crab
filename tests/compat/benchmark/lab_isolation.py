@@ -54,14 +54,14 @@ def preflight(args, raw):
     ledger.require(all(re.fullmatch(r"[0-9]+(?:\.[0-9]+)+", version) for version in clients.values())
                    and tuple(map(int, clients["python"].split(".")[:2])) >= (3, 12)
                    and clients["json_schemer"] == "2.4.0", "client versions")
-    driver.postgres_version(clients)
+    driver.verify_pg_clients(facts["pg_clients"], clients)
     driver.verify_git_clients(facts["git_clients"], clients["git"])
     ledger.hexadecimal(facts["migrations_tree"], 40)
     ledger.hexadecimal(facts["validator"], 40)
     ledger.require(type(facts["migrations"]) is int and facts["migrations"] > 0, "missing migrations")
     expected = dict(gitcrab=args.candidate, binary_sha256=args.binary_sha256, arch="x86_64", locale="C",
                     timezone="UTC", image_id=driver.lab.DIGEST, clients=clients, migrations=facts["migrations"],
-                    git_clients=facts["git_clients"],
+                    git_clients=facts["git_clients"], pg_clients=facts["pg_clients"],
                     migrations_tree=facts["migrations_tree"], validator=facts["validator"],
                     sqlx_sha256=driver.sqlx_digest(args.candidate),
                     scratch_shortfall=0, memory_shortfall=0, docker_shortfall=0)
