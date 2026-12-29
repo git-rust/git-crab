@@ -2323,3 +2323,51 @@ fn unscheduled_native_mr_has_explicit_null_merge_after_except_in_simple_view() {
         }
     });
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn source_removal_preference_snapshots_project_default_at_creation() {
+    with_project(|owner, other, project| {
+        let field = "remove_source_branch_after_merge";
+        assert_eq!(owner.get(project)[field], true);
+        let create = |branch: &str, choice: Option<bool>| {
+            owner.post(
+                &format!("{project}/repository/commits"),
+                json!({
+                    "branch":branch,"start_branch":"main","commit_message":"Add work",
+                    "actions":[{"action":"create","file_path":"work","content":branch}]
+                }),
+            );
+            let mut input = json!({"title":branch,"source_branch":branch,"target_branch":"main"});
+            if let Some(remove) = choice {
+                input["remove_source_branch"] = json!(remove);
+            }
+            owner.post(&format!("{project}/merge_requests"), input)
+        };
+        let inherited = create("inherited", None);
+        let path = format!("{project}/merge_requests/{}", inherited["iid"]);
+        assert_eq!(inherited["force_remove_source_branch"], true);
+        assert_eq!(
+            create("keep", Some(false))["force_remove_source_branch"],
+            false
+        );
+        let update = json!({"remove_source_branch_after_merge":false});
+        other.expect("PUT", project, Some(update.clone()), 404);
+        assert_eq!(owner.get(project)[field], true);
+        assert_eq!(owner.put(project, update)[field], false);
+        assert_eq!(
+            create("keep-default", None)["force_remove_source_branch"],
+            false
+        );
+        assert_eq!(
+            create("remove", Some(true))["force_remove_source_branch"],
+            true
+        );
+        for event in ["close", "reopen"] {
+            owner.put(&path, json!({"state_event":event}));
+            let saved = owner.get(&path);
+            assert_eq!(saved["force_remove_source_branch"], true);
+            assert_eq!(saved.get("should_remove_source_branch"), Some(&Value::Null));
+        }
+    });
+}
