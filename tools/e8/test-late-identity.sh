@@ -315,4 +315,17 @@ src -c "UPDATE namespaces SET shared_runners_enabled=false WHERE personal_owner=
 refuse_forward verify 'disabled personal runner policy'
 src -c "UPDATE namespaces SET shared_runners_enabled=true WHERE personal_owner='owner'"
 forward_identity verify
+mkdir -p "$work/ci/queues"
+printf '[]\n' >"$work/ci/queues/fetches"
+(cd "$work" && sha256sum identity.json > SHA256SUMS && cd ci && sha256sum queues/fetches > SHA256SUMS)
+check_forward_receipts
+for sums in "$work/SHA256SUMS" "$work/ci/SHA256SUMS"; do
+    mv "$sums" "$root/expected"
+    : > "$sums"
+    if check_forward_receipts 2>"$root/error"; then exit 1; fi
+    cat "$root/expected" "$root/expected" > "$sums"
+    if check_forward_receipts 2>"$root/error"; then exit 1; fi
+    mv "$root/expected" "$sums"
+done
+check_forward_receipts
 echo 'Verified CE identity recovery, actor mapping and restart checks without source access.'

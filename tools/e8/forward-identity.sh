@@ -47,6 +47,18 @@ COMMIT;
 SQL
 }
 
+# Checking a manifest only verifies the lines that are still present.
+check_forward_receipts() {
+    local schema
+    schema=$(target_db -c 'SELECT max(version) FROM _sqlx_migrations WHERE success') || return 1
+    [[ $schema == 387 ]] || return 0
+    [[ $(grep -Exc '^[0-9a-f]{64}  identity[.]json$' "$work/SHA256SUMS") == 1 &&
+       $(grep -Exc '^[0-9a-f]{64}  queues/fetches$' "$work/ci/SHA256SUMS") == 1 ]] || {
+        echo 'Missing or duplicate E8 identity or daily fetch checksum.' >&2
+        return 1
+    }
+}
+
 forward_identity() {
     local schema snapshot fresh=false file=${work:?}/identity.json
     [[ $# == 1 && ( $1 == import || $1 == verify ) ]] || return 2

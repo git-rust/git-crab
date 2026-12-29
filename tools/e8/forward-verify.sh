@@ -55,6 +55,7 @@ SQL
 
 failure=identity
 source tools/e8/forward-identity.sh
+check_forward_receipts
 forward_identity verify
 
 failure=credentials
