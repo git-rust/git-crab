@@ -5,9 +5,10 @@ Use a non-root Linux x86_64 host with a local Docker Engine, Git, an OpenSSH cli
 The [recorded baseline](compat_report.md) is a redacted report for GitCrab `58ccee643db4f43a16f5182710dc3d08058a76d7` on Linux x86_64 using a debug binary with debug symbols disabled. Both swapped applications failed to start. The appendix groups repeated differences. The full machine-readable output stays in the private run directory. Reproduce the run to generate a new `diff.json` for the tested binary.
 
 The initial seed checks [worker readiness](../benchmark/lab.md) after
-administrator setup and before creating workload accounts. Only aggregate
-Sidekiq registration counts and GitCrab heartbeat ages enter the private
-runtime records. Replays against exchanged data do not create new administrators.
+administrator setup and before creating workload accounts. Private worker
+records contain aggregate Sidekiq registration counts, GitCrab heartbeat
+ages, queue totals and transfer counts. Replays against exchanged data do
+not create new administrators.
 
 ## Reproduce the comparison
 

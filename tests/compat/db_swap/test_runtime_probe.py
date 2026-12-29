@@ -29,7 +29,9 @@ def receipt(origin):
 def worker_receipt(origin):
     if origin == "ce":
         return dict(processes=1, concurrency=4, queues=2)
-    return dict(sample_age=1, lease_age=2, heartbeats=dict.fromkeys(probe.GRACE, 3))
+    return dict(sample_age=1, lease_age=2, heartbeats=dict.fromkeys(probe.GRACE, 3),
+                workload=dict(depth=0, running=0, uncertain=0, retries=0, terminal_failures=0,
+                              active_transfers=0, transfer_limit=8))
 
 
 class Workers(unittest.TestCase):
@@ -39,8 +41,10 @@ class Workers(unittest.TestCase):
                             concurrency=4, busy=1, queues=["default", "mailers"])
         self.ce = dict(processes=[self.sidekiq])
         self.rust = dict(phase="serving", workers_paused=False, checkpoint=None, sampled_at_unix_seconds=2000,
-                         lease_last_success_unix_seconds=1998,
+                         lease_last_success_unix_seconds=1998, active_transfers=0, transfer_limit=8,
                          queues={key: dict(state="idle", last_success_unix_seconds=1997, cycle_errors=0,
+                                           depth=0, running=0, uncertain=0, retries=0, terminal_failures=0,
+                                           oldest_pending_age_seconds=None, oldest_uncertain_age_seconds=None,
                                            truncated=False) for key in probe.GRACE})
         self.fetch = self.enterContext(patch.object(probe.lab, "fetch_status"))
         self.enterContext(patch.object(probe.time, "time", return_value=2001))
@@ -147,6 +151,61 @@ class Workers(unittest.TestCase):
                       dict(lease_last_success_unix_seconds=1900), dict(lease_last_success_unix_seconds=True)):
             with self.subTest(edits=edits), self.assertRaises(ValueError):
                 self.read("rust", self.rust | edits)
+
+    def test_recent_cycles_do_not_prove_a_clean_origin(self):
+        queues = self.rust["queues"]
+        for edits in (dict(state="pending", depth=1, oldest_pending_age_seconds=0),
+                      dict(state="running", running=1), dict(state="pending"), dict(state="running"),
+                      dict(uncertain=1), dict(retries=1), dict(terminal_failures=1),
+                      dict(oldest_uncertain_age_seconds=0), dict(oldest_pending_age_seconds=0)):
+            with self.subTest(edits=edits), self.assertRaises(ValueError):
+                self.read("rust", dict(self.rust, queues=queues | {"ci": queues["ci"] | edits}))
+
+    def test_startup_and_disabled_registry_cannot_hide_work(self):
+        for name, edits in (("push", dict(depth=1)), ("ci", dict(running=1)),
+                            ("registry_cleanup", dict(state="disabled", last_success_unix_seconds=None, retries=1))):
+            first = self.starting()
+            first["queues"][name] = first["queues"][name] | edits
+            self.fetch.side_effect = [first, self.rust]
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                self.read("rust", None)
+        self.pause.assert_not_called()
+
+    def test_all_queues_require_complete_typed_counters_before_summing(self):
+        queues = self.rust["queues"]
+        for key in ("depth", "running", "uncertain", "retries", "terminal_failures",
+                    "oldest_pending_age_seconds", "oldest_uncertain_age_seconds"):
+            row = queues["ci"].copy()
+            del row[key]
+            for bad in (row, row | {key: False}, row | {key: 0.0}):
+                with self.subTest(key=key, bad=bad), self.assertRaises(ValueError):
+                    self.read("rust", dict(self.rust, queues=queues | {"ci": bad}))
+        queues["ci"]["depth"], queues["mail"]["depth"] = 1, -1
+        with self.assertRaises(ValueError):
+            self.read("rust", self.rust)
+
+    def test_transfer_capacity_must_be_idle_before_any_retry(self):
+        limited = self.read("rust", dict(self.rust, transfer_limit=7))
+        self.assertEqual(limited["workload"]["transfer_limit"], 7)
+        for edits in (dict(active_transfers=1), dict(active_transfers=False), dict(active_transfers=None),
+                      dict(transfer_limit=0), dict(transfer_limit=True), dict(transfer_limit=None)):
+            self.fetch.side_effect = [self.starting() | edits, self.rust]
+            with self.subTest(edits=edits), self.assertRaises(ValueError):
+                self.read("rust", None)
+        self.pause.assert_not_called()
+
+    def test_replay_requires_complete_idle_workload(self):
+        result = worker_receipt("rust")
+        workload = result.pop("workload")
+        with self.assertRaises(ValueError):
+            probe.verify_workers(result, "rust")
+        for key in workload:
+            missing = workload.copy()
+            del missing[key]
+            invalid = 0 if key == "transfer_limit" else 1
+            for bad in (missing, missing | {key: False}, missing | {key: invalid}):
+                with self.subTest(key=key, bad=bad), self.assertRaises(ValueError):
+                    probe.verify_workers(dict(result, workload=bad), "rust")
 
     def test_bad_worker_states_and_typed_clock_values_stop_the_run(self):
         for edits in (dict(state="disabled"), dict(state="stalled"), dict(state="partial"),
