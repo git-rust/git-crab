@@ -479,10 +479,10 @@ compat.benchmark.conversion_stages	tests/compat/benchmark/conversion_stages.py	m
 compat.benchmark.test_conversion_stages	tests/compat/benchmark/test_conversion_stages.py	pr	17	database-exchange	fixture	python	-	-
 compat.benchmark.conversion_copies	tests/compat/benchmark/conversion_copies.py	manual	1	database-exchange	files	python	-	--help
 compat.benchmark.test_conversion_copies	tests/compat/benchmark/test_conversion_copies.py	pr	50	database-exchange	fixture	python	-	-
-compat.benchmark.conversion_ci	tests/compat/benchmark/conversion_ci.py	helper	0	database-exchange	fixture	python	compat.benchmark.conversion_copies	-
-compat.benchmark.test_conversion_ci	tests/compat/benchmark/test_conversion_ci.py	pr	13	database-exchange	fixture	python	-	-
 compat.benchmark.conversion_ci_links	tests/compat/benchmark/conversion_ci_links.py	manual	1	database-exchange	files	python	-	--help
 compat.benchmark.test_conversion_ci_links	tests/compat/benchmark/test_conversion_ci_links.py	pr	18	database-exchange	fixture	python	-	-
+compat.benchmark.conversion_ci	tests/compat/benchmark/conversion_ci.py	helper	0	database-exchange	fixture	python	compat.benchmark.conversion_copies	-
+compat.benchmark.test_conversion_ci	tests/compat/benchmark/test_conversion_ci.py	pr	13	database-exchange	fixture	python	-	-
 compat.benchmark.conversion_issues	tests/compat/benchmark/conversion_issues.py	helper	0	database-exchange	fixture	python	compat.benchmark.conversion_copies	-
 compat.benchmark.test_conversion_issues	tests/compat/benchmark/test_conversion_issues.py	pr	15	database-exchange	fixture	python	-	-
 compat.benchmark.conversion_grants	tests/compat/benchmark/conversion_grants.py	helper	0	database-exchange	fixture	python	compat.benchmark.test_conversion_grants	-
