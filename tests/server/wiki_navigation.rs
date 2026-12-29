@@ -522,3 +522,45 @@ fn nested_wiki_bookmark_follows_the_moved_page_identity() {
     api.post(&pages, json!({"title":"Guide/Install","content":"second"}));
     Api::new(&restarted, &reader).expect("GET", old, None, 404);
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn wiki_rest_reads_resolve_a_slug_at_the_requested_revision() {
+    let dir = tempfile::tempdir().expect("wiki fixture");
+    let root = dir.path();
+    let db = Postgres::start(root);
+    let (_app, base) = serve(db.forge(), root);
+    let owner = GitAccount::create(&db, root, &base, "owner");
+    let reader = GitAccount::create(&db, root, &base, "reader");
+    let api = Api::new(&base, &owner);
+    let reporter = Api::new(&base, &reader);
+    let browser = Browser {
+        api: reporter,
+        root,
+    };
+    let project = api.post("/api/v4/projects", json!({"name":"manual"}));
+    let project = format!("/api/v4/projects/{}", project["id"]);
+    api.post(
+        &format!("{project}/members"),
+        json!({"user_id":reporter.get("/api/v4/user")["id"], "access_level":20}),
+    );
+    let pages = format!("{project}/wikis");
+    let original = api.post(&pages, json!({"title":"Docs/Start Here","content":"first"}));
+    let revision = |slug: &str| {
+        let html = browser.open(&format!("/owner/manual/-/wikis/{slug}"));
+        article(&html).expect("article")["last_commit_sha"]
+            .as_str()
+            .expect("wiki commit")
+            .to_owned()
+    };
+    let old = format!("{pages}/Docs%2FStart-Here");
+    let before = revision("Docs/Start-Here");
+    let moved = api.put(&old, json!({"title":"Guide/Install","content":"second"}));
+    let after = revision("Guide/Install");
+    for viewer in [api, reporter] {
+        viewer.expect("GET", &old, None, 404);
+        viewer.expect("GET", &format!("{old}?version={after}"), None, 404);
+        assert_eq!(viewer.get(&format!("{old}?version={before}")), original);
+        assert_eq!(viewer.get(&format!("{pages}/Guide%2FInstall")), moved);
+    }
+}
