@@ -984,3 +984,53 @@ fn release_code_paths_follow_each_commit_and_escape_tag_names() {
         }
     });
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn release_html_is_opt_in_and_tracks_edits_after_restart() {
+    with_releases(|base, scope, owner, restarted| {
+        use super::deploy_keys::api;
+        let list = format!("{scope}/releases");
+        let detail = format!("{list}/v1.0");
+        let check = |raw: &str, html: &str| {
+            for query in [
+                "",
+                "?include_html_description=false",
+                "?include_html_description=true",
+            ] {
+                let releases = api(base, &format!("{list}{query}"), owner, "GET", None, 200);
+                let item = api(base, &format!("{detail}{query}"), owner, "GET", None, 200);
+                let row = releases
+                    .as_array()
+                    .expect("release list")
+                    .iter()
+                    .find(|row| row["tag_name"] == "v1.0")
+                    .expect("release");
+                for value in [row, &item] {
+                    assert_eq!(value["description"], raw);
+                    if query.ends_with("=true") {
+                        assert!(
+                            value["description_html"]
+                                .as_str()
+                                .is_some_and(|s| s.contains(html))
+                        );
+                    } else {
+                        assert!(value.get("description_html").is_none());
+                    }
+                }
+            }
+        };
+        if !restarted {
+            check("**Notes** for release", "<strong>Notes</strong>");
+            api(
+                base,
+                &detail,
+                owner,
+                "PUT",
+                Some(json!({"description":"*Edited* notes"})),
+                200,
+            );
+        }
+        check("*Edited* notes", "<em>Edited</em>");
+    });
+}

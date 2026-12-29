@@ -86,6 +86,14 @@ struct ReleaseView<'a> {
     milestones: Vec<Value>,
 }
 impl Release {
+    fn include_html(&self, project: &Project, result: &mut PublishedRelease) {
+        result.data["description_html"] =
+            Value::String(super::web_repository::markdown::render_with_uploads(
+                &self.description,
+                Some(project.api_id),
+            ));
+    }
+
     fn view(
         &self,
         app: &App,
@@ -226,16 +234,26 @@ async fn readable_release_repository(
     open_repository(app, actor, project)
 }
 
+#[derive(Deserialize)]
+struct DetailQuery {
+    #[serde(default, deserialize_with = "super::boolean")]
+    include_html_description: bool,
+}
+
 async fn one(
     State(app): State<App>,
     headers: HeaderMap,
     Path((id, tag)): Path<(String, String)>,
+    Query(query): Query<DetailQuery>,
 ) -> WebResult<Json<Value>> {
     let (project, repo) = readable_release_repository(&app, &headers, &id).await?;
     let mut tx = issues::snapshot(&app.db).await?;
     let release = lookup(&mut tx, project.id, &tag, false).await?;
-    let result = release.detail(&app, &project, &repo, &mut tx).await?;
+    let mut result = release.detail(&app, &project, &repo, &mut tx).await?;
     tx.commit().await.map_err(internal)?;
+    if query.include_html_description {
+        release.include_html(&project, &mut result);
+    }
     Ok(Json(result.data))
 }
 
@@ -399,6 +417,8 @@ async fn group_list(
 
 #[derive(Deserialize)]
 struct QueryList {
+    #[serde(default, deserialize_with = "super::boolean")]
+    include_html_description: bool,
     #[serde(flatten)]
     page: Pagination,
     order_by: Option<String>,
@@ -430,6 +450,7 @@ async fn list(
         &id,
         &ReleaseFilter {
             order: &format!("{field} {dir}"),
+            include_html_description: q.include_html_description,
             updated_before: q.updated_before,
             updated_after: q.updated_after,
             ..Default::default()
@@ -455,6 +476,7 @@ pub(super) struct ReleaseFilter<'a> {
     pub(super) updated_before: Option<DateTime<Utc>>,
     pub(super) updated_after: Option<DateTime<Utc>>,
     pub(super) edit_links: bool,
+    pub(super) include_html_description: bool,
 }
 
 pub(super) struct PublishedRelease {
@@ -523,6 +545,9 @@ pub(super) async fn read_page(
             &commits,
             related.remove(&r.id).unwrap_or_default(),
         )?;
+        if filter.include_html_description {
+            r.include_html(&project, &mut view);
+        }
         view.editable = policy
             .as_ref()
             .is_some_and(|p| p.can_create(r.tag_name.as_bytes(), repo.permission.level()));
