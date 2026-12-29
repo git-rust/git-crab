@@ -427,7 +427,10 @@ pub(super) fn verify(source: &Path) {
         // Only the local port changes on restart. Keep both profile paths exact.
         for key in ["avatar_url", "web_url"] {
             let url = &mut retained[0]["author"][key];
-            let path = url.as_str().unwrap().strip_prefix(&previous).unwrap();
+            let path = url
+                .as_str()
+                .and_then(|value| value.strip_prefix(&previous))
+                .expect("retained note author URL must use the previous server origin");
             *url = json!(format!("{base}{path}"));
         }
         let admin = Api::new(&base, &owner);
