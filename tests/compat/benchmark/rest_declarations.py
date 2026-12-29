@@ -110,7 +110,7 @@ def propose(sources, targets, declarations, reviewed):
     patches, evidence, skipped = [], [], Counter()
     for key, source in sorted(sources.items()):
         matches = locations[source["ce_source"]]
-        if (inventory.key(source) in reviewed or source["routing_hint"] == "reviewed"
+        if (inventory.key(source) in reviewed or source["routing_hint"] in {"unclassified", "reviewed"}
                 or source["disposition"] != "needs_review" or source["scenario_ids"]
                 or source["required_legs"] or source["exclusion"] is not None or source["suite"] != "T02"):
             skipped["reserved"] += 1
@@ -121,7 +121,8 @@ def propose(sources, targets, declarations, reviewed):
         item, = matches
         route = item["route"]
         target = targets.get(route)
-        if (not target or target["domain"] != source["domain"] or target["suite"] != "T02"
+        if (not target or target["routing_hint"] == "unclassified"
+                or target["domain"] != source["domain"] or target["suite"] != "T02"
                 or target["disposition"] != "required" or target["required_legs"] != list(ledger.LEGS)
                 or target["exclusion"] is not None or target["route_catalog"] != rest.CAPTURE):
             skipped["no_exact_target"] += 1

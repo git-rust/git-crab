@@ -61,8 +61,8 @@ Repeated mounts of the same class in the unprefixed v4 namespace
 are recorded together. A declaration must resolve to a unique verb and
 literal path through supported resource or namespace blocks. Keep
 parameter names and require the same domain and a required target with
-all six legs. Dynamic, ambiguous and previously reviewed declarations
-stay unchanged. These links establish source provenance only. The tool
+all six legs. Unclassified owners, dynamic or ambiguous declarations
+and previously reviewed sources stay unchanged. These links establish source provenance only. The tool
 executes no requests and awards no compatibility credit.
 
 F01 also records a verb that inherits its entire path from the surrounding

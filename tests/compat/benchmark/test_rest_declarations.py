@@ -145,6 +145,13 @@ class StaticRoutes(unittest.TestCase):
             args[1][ROUTE].update(edits)
             self.assertFalse(routes.propose(*args)[0])
 
+    def test_shared_fallback_domain_is_not_ownership_evidence(self):
+        for side, key in ((0, NAME), (1, ROUTE)):
+            args = controls()
+            args[0][NAME]["domain"] = args[1][ROUTE]["domain"] = "W11"
+            args[side][key]["routing_hint"] = "unclassified"
+            self.assertFalse(routes.propose(*args)[0])
+
     def test_declared_source_bindings_are_not_overwritten(self):
         for edits in (dict(scenario_ids=["existing"]), dict(exclusion={}), dict(disposition="support"),
                       dict(required_legs=["B"]), dict(suite="T03"), dict(routing_hint="reviewed")):
