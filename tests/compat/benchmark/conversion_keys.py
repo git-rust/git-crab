@@ -8,6 +8,7 @@ import sys
 import tempfile
 
 import conversion
+import conversion_grants as grants
 import conversion_copies as copies
 import fixtures_local as lab
 import lab_driver
@@ -78,9 +79,9 @@ def reconcile(observed, plan):
 
 def imports(home, env, binary, folder, raw, plan):
     def apply(action, name):
-        snapshot.invoke(env, str(binary), action, "--source-instance", raw["run_id"], "--source", folder/name)
+        return snapshot.invoke(env, str(binary), action, "--source-instance", raw["run_id"], "--source", folder/name)
 
-    apply("import-accounts", "accounts")
+    mapping = apply("import-accounts", "accounts")
     first = None
     for _ in range(2):
         apply("import-ssh-keys", "keys")
@@ -103,9 +104,10 @@ def imports(home, env, binary, folder, raw, plan):
     ledger.require(ledger.encode(expected(folder, raw)) == ledger.encode(plan), "changed replay input")
     apply("import-ssh-keys", "keys")
     check_removal()
+    return mapping
 
 
-def exercise(checkpoint, executable, e8, source, binary, driver, attempt):
+def exercise(checkpoint, executable, e8, source, binary, driver, attempt, *, project_grants=False):
     raw, _, _ = copies.stages.read_e8(source, binary, e8)
     sqlx = lab_driver.sqlx_digest(source)
     with tempfile.TemporaryDirectory(prefix="d05-") as tmp:
@@ -127,7 +129,9 @@ def exercise(checkpoint, executable, e8, source, binary, driver, attempt):
             lab.local.verify_database(home, env)
             pg = ledger.decode(lab.local.pg(env, lab_driver.runtime_probe.NATIVE_QUERY))
             ledger.require(pg["successful"] is True and pg["sqlx_sha256"] == sqlx, "different SQLx history")
-            imports(home, env, selected, folder, raw, plan)
+            mapping = imports(home, env, selected, folder, raw, plan)
+            if project_grants:
+                result["project_grants"] = grants.exercise(home, env, selected, folder, raw, plan, mapping)
         copies.verify(destination/"inputs", e8, source, binary, driver, attempt)
         copies.verify(checkpoint, e8, source, binary, driver, attempt)
     return dict(result, diagnostic="account_ssh_import", candidate=source, binary_sha256=binary,
@@ -142,10 +146,11 @@ def main(argv=None):
     parser.add_argument("--e8", nargs=2, metavar=("FILE", "SHA256"), required=True)
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--executable", type=Path, required=True)
+    parser.add_argument("--project-grants", action="store_true", help="import grants on generated Git repositories")
     args = parser.parse_args(argv)
     try:
         result = exercise(args.checkpoint, args.executable, copies.stages.read(args.e8),
-                          args.source, args.binary, args.driver, args.attempt)
+                          args.source, args.binary, args.driver, args.attempt, project_grants=args.project_grants)
     except (OSError, KeyError, TypeError, ValueError, AttributeError, RuntimeError,
             snapshot.CheckpointError, subprocess.SubprocessError):
         print(json.dumps(dict(invalid=True, behavioral_passes=0, release=False)))
