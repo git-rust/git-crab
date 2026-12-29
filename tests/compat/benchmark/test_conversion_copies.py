@@ -40,6 +40,19 @@ def sums(values):
     return "".join(f"{value}  {key}\n" for key, value in values.items())
 
 
+def repository(pid):
+    digest = hashlib.sha256(str(pid).encode()).hexdigest()
+    return f"{pid} @hashed/{digest[:2]}/{digest[2:4]}/{digest}\n".encode()
+
+
+def protection(pid, key, name="main"):
+    level = dict(id=key+30, protected_branch_id=key, access_level=40, user_id=None,
+                 group_id=None, deploy_key_id=None)
+    return dict(project_id=pid, id=key, name=name, created_at="2025-01-02T12:01:11", updated_at=None,
+                code_owner_approval_required=False, allow_force_push=False,
+                push_access_levels=[level], merge_access_levels=[dict(level)], unprotect_access_levels=[])
+
+
 def fixture(folder):
     pins, _, raw = test_conversion_stages.fixtures()
     raw["rounds"]["B"] = None
@@ -61,7 +74,12 @@ def fixture(folder):
         if name == "ce/lfs":
             content = f"{OID}\t65536\n".encode()
         if name == "ce/repositories":
-            content = b"11 @hashed/aa\n5 @hashed/bb\n7 @hashed/cc\n12 @hashed/dd\n"
+            content = b"".join(repository(pid) for pid in (11, 5, 7, 12))
+        if name.startswith("ce/branches-"):
+            pid = int(name.split("-")[1])
+            content = b"" if pid == 12 else ledger.encode(protection(pid, pid))
+            if pid == 11:
+                content = ledger.encode(protection(pid, 50, "feature-02")) + content
         (folder / name).write_bytes(content)
         hashes[name] = ledger.digest(content)
     exchange["checkpoint"]["sha256"] = hashes
@@ -222,13 +240,72 @@ class CheckpointInputs(unittest.TestCase):
         self.reject()
 
     def test_no_duplicate_project_id_or_repository(self):
-        for last in (b"7 @hashed/dd", b"12 @hashed/cc"):
+        for last in (repository(7), repository(7).replace(b"7 ", b"12 ")):
             with self.subTest(last=last):
-                data = b"11 @hashed/aa\n5 @hashed/bb\n7 @hashed/cc\n" + last + b"\n"
+                data = repository(11) + repository(5) + repository(7) + last
                 (self.root / "ce/repositories").write_bytes(data)
                 self.index["ce/repositories"] = ledger.digest(data)
                 (self.root / "SHA256SUMS").write_text(sums(self.index))
                 self.reject()
+
+    def test_repository_paths_are_bound_to_project_ids(self):
+        data = (self.root/"ce/repositories").read_bytes()
+        self.assertEqual(self.verify()["protected_branches"], 4)
+        for wrong in (data.replace(b"11 ", b"13 ").replace(b"7 ", b"11 ").replace(b"13 ", b"7 "),
+                      data.replace(b"@hashed/", b"@hashed/../", 1), data.replace(b"@hashed/", b"@hashed/00/", 1)):
+            self.repin("ce/repositories", wrong)
+            self.reject()
+
+    def test_repin_cannot_exchange_projects_or_policy_parents(self):
+        name = "ce/branches-7"
+        for value in (dict(project_id=5), dict(id=11), dict(id=True), dict(project_id=7.0),
+                      dict(name="main*"), dict(allow_force_push=0), dict(allow_force_push=True),
+                      dict(code_owner_approval_required=True), dict(unprotect_access_levels=[{}])):
+            self.repin(name, ledger.encode(protection(7, 7) | value))
+            self.reject()
+
+    def test_repin_cannot_grant_an_exception_or_lower_the_role(self):
+        for kind in ("push_access_levels", "merge_access_levels"):
+            for change in (dict(user_id=3), dict(group_id=1), dict(deploy_key_id=4),
+                           dict(access_level=30), dict(access_level=40.0), dict(id=0), dict(id=41),
+                           dict(protected_branch_id=5), dict(protected_branch_id=True),
+                           dict(member_role_id=3), dict(protected_branch_namespace_id=5)):
+                row = protection(7, 7)
+                row[kind][0].update(change)
+                self.repin("ce/branches-7", ledger.encode(row))
+                self.reject()
+
+    def test_single_level_per_action(self):
+        for kind in ("push_access_levels", "merge_access_levels"):
+            for count in (0, 2):
+                row = protection(7, 7)
+                row[kind] *= count
+                self.repin("ce/branches-7", ledger.encode(row))
+                self.reject()
+
+    def test_no_duplicate_keys_blank_rows_or_unbounded_exports(self):
+        raw = ledger.encode(protection(7, 7))
+        for data in (raw.replace(b'{', b'{"id":7,', 1), raw + b"\n", raw.rstrip(), raw * 100, b""):
+            self.repin("ce/branches-7", data)
+            self.reject()
+
+    def test_four_rules_must_cover_three_default_branches_and_feature(self):
+        self.repin("ce/branches-11", ledger.encode(protection(11, 11)))
+        self.repin("ce/branches-12", ledger.encode(protection(12, 12)))
+        self.reject()
+        self.repin("ce/branches-12", ledger.encode(protection(12, 50, "feature-02")))
+        self.reject()
+        self.repin("ce/branches-12", b"")
+        self.repin("ce/branches-11", ledger.encode(protection(11, 11)) + ledger.encode(protection(11, 50)))
+        self.reject()
+
+    def test_no_clone_published_for_invalid_protection(self):
+        self.repin("ce/branches-7", ledger.encode(protection(7, 7) | dict(allow_force_push=True)))
+        raw = ledger.encode(self.raw)
+        target = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()/"copy"
+        with self.assertRaises(ValueError):
+            copies.clone(self.root, target, (raw, ledger.digest(raw)), **self.pins)
+        self.assertFalse(target.exists())
 
     def test_reject_ambiguous_or_indirect_manifest(self):
         path = self.root / "SHA256SUMS"
