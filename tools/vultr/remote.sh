@@ -6,13 +6,13 @@ umask 077
 [[ $GITHUB_SHA =~ ^[a-f0-9]{40}$ && $GITHUB_SHA == "$(git rev-parse HEAD)" ]]
 [[ $CANDIDATE_SHA =~ ^[a-f0-9]{40}$ ]]
 case $MODE in smoke|compatibility|performance|full) ;; *) exit 2 ;; esac
-base=$RUNNER_TEMP/gc-hcloud
-ip=$(<"$base/address")
+base=${RUNNER_TEMP:?}/vultr
+[[ -s $base/ip && -s $base/client && -s $base/known_hosts ]] || { echo 'Missing Vultr SSH configuration' >&2; exit 1; }
+ip=$(<"$base/ip")
 [[ $ip =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]
-printf '%s %s\n' "$ip" "$(<"$base/host.pub")" > "$base/known_hosts"
 remote() {
     ssh -F /dev/null -i "$base/client" -o BatchMode=yes -o IdentitiesOnly=yes \
-        -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$base/known_hosts" \
+        -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile="$base/known_hosts" \
         -o HostKeyAlgorithms=ssh-ed25519 -o ConnectTimeout=8 -o ServerAliveInterval=30 \
         -o ServerAliveCountMax=5 "root@$ip" "$@" 2>> "$base/ssh.log"
 }
@@ -24,9 +24,9 @@ done
 [[ $ready == 1 ]] || { echo 'SSH host verification or connection failed'; exit 1; }
 remote 'timeout 180 cloud-init status --wait' </dev/null > "$base/cloud.log"
 echo 'Installing system packages'
-remote "cat > /root/install.sh && bash /root/install.sh $MODE" < tools/hetzner/install.sh > "$base/packages.log"
+remote "cat > /root/install.sh && bash /root/install.sh $MODE" < tools/vultr/install.sh > "$base/packages.log"
 echo 'Preparing the pinned checkout and shared cgroup'
-remote "cat > /root/host.sh && bash /root/host.sh $GITHUB_SHA $CANDIDATE_SHA" < tools/hetzner/host.sh > "$base/host.log"
+remote "cat > /root/host.sh && bash /root/host.sh $GITHUB_SHA $CANDIDATE_SHA" < tools/vultr/host.sh > "$base/host.log"
 digest=none
 if [[ $MODE == performance || $MODE == full ]]; then
     sha256sum --check "$RUNNER_TEMP/candidate.sha256"
@@ -42,7 +42,7 @@ remote "systemd-run --quiet --wait --collect --pipe --slice=gitcrab.slice \
   --working-directory=/opt/gitcrab --uid=bench --gid=bench --property=CPUWeight=100 --property=SupplementaryGroups=docker \
   --setenv=HOME=/home/bench --setenv=MODE=$MODE --setenv=GITHUB_SHA=$GITHUB_SHA \
   --setenv=GITHUB_REF=$GITHUB_REF --setenv=GITHUB_EVENT_NAME=$GITHUB_EVENT_NAME \
-  --setenv=CANDIDATE_SHA=$CANDIDATE_SHA --setenv=APPROVED_BINARY_SHA256=$digest /bin/bash tools/hetzner/run.sh \
+  --setenv=CANDIDATE_SHA=$CANDIDATE_SHA --setenv=APPROVED_BINARY_SHA256=$digest /bin/bash tools/vultr/run.sh \
   > /var/tmp/gc-run/workload.log 2>&1" </dev/null || status=$?
 remote 'head -c 1024 /var/tmp/gc-run/stages' > "$base/stages"
 if grep -Fxq paired "$base/stages"; then
@@ -55,5 +55,5 @@ if grep -Fxq paired "$base/stages"; then
         (( status != 0 )) || status=1
     fi
 fi
-python3 -B tools/hetzner/report.py "$status" "$digest"
+python3 -B tools/vultr/report.py "$status" "$digest"
 exit "$status"

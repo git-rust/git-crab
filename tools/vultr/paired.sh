@@ -15,7 +15,7 @@ done
 bash tools/e8/paired.sh --check-candidate
 bash tools/e8/qa.sh --versions
 
-config=$(<tools/hetzner/ce.rb)
+config=$(<tools/vultr/ce.rb)
 [[ -n $config ]]
 unset DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH
 export DOCKER_HOST=unix:///var/run/docker.sock

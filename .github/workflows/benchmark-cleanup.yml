@@ -1,11 +1,11 @@
-name: Remove expired Hetzner labs
+name: Remove expired Vultr labs
 
 on:
   schedule:
     - cron: '17,47 * * * *'
   workflow_dispatch:
   workflow_run:
-    workflows: ['Hetzner CE benchmark']
+    workflows: ['Vultr CE benchmark']
     types: [completed]
     branches: [main]
 
@@ -21,7 +21,7 @@ jobs:
          github.event.workflow_run.path == '.github/workflows/benchmark.yml' &&
          github.event.workflow_run.head_repository.full_name == github.repository &&
          github.event.workflow_run.conclusion != 'success'))
-    environment: hetzner-benchmark
+    environment: benchmark
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -32,16 +32,16 @@ jobs:
           persist-credentials: false
       - name: Retry interrupted teardown or remove expired labs
         env:
-          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN }}
+          VULTR_API_KEY: ${{ secrets.VULTR_API_KEY }}
           FINISHED_ID: ${{ github.event.workflow_run.id }}
           FINISHED_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
         run: |
-          if [[ -z "$HCLOUD_TOKEN" && "$GITHUB_EVENT_NAME" == schedule ]]; then
-            echo 'Hetzner cleanup is inactive until HCLOUD_TOKEN is configured.'
+          if [[ -z "$VULTR_API_KEY" && "$GITHUB_EVENT_NAME" == schedule ]]; then
+            echo 'Vultr cleanup is inactive until VULTR_API_KEY is configured.'
             exit 0
           fi
           if [[ "$GITHUB_EVENT_NAME" == workflow_run ]]; then
-            python3 -B tools/hetzner/cleanup.py --run "$FINISHED_ID" --attempt "$FINISHED_ATTEMPT"
+            python3 -B tools/vultr/cleanup.py --run "$FINISHED_ID" --attempt "$FINISHED_ATTEMPT"
           else
-            python3 -B tools/hetzner/cleanup.py --expired
+            python3 -B tools/vultr/cleanup.py --expired
           fi

@@ -8,6 +8,7 @@ import unittest
 
 
 SSH = r"""#!/bin/bash
+printf '%s\n' "$@" >> ssh-args
 echo mock-private-output >&2
 case ${!#} in
     true|*cloud-init*) ;;
@@ -24,7 +25,7 @@ esac
 
 
 class Remote(unittest.TestCase):
-    def exercise(self, mode, status):
+    def exercise(self, mode, status, *, missing=None):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
             (root / "tools").symlink_to(Path(__file__).resolve().parents[1])
@@ -34,10 +35,12 @@ class Remote(unittest.TestCase):
             for name, script in [("ssh", SSH), ("git", '#!/bin/bash\necho "$GITHUB_SHA"\n')]:
                 (root / name).write_text(script)
                 (root / name).chmod(0o700)
-            base = root / "gc-hcloud"
+            base = root / "vultr"
             base.mkdir()
-            (base / "address").write_text("192.0.2.1")
-            (base / "host.pub").write_text("ssh-ed25519 mock")
+            host = "192.0.2.1 ssh-ed25519 mock\n"
+            for name, data in {"ip": "192.0.2.1\n", "known_hosts": host, "client": "mock-key"}.items():
+                if name != missing:
+                    (base / name).write_text(data)
             if mode == "performance":
                 release = root / "target/release"
                 (release / "examples").mkdir(parents=True)
@@ -49,14 +52,29 @@ class Remote(unittest.TestCase):
             env = dict(PATH=work, RUNNER_TEMP=work, MODE=mode, GITHUB_STEP_SUMMARY=str(summary),
                        GITHUB_REF="refs/heads/main", GITHUB_EVENT_NAME="workflow_dispatch",
                        GITHUB_SHA="a" * 40, CANDIDATE_SHA=("a" if mode == "smoke" else "b") * 40)
-            run = subprocess.run(["bash", "tools/hetzner/remote.sh"], cwd=root, env=env,
+            run = subprocess.run(["bash", "tools/vultr/remote.sh"], cwd=root, env=env,
                                  capture_output=True, text=True, timeout=10)
             self.assertEqual(run.returncode, status, run.stderr)
+            if missing:
+                self.assertFalse((root / "ssh-args").exists())
+                self.assertFalse((root / "benchmark.json").exists())
+                return None
+            args = (root / "ssh-args").read_text().splitlines()
+            for value in (str(base / "client"), "StrictHostKeyChecking=yes", "GlobalKnownHostsFile=/dev/null",
+                          f"UserKnownHostsFile={base}/known_hosts", "HostKeyAlgorithms=ssh-ed25519", "root@192.0.2.1"):
+                self.assertIn(value, args)
+            self.assertEqual((base / "known_hosts").read_text(), host)
+            self.assertTrue(any("/bin/bash tools/vultr/run.sh" in arg for arg in args))
             self.assertFalse((root / "collect").exists())
             report = (root / "benchmark.json").read_text()
             self.assertIn("mock-private-output", (base / "ssh.log").read_text())
             self.assertNotIn("mock-private-output", run.stdout + run.stderr + report + summary.read_text())
             return json.loads(report)
+
+    def test_missing_provisioning_files_stop_before_ssh(self):
+        for name in ("ip", "known_hosts", "client"):
+            with self.subTest(name):
+                self.exercise("smoke", 1, missing=name)
 
     def test_smoke(self):
         report = self.exercise("smoke", 0)
