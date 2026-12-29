@@ -3,6 +3,7 @@ import argparse
 from datetime import UTC, datetime
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 from types import SimpleNamespace
 
@@ -62,12 +63,58 @@ def check_upload_step(args, job):
     ledger.require(instant(job["started_at"]) <= instant(selected["started_at"]) <= args.store_issued_at
                    <= instant(selected["completed_at"]) <= instant(job["completed_at"]),
                    "artifact outside the upload step")
+    return selected["started_at"], selected["completed_at"]
+
+
+# Only the trusted controller opts into these reads. Never take a URL or
+# executable, repository name or jq expression from a retained artifact.
+PROJECTIONS = {
+    "runs": ("{id, workflow_id, run_attempt, head_sha, status, conclusion, run_started_at, updated_at, "
+             "repository: {id: .repository.id}, head_repository: {id: .head_repository.id}}"),
+    "jobs": ("{id, run_id, run_attempt, head_sha, status, conclusion, started_at, completed_at, "
+             "steps: [.steps[]? | {number, name, status, conclusion, started_at, completed_at}]}"),
+    "artifacts": ("{id, name, digest, size_in_bytes, expired, created_at, expires_at, "
+                  "workflow_run: (.workflow_run | {id, repository_id, head_repository_id, head_sha})}"),
+}
+
+
+def actions_record(kind, number):
+    ledger.require(kind in PROJECTIONS and type(number) is int and number > 0, "invalid Actions endpoint")
+    path = f"repos/git-rust/git-crab/actions/{kind}/{number}"
+    try:
+        query = subprocess.run(
+            ["gh", "api", "--hostname", "github.com", "--method", "GET", path, "--jq", PROJECTIONS[kind]],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True, timeout=15,
+            env={**os.environ, "GH_PROMPT_DISABLED": "1"},
+        )
+    except subprocess.SubprocessError:
+        raise ValueError("Actions read failed") from None
+    ledger.require(len(query.stdout) <= 1024 * 1024, "oversized Actions record")
+    return ledger.decode(query.stdout)
+
+
+def refresh_actions(args, revision, started, size):
+    run = actions_record("runs", args.workflow_run_id)
+    job = actions_record("jobs", args.job_id)
+    record = actions_record("artifacts", args.artifact_id)
+    latest = actions_record("runs", args.workflow_run_id)
+    ledger.require(ledger.encode(run) == ledger.encode(latest), "workflow changed during verification")
+    interval = check_attempt(args, revision, started, run, job)
+    store = SimpleNamespace(**vars(args))
+    store.issued_at, store.expires_at = args.store_issued_at, args.store_expires_at
+    retention.store_metadata(store, record, revision)
+    actual = record["size_in_bytes"]
+    ledger.require(type(actual) is int and actual > 0 and actual == size, "changed artifact size")
+    return interval
 
 
 def check_uploader(args, revision, started):
     metadata = pinned_json(args.uploader, args.uploader_sha256, 1024 * 1024)
     ledger.fields(metadata, ("run", "job"))
-    run, job = metadata["run"], metadata["job"]
+    return check_attempt(args, revision, started, metadata["run"], metadata["job"])
+
+
+def check_attempt(args, revision, started, run, job):
     for actual, expected in (
         (run["repository"]["id"], args.repository_id), (run["head_repository"]["id"], args.repository_id),
         (run["workflow_id"], args.workflow_id), (run["id"], args.workflow_run_id),
@@ -81,8 +128,8 @@ def check_uploader(args, revision, started):
     ledger.require(instant(run["run_started_at"]) <= instant(job["started_at"]) <= args.store_issued_at
                    <= instant(job["completed_at"]) <= instant(run["updated_at"]) <= started,
                    "artifact outside the pinned job interval")
-    if args.upload_receipt is not None:
-        check_upload_step(args, job)
+    step = check_upload_step(args, job) if args.upload_receipt is not None else None
+    return run["run_started_at"], run["updated_at"], job["started_at"], job["completed_at"], step
 
 
 def retain(args, root, run, scope, profile, rules, batches, hashes):
@@ -148,6 +195,9 @@ def check_window(args, current):
 
 
 def process(args):
+    refresh = getattr(args, "refresh_actions", False)
+    if refresh:
+        ledger.require(args.mode == "verify-store" and args.uploader is not None, "refresh needs upload evidence")
     started = retention.now()
     check_window(args, started)
     out = args.out
@@ -190,8 +240,9 @@ def process(args):
 
     def checked(root):
         result = retain(args, root, run, scope, profile, rules, batches, hashes)
+        pinned = None
         if args.uploader is not None:
-            check_uploader(args, run["gitcrab_sha"], started)
+            pinned = check_uploader(args, run["gitcrab_sha"], started)
             result.update(uploader_verified=True, uploader_sha256=args.uploader_sha256)
             if args.upload_receipt is not None:
                 result.update(upload_step_verified=True, upload_receipt_sha256=args.upload_receipt_sha256)
@@ -200,9 +251,14 @@ def process(args):
             result.update(collector_verified=True, collector_status_sha256=args.collector_status_sha256)
         else:
             standalone(args.incoming, hashes)
+        if refresh:
+            current = refresh_actions(args, run["gitcrab_sha"], started, args.archive.stat().st_size)
+            ledger.require(current == pinned, "upload timestamps changed")
         completed = retention.now()
         check_window(args, completed)
         ledger.require(completed >= started, "clock moved backwards")
+        if refresh:
+            result.update(actions_refreshed=True, checked_at=completed)
         return result
 
     if args.mode in ("verify", "verify-store"):
@@ -229,6 +285,7 @@ def main(argv=None):
     cli.add_argument("--index-sha256")
     cli.add_argument("--collector-status-sha256")
     cli.add_argument("--collector-ledger-sha256")
+    cli.add_argument("--refresh-actions", action="store_true", help="read current GitCrab Actions metadata via gh")
     cli.add_argument("--uploader", type=Path)
     cli.add_argument("--uploader-sha256")
     cli.add_argument("--upload-receipt", type=Path)
@@ -241,6 +298,8 @@ def main(argv=None):
     pins = (args.uploader, args.uploader_sha256, args.workflow_id, args.job_id, args.run_attempt)
     if any(pin is not None for pin in pins) and (args.mode != "verify-store" or None in pins):
         cli.error("supply all uploader pins together with verify-store")
+    if args.refresh_actions and args.uploader is None:
+        cli.error("--refresh-actions requires the uploader pins")
     if ((args.upload_receipt is None) != (args.upload_receipt_sha256 is None)
             or (args.upload_receipt is not None and args.uploader is None)):
         cli.error("supply both upload receipt arguments together with the uploader pins")

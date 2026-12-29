@@ -58,7 +58,10 @@ class ShardRetention(unittest.TestCase):
         if "metadata" in args:
             argv[0] = "verify-store"
         for key, value in args.items():
-            argv.extend(["--" + key.replace("_", "-"), str(value)])
+            if key == "refresh_actions" and value is True:
+                argv.append("--refresh-actions")
+            else:
+                argv.extend(["--" + key.replace("_", "-"), str(value)])
         timing = dict(side_effect=now) if isinstance(now, list) else dict(return_value=now)
         with patch.object(retention, "now", **timing), redirect_stdout(io.StringIO()) as out:
             code = tool.main(argv)
@@ -178,6 +181,152 @@ class ShardRetention(unittest.TestCase):
         self.assertIs(result["uploader_verified"], True)
         self.assertNotIn("upload_step_verified", result)
         self.assertNotIn("upload_receipt_sha256", result)
+
+    def fresh(self, status="match"):
+        args, index, info, _ = self.upload(status)
+        artifact = ledger.decode(args["metadata"].read_bytes())
+        return (
+            dict(args, refresh_actions=True),
+            index,
+            [info["run"], info["job"], artifact, info["run"]],
+        )
+
+    def test_action_reads_need_a_pinned_uploader(self):
+        args, index, _ = self.fresh()
+        for key in (
+            "uploader",
+            "uploader_sha256",
+            "workflow_id",
+            "job_id",
+            "run_attempt",
+            "upload_receipt",
+            "upload_receipt_sha256",
+        ):
+            del args[key]
+        with (
+            patch.object(tool, "actions_record") as get,
+            redirect_stderr(io.StringIO()),
+            self.assertRaises(SystemExit),
+        ):
+            self.execute(args, receipt=index, now=1500)
+        get.assert_not_called()
+
+    def test_fresh_times_must_match_local_metadata_and_not_expire_mid_read(self):
+        args, index, reads = self.fresh()
+        for position, field, stamp in (
+            (0, "run_started_at", "1970-01-01T00:15:01Z"),
+            (1, "started_at", "1970-01-01T00:16:31Z"),
+        ):
+            with self.subTest(field=field):
+                changed = deepcopy(reads)
+                changed[position][field] = stamp
+                with patch.object(tool, "actions_record", side_effect=changed):
+                    self.execute(args, 2, receipt=index, now=1500)
+        with patch.object(tool, "actions_record", side_effect=reads):
+            self.execute(args, 2, receipt=index, now=[1500, 1500, 1500, 2000])
+
+    def test_latest_attempt_is_checked_on_both_sides_of_the_job_and_artifact(self):
+        args, index, reads = self.fresh()
+        with patch.object(tool, "actions_record", side_effect=reads) as get:
+            result = self.execute(args, receipt=index, stored=True, now=1500)
+        self.assertEqual(
+            [call.args for call in get.call_args_list],
+            [("runs", 7), ("jobs", 56), ("artifacts", 29), ("runs", 7)],
+        )
+        self.assertTrue(result["actions_refreshed"])
+        self.assertTrue(result["upload_step_verified"])
+        self.assertEqual(result["checked_at"], 1500)
+
+    def test_local_bytes_cannot_hide_a_superseded_run_or_expired_artifact(self):
+        args, index, reads = self.fresh()
+        for position, field, changed in (
+            (0, "run_attempt", 3),
+            (3, "run_attempt", 3),
+            (1, "run_attempt", 1),
+            (1, "conclusion", "cancelled"),
+            (1, "steps", []),
+            (2, "expired", True),
+            (2, "expires_at", "1970-01-01T00:33:21Z"),
+            (2, "digest", "sha256:" + "b" * 64),
+            (2, "size_in_bytes", reads[2]["size_in_bytes"] + 1),
+            (2, "workflow_run", dict(reads[2]["workflow_run"], head_repository_id=43)),
+            (3, "updated_at", "1970-01-01T00:17:31Z"),
+        ):
+            with self.subTest(field=field, position=position):
+                stale = deepcopy(reads)
+                stale[position] = dict(stale[position], **{field: changed})
+                with patch.object(tool, "actions_record", side_effect=stale):
+                    self.execute(args, 2, receipt=index, now=1500)
+
+    def test_metadata_refresh_never_overrides_an_observed_difference(self):
+        args, index, reads = self.fresh("difference")
+        with patch.object(tool, "actions_record", side_effect=reads):
+            result = self.execute(args, 1, receipt=index, now=1500, stored=True)
+        self.assertTrue(result["actions_refreshed"])
+        self.assertFalse(result["compatible"])
+
+    def test_refresh_is_explicit_and_runs_only_after_local_verification(self):
+        args, index, _ = self.fresh()
+        with patch.object(tool, "actions_record") as get:
+            offline = self.execute(
+                {k: v for k, v in args.items() if k != "refresh_actions"},
+                receipt=index,
+                now=1500,
+                stored=True,
+            )
+            self.assertNotIn("actions_refreshed", offline)
+            self.execute(args, 2, receipt="a" * 64, now=1500)
+            get.assert_not_called()
+
+    def test_refresh_is_bounded_and_failures_are_private(self):
+        args, index, _ = self.fresh()
+        for exc in (
+            FileNotFoundError(),
+            subprocess.TimeoutExpired("gh", 15),
+            subprocess.CalledProcessError(1, "gh", stderr=b"canary"),
+        ):
+            with (
+                patch.object(tool.subprocess, "run", side_effect=exc),
+                redirect_stderr(io.StringIO()) as err,
+            ):
+                self.execute(args, 2, receipt=index, now=1500)
+                self.assertEqual(err.getvalue(), "")
+
+    def test_job_check_without_outputs_does_not_claim_a_specific_step(self):
+        args, index, reads = self.fresh()
+        del args["upload_receipt"], args["upload_receipt_sha256"]
+        reads[1].pop("steps")
+        with patch.object(tool, "actions_record", side_effect=reads):
+            result = self.execute(args, receipt=index, stored=True, now=1500)
+        self.assertTrue(result["actions_refreshed"])
+        self.assertNotIn("upload_step_verified", result)
+
+    def test_unusable_metadata_cannot_confirm_freshness(self):
+        args, index, _ = self.fresh()
+        for raw in (b"{}", b"canary", b'{"a":1,"a":1}', b" " * (1024 * 1024) + b"{}"):
+            with patch.object(tool.subprocess, "run") as query:
+                query.return_value.stdout = raw
+                self.execute(args, 2, receipt=index, now=1500)
+                self.assertGreater(query.call_count, 0)
+
+    def test_reads_have_a_fixed_repository_and_no_arguments_from_artifact_names(self):
+        with patch.object(tool.subprocess, "run") as query:
+            query.return_value.stdout = b'{"id":29}'
+            self.assertEqual(tool.actions_record("artifacts", 29), dict(id=29))
+            command = query.call_args.args[0]
+            self.assertIn("repos/git-rust/git-crab/actions/artifacts/29", command)
+            self.assertEqual(command[command.index("--method") + 1], "GET")
+            self.assertEqual(command[command.index("--hostname") + 1], "github.com")
+            self.assertLessEqual(query.call_args.kwargs["timeout"], 15)
+            for name, number in (
+                ("bad", 29),
+                ("jobs", 0),
+                ("runs", True),
+                ("runs", "30"),
+            ):
+                with self.assertRaises(ValueError):
+                    tool.actions_record(name, number)
+            query.assert_called_once()
 
     def test_exact_uploader_attempt_does_not_override_a_negative_decision(self):
         for status, code in (("match", 0), ("difference", 1), ("blocked", 1)):
