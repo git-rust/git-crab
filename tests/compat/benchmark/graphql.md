@@ -300,6 +300,21 @@ resolver call needs a corresponding example in the same lexical scope or
 a child context. Ambiguous owners, shared contexts, substitute schemas
 and untraced calls remain pending.
 
+The pinned GraphqlHelpers method on line 701 checks the class and message
+of the value its block returns. For `expect_graphql_error_to_be_created`,
+require one expression tracing to the resolver, a literal GitLab GraphQL
+`ArgumentError` or `ResourceNotAvailable` class and at most one literal
+message. Each accepted `error_blocks` entry records the example, helper
+and resolver call lines. Changing the class or returning a different
+expression invalidates that witness.
+
+A helper may wrap a single resolver call in `force` when the spec explicitly
+includes the pinned `Gitlab::Graphql::Laziness` module immediately after
+GraphqlHelpers. The parser distinguishes a single-value RSpec `include`
+matcher from a module import. A nullable connection type matcher must
+agree with the resolver's single explicit `type` declaration and the
+Query field must be nullable. Neither matcher replaces a resolver call.
+
 Inspect `source-links.jsonl` for the two source blobs, mount, method, call
 and example lines. A proposed link identifies a file's source owner only.
 Some examples in the file may use other assertion styles. Run T01 to

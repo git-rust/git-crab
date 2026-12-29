@@ -14,6 +14,72 @@ import ui_bindings
 
 DIRECTORY = "spec/graphql/resolvers/"
 
+LAZINESS = "lib/gitlab/graphql/laziness.rb"
+LAZINESS_BLOB = "749d832919d11f5897b2132f3b44907c838500ec"
+ERROR_HELPER = "expect_graphql_error_to_be_created"
+ERRORS = {"Gitlab::Graphql::Errors::ArgumentError", "Gitlab::Graphql::Errors::ResourceNotAvailable"}
+
+
+def check_laziness(rows):
+    row = rows.get(LAZINESS)
+    ledger.require(row and inventory.key(row) == ("ce_library", LAZINESS) and row["ce_blob"] == LAZINESS_BLOB
+                   and row["ce_source"] == LAZINESS+"#L1", "changed CE laziness helper")
+
+
+def connection(node):
+    match node:
+        case ["call", ["const_path_ref", ["var_ref", ["@const", "Types", _]], ["@const", name, _]],
+              ["@period", ".", _], ["@ident", "connection_type", _]]:
+            return name
+    return None
+
+
+def nullable_type(tree):
+    match list(ruby_sources.classes(tree[1])):
+        case [(_, _, body)] if Counter(ruby_sources.identifiers(body))["type"] == 1:
+            match list(queries.ruby.commands(body, "type")):
+                case [(_, [value, ["bare_assoc_hash", [["assoc_new", ["@label", "null:", _],
+                                                       ["var_ref", ["@kw", "true", _]]]]]])]:
+                    return connection(value)
+    return None
+
+
+def matcher(node, nullable):
+    """Distinguish two literal matchers from mixins and resolver invocations."""
+    match node:
+        case ["command_call", ["method_add_arg", ["fcall", ["@ident", "expect", _]],
+              ["arg_paren", ["args_add_block", [value], False]]], ["@period", ".", _],
+              ["@ident", op, _], ["args_add_block", [["method_add_arg", ["fcall", ["@ident", name, _]],
+              ["arg_paren", ["args_add_block", [argument], False]]]], False]]:
+            match name, op, value, argument:
+                case "include", "to" | "not_to", ["var_ref", ["@ident", _, _]], ["vcall", ["@ident", _, _]]:
+                    return "include"
+                case "have_nullable_graphql_type", "to", ["vcall", ["@ident", "described_class", _]], _:
+                    if nullable and connection(argument) == nullable:
+                        return "type"
+    return None
+
+
+def error_block(node):
+    # The pinned GraphqlHelpers method checks the class and message of the yielded return value.
+    match specs.block(node):
+        case (name, line, args, [value]) if name == ERROR_HELPER:
+            match args:
+                case [kind] | [kind, ["string_literal", ["string_content", ["@tstring_content", _, _]]]]:
+                    if queries.constant(kind) in ERRORS:
+                        match value:
+                            case ["vcall", _] | ["method_add_arg", ["fcall", ["@ident", _, _]], _]:
+                                return root(value), line
+    return None, None
+
+
+def helper_line(node, laziness):
+    match node:
+        case ["method_add_arg", ["fcall", ["@ident", "force", _]],
+              ["arg_paren", ["args_add_block", [value], False]]] if laziness:
+            return resolve_line(value)
+    return resolve_line(node)
+
 
 def resolve_line(node):
     match node:
@@ -104,15 +170,17 @@ def witnesses(body, bindings):
                 binding = variable, resolve_line(value)
                 expressions = rest
         for expr in expressions:
-            ref = assertion(expr, binding)
+            ref, helper = error_block(expr)
+            if helper is None:
+                ref = assertion(expr, binding)
             dest = names.get(ref, ref)
             if type(dest) is int:
-                yield line, dest
+                yield line, dest, helper
     for children in groups:
         yield from witnesses(children, names)
 
 
-def declaration(tree, owner):
+def declaration(tree, owner, nullable=None):
     parsed = specs.group(tree)
     if not parsed or parsed[0] != owner:
         return None
@@ -123,14 +191,19 @@ def declaration(tree, owner):
             pass
         case _:
             return None
+    laziness = False
+    match statements:
+        case [["command", ["@ident", "include", _], ["args_add_block", [mixin], False]], *rest] if (
+                queries.constant(mixin) == "Gitlab::Graphql::Laziness"):
+            statements, laziness = rest, True
     identifiers = Counter(ruby_sources.identifiers(statements))
-    if (specs.UNRESOLVED | {"include", "allow_any_instance_of"}).intersection(identifiers):
+    if (specs.UNRESOLVED | {"allow_any_instance_of"}).intersection(identifiers):
         return None
     helpers_by_name = {}
     match statements:
         case [*other, ["def", ["@ident", name, _], _, ["bodystmt", [expr], None, None, None]]] if (
-                name.startswith("resolve_") and resolve_line(expr)):
-            helpers_by_name[name] = resolve_line(expr)
+                name.startswith("resolve_") and helper_line(expr, laziness)):
+            helpers_by_name[name] = helper_line(expr, laziness)
             if any(n[0] in ("def", "defs", "class", "module", "sclass") for n in specs.nodes(expr)):
                 return None
             match other:
@@ -138,7 +211,9 @@ def declaration(tree, owner):
                     other = previous
             statements = other
     calls = []
-    subjects = {"described_class", "resolve", "subject", "is_expected", *helpers_by_name}
+    protected = {"expect", "force", ERROR_HELPER, "have_nullable_graphql_type"}
+    subjects = {"described_class", "resolve", "subject", "is_expected", *protected, *helpers_by_name}
+    matchers = Counter()
     locals_ = set()
     for node in specs.nodes(statements):
         match node:
@@ -150,22 +225,41 @@ def declaration(tree, owner):
                     case (name, _, _, _) if name in ("fdescribe", "fcontext", "fit", "xdescribe", "xspecify"):
                         return None
                     case ("subject", _, [["symbol_literal", ["symbol", ["@ident", key, _]]]], _):
+                        if key in protected:
+                            return None
                         subjects.add(key)
+                    case ("it" | "specify", _, _, children):
+                        matchers.update(matcher(expr, nullable) for expr in children)
                     case (name, _, [["symbol_literal", ["symbol", ["@ident", key, _]]], *_], _) if name.startswith("let"):
                         locals_.add(key)
         if call := resolve_line(node):
             calls.append(call)
     calls.extend(helpers_by_name.values())
-    if locals_ & subjects or not calls or len(calls) != identifiers["resolve"] or len(calls) != identifiers["described_class"]:
+    if (locals_ & subjects or not calls or len(calls) != identifiers["resolve"]
+            or identifiers["include"] != matchers["include"]
+            or len(calls) + matchers["type"] != identifiers["described_class"]):
         return None
     pairs = set(witnesses(statements, helpers_by_name))
-    if len(calls) != len(set(calls)) or set(calls) != {call for _, call in pairs}:
+    if len(calls) != len(set(calls)) or set(calls) != {call for _, call, _ in pairs}:
         return None
-    return dict(line=line, call_lines=sorted(calls), expectation_lines=sorted({n for n, _ in pairs}))
+    errors = sorted((n, helper, call) for n, call, helper in pairs if helper is not None)
+    proof = dict(line=line, call_lines=sorted(calls), expectation_lines=sorted({n for n, _, _ in pairs}))
+    if matchers["type"]:
+        proof["nullable_connection"] = "Types::"+nullable+".connection_type"
+    if errors:
+        proof["error_blocks"] = [dict(example_line=n, helper_line=h, call_line=c) for n, h, c in errors]
+    return proof
 
 
 def propose(files, methods, roots, schema, trees, reviewed, specs_by_path, spec_trees):
-    declared, mounted = queries.parsed_declarations(trees)
+    nullable = {}
+
+    def declarations():
+        for path, tree in trees:
+            nullable[path] = nullable_type(tree)
+            yield path, tree
+
+    declared, mounted = queries.parsed_declarations(declarations())
     originals = {p: dict(ce_sources.source_row("graphql", p, p, 1), ce_blob=row["ce_blob"])
                  for p, row in files.items()}
     _, proofs, _ = queries.propose(originals, {}, roots, schema, declared, mounted, set())
@@ -194,7 +288,7 @@ def propose(files, methods, roots, schema, trees, reviewed, specs_by_path, spec_
                 or row["routing_hint"] in ("reviewed", "unclassified")):
             skipped["reserved"] += 1
             continue
-        site = declaration(tree, proof["owner"])
+        site = declaration(tree, proof["owner"], nullable.get(proof["id"]) if proof["nullable"] else None)
         if not site:
             skipped["no_direct_expectation"] += 1
             continue
@@ -207,7 +301,8 @@ def propose(files, methods, roots, schema, trees, reviewed, specs_by_path, spec_
 
 def run(args):
     lock, prior, reviews, reviewed, rows = ruby_sources.draft(
-        args, ("ce_graphql", "graphql_roots", "ce_method", "ce_spec"))
+        args, ("ce_graphql", "graphql_roots", "ce_method", "ce_spec", "ce_library"))
+    check_laziness(rows["ce_library"])
     specs.check_dependencies(rows["ce_spec"])
     pinned, validated, context = graphql_inventory.read_plan(args.scope, args.ce_source)
     schema = queries.fields(context["schema"])
@@ -219,7 +314,8 @@ def run(args):
     trees = ruby_sources.trees(args.ce_source, {queries.ROOT: entry, **files})
     patches, evidence, skipped = propose(files, rows["ce_method"], rows["graphql_roots"], schema, trees, reviewed,
                                          sources, ruby_sources.trees(args.ce_source, sources))
-    return ruby_sources.publish(args, lock, prior, reviews, patches, evidence, skipped, dependencies=specs.PINS,
+    return ruby_sources.publish(args, lock, prior, reviews, patches, evidence, skipped,
+                                dependencies={**specs.PINS, LAZINESS: LAZINESS_BLOB},
                                 mount_blob=entry["ce_blob"], schema_sha256=graphql_inventory.CE_SOURCE,
                                 query_roots=len(schema), sources=len(sources), requests_executed=0, examples_executed=0)
 
