@@ -20,6 +20,17 @@ for version in 312 313 314 321 383 384 385 386 387; do
     grep -Fxq "Unsupported SQLx migration $version" error
     grep -Fq '284-311 or 315-320' error
 done
+# The driver and the restored ledger can lose the same file. Check the
+# known migration sequence separately from the supported replay boundary.
+printf '%s\n' "$driver"/../../migrations/*.sql | awk -F/ '$NF+0<=387 {print $NF+0}' >complete
+check_sqlx_prefix 387 <complete
+for change in '/^321$/d' '/^363$/d' 's/^328$/329/' 's/^374$/375/' 's/^386$/385/' '/^387$/d'; do
+    sed "$change" complete >incomplete
+    if check_sqlx_prefix 387 <incomplete 2>error; then
+        echo "Accepted an incomplete or substituted SQLx history ($change)" >&2
+        exit 1
+    fi
+done
 if check_schema_version '' 2>error; then exit 1; fi
 grep -Fxq 'No valid SQLx migration version found.' error
 
