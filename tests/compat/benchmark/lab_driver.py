@@ -311,6 +311,7 @@ def review(args, scratch, raw, saved, markdown_sha256, clients):
         run = raw["runs"][origin]
         if "runtime" in run or result["passed"]:
             runtime_probe.verify(run["runtime"], origin)
+            runtime_probe.verify_workers(run["runtime"].get("workers"), origin)
             cluster = run["runtime"]["postgres"]["cluster_sha256"]
             if cluster in clusters:
                 raise ValueError("shared origin database")

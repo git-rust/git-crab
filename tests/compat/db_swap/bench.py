@@ -82,8 +82,9 @@ def rust_run(target, root, env, fixtures, samples, admin=None, credentials=None,
         with smoke.application(root, env, with_process=True) as (base, proc):
             target["started"] = True
             ssh = int((root/"app.log").read_text().split("SSH listening on 127.0.0.1:")[1].split()[0])
-            if admin:
+            if admin is not None:
                 target["runtime"] = runtime_probe.native(env, ssh, base, expected=native_cluster)
+                target["runtime"]["workers"] = runtime_probe.workers(base, "rust", admin)
                 credentials = client.token_set(base, admin, expiry=expiry)
             exercise(target, base, credentials, ssh, fixtures, samples,
                      lambda: pss(Path(f"/proc/{proc.pid}/smaps_rollup").read_bytes()))
@@ -272,6 +273,8 @@ def main():
             stage = "CE admin bootstrap"
             data["runs"]["ce"]["started"] = True
             admin = ce.admin()
+            stage = "CE worker readiness"
+            data["runs"]["ce"]["runtime"]["workers"] = runtime_probe.workers(ce.url, "ce", admin)
             stage = "exchange"
             result = run(ce, args.out, admin, args.samples, data)
     except Exception as exc:
