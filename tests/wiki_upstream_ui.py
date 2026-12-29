@@ -105,7 +105,7 @@ def discussions(page, base, project, owner, outsider):
 
 def headings(page, base, wiki, api, auth):
     content = "\n\n".join((
-        "# Handbook", "## Setup", "Paragraph\n\n" * 60, "### [Linked](home)", "## \U0001f680", "## Setup",
+        "# Handbook", "## Setup", "Paragraph\n\n" * 60, "### [Linked](home)", "## \U0001f680", "## Setup", "Appendix.\n\n" * 30,
     ))
     article = {"title": "Handbook", "content": content}
     assert smoke.api(base, api, auth, "POST", article)[0] == 201
@@ -119,7 +119,7 @@ def headings(page, base, wiki, api, auth):
         entries.filter(has_text="Linked").click()
         expect(page).to_have_url(wiki + "/Handbook#linked")
         heading = page.get_by_test_id("wiki-page-content").locator("#user-content-linked")
-        expect(heading).to_be_in_viewport()
+        expect(heading).to_be_in_viewport(ratio=1)
         expect(heading.get_by_role("link", name="Linked", exact=True)).to_have_attribute("href", "home")
         page.reload()
     # The sidebar list and the article load separately, and either of them can answer last.
@@ -134,6 +134,15 @@ def headings(page, base, wiki, api, auth):
         held.pop().continue_()
         expect(entries).to_have_count(5)
         page.unroute(pattern)
+    desktop = page.viewport_size
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(wiki + "/Handbook")
+    page.locator(".wiki-sidebar-toggle.toggle-action-open").click()
+    entries.filter(has_text="Linked").click()
+    expect(page).to_have_url(wiki + "/Handbook#linked")
+    expect(page.locator(".wiki-sidebar")).to_have_class(re.compile("sidebar-collapsed"))
+    expect(heading).to_be_in_viewport(ratio=1)
+    page.set_viewport_size(desktop)
     assert smoke.api(base, api + "/Handbook", auth, "DELETE")[0] == 204
 
 
