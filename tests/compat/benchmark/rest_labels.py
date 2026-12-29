@@ -6,6 +6,7 @@ import rest
 import rest_branches as pages
 from rest_client import resource_exchange as exchange, resource_projection as project
 
+pagination = pages.resource_pagination
 MODE = "single_engine_labels"
 FIXTURE = "private-group-labels"
 STATE = "promoted-labels"
@@ -222,17 +223,6 @@ def valid(req, raw, handles):
             return False
         expected = entity(req, ref, handles)
     return ledger.encode(expected) == ledger.encode(body)
-
-
-def pagination(req, headers, base, path, ids):
-    got = {key: value for key, value in headers.items() if key != "content-type"}
-    if "page" not in req:
-        return sorted(got)
-    expected = pages.page_fields(req["page"], len(req["visible"]), per_page=1, id=str(ids[req["kind"]]), **req["query"])
-    if "link" in got:
-        got["link"] = pages.links(got["link"], base, path.partition("?")[0])
-    values = {k.removeprefix("/headers/"): v for k, v in expected.items() if k.startswith("/headers/")}
-    return sorted(k for k in got.keys() | values.keys() if k not in values or got.get(k) != values[k])
 
 
 def remember(raw, handles, ref, *, prior=None):
