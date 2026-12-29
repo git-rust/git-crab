@@ -70,6 +70,19 @@ fn deleting_a_pipeline_removes_attempts_and_filtered_results() {
     });
 }
 
+fn launch_trigger(owner: Api<'_>, p: &str, trigger: &Value) -> Value {
+    let mut input = tempfile::NamedTempFile::new().expect("private trigger request");
+    serde_json::to_writer(&mut input, &json!({"ref":"main","token":trigger["token"]}))
+        .expect("write trigger request");
+    let (status, body) = super::request(
+        owner.base,
+        &format!("{p}/trigger/pipeline"),
+        &["--json", &format!("@{}", input.path().display())],
+    );
+    assert_eq!(status, 201);
+    serde_json::from_str(&body).expect("pipeline JSON")
+}
+
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn trigger_last_used_tracks_the_latest_surviving_pipeline() {
@@ -78,16 +91,7 @@ fn trigger_last_used_tracks_the_latest_surviving_pipeline() {
         let target = owner.post(&collection, json!({"description":"target"}));
         let control = owner.post(&collection, json!({"description":"control"}));
         let launch = |trigger: &Value| {
-            let mut input = tempfile::NamedTempFile::new().expect("private trigger request");
-            serde_json::to_writer(&mut input, &json!({"ref":"main","token":trigger["token"]}))
-                .expect("write trigger request");
-            let (status, body) = super::request(
-                owner.base,
-                &format!("{p}/trigger/pipeline"),
-                &["--json", &format!("@{}", input.path().display())],
-            );
-            assert_eq!(status, 201);
-            let row: Value = serde_json::from_str(&body).expect("pipeline JSON");
+            let row = launch_trigger(owner, p, trigger);
             let created = chrono::DateTime::parse_from_rfc3339(
                 row["created_at"].as_str().expect("pipeline timestamp"),
             )
@@ -1483,19 +1487,26 @@ fn project_pipeline_order_fields_sort_by_public_values_in_both_directions() {
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn project_pipeline_filters_apply_before_counting_and_pagination() {
     project(GATE, |owner, _, p| {
-        let start = || owner.post(&format!("{p}/pipeline"), json!({"ref":"main"}));
-        let first = start();
-        let second = start();
-        let third = start();
-        let list = format!("{p}/pipelines?source=api");
+        let triggers = format!("{p}/triggers");
+        let primary = owner.post(&triggers, json!({"description":"primary"}));
+        let other = owner.post(&triggers, json!({"description":"other"}));
+        let first = launch_trigger(owner, p, &primary);
+        let second = launch_trigger(owner, p, &primary);
+        let third = launch_trigger(owner, p, &other);
+        let list = format!("{p}/pipelines?source=trigger");
         let filtered = |query: &str| owner.get(&format!("{list}&{query}"));
         let selected = filtered(&format!("ids={},{}", first["id"], third["id"]));
         assert_eq!(selected.as_array().expect("pipeline IDs").len(), 2);
         assert_eq!(selected[0]["id"], third["id"]);
         assert_eq!(selected[1]["id"], first["id"]);
+        let all = owner.get(&list);
+        assert_eq!(all.as_array().expect("trigger pipelines").len(), 3);
+        for query in ["name=%20", "username=", "ref=", "sha=%20"] {
+            assert_eq!(filtered(query), all, "{query}");
+        }
         let file = tempfile::NamedTempFile::new().expect("headers");
-        for page in [1, 2] {
-            let path = format!("{list}&iids={}&per_page=1&page={page}", second["iid"]);
+        let page = |query: &str, page: u32, total: &str, next: &str| {
+            let path = format!("{list}&{query}&per_page=1&page={page}");
             let (status, headers, body) = super::request_with_headers(
                 owner.base,
                 &path,
@@ -1503,16 +1514,16 @@ fn project_pipeline_filters_apply_before_counting_and_pagination() {
                 file.path(),
             );
             assert_eq!(status, 200);
-            assert_eq!(super::header_value(&headers, "x-total"), Some("1"));
-            assert_eq!(super::header_value(&headers, "x-next-page"), Some(""));
-            let rows: Vec<Value> = serde_json::from_str(&body).expect("filtered pipelines");
-            if page == 1 {
-                assert_eq!(rows.len(), 1);
-                assert_eq!(rows[0]["id"], second["id"]);
-            } else {
-                assert!(rows.is_empty());
-            }
-        }
+            assert_eq!(super::header_value(&headers, "x-total"), Some(total));
+            assert_eq!(super::header_value(&headers, "x-next-page"), Some(next));
+            serde_json::from_str::<Value>(&body).expect("filtered pipelines")
+        };
+        let iid = format!("iids={}", second["iid"]);
+        assert_eq!(page(&iid, 1, "1", ""), json!([all[1]]));
+        assert_eq!(page(&iid, 2, "1", ""), json!([]));
+        let blank = "name=%20&username=&ref=&sha=%20";
+        assert_eq!(page(blank, 2, "3", "3"), json!([all[1]]));
+        assert_eq!(page(blank, 3, "3", ""), json!([all[2]]));
         for query in [
             "username=absent-qa-actor",
             "name=no-such-pipeline",

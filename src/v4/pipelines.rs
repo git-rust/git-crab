@@ -330,14 +330,15 @@ async fn list(
     use sqlx::Arguments;
     let mut args = sqlx::postgres::PgArguments::default();
     args.add(ctx.project.id).map_err(internal)?;
-    for item in [q.branch, q.sha, q.status, q.source] {
+    let nonblank = |value: Option<String>| value.filter(|text| !text.trim().is_empty());
+    for item in [nonblank(q.branch), nonblank(q.sha), q.status, q.source] {
         args.add(item).map_err(internal)?;
     }
     for ids in [q.ids.as_deref(), q.iids.as_deref()] {
         args.add(pipeline_numbers(ids)?).map_err(internal)?;
     }
-    args.add(q.username).map_err(internal)?;
-    args.add(q.name).map_err(internal)?;
+    args.add(nonblank(q.username)).map_err(internal)?;
+    args.add(nonblank(q.name)).map_err(internal)?;
     args.add(q.yaml_errors).map_err(internal)?;
     for date in [
         q.created_before,
