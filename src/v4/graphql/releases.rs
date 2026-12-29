@@ -25,8 +25,8 @@ pub(super) enum ReleaseSort {
     #[default]
     ReleasedAtDesc,
     ReleasedAtAsc,
-    CreatedAtDesc,
-    CreatedAtAsc,
+    CreatedDesc,
+    CreatedAsc,
 }
 
 impl ReleaseSort {
@@ -34,8 +34,8 @@ impl ReleaseSort {
         match self {
             Self::ReleasedAtDesc => "r.released_at DESC",
             Self::ReleasedAtAsc => "r.released_at ASC",
-            Self::CreatedAtDesc => "r.created_at DESC",
-            Self::CreatedAtAsc => "r.created_at ASC",
+            Self::CreatedDesc => "r.created_at DESC",
+            Self::CreatedAsc => "r.created_at ASC",
         }
     }
 }

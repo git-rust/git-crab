@@ -454,6 +454,62 @@ fn graphql_release_statistics_link_to_tag_and_state_for_code_readers() {
     check(&base);
 }
 
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn graphql_release_sort_matches_the_ce_dropdown_and_schema() {
+    let dir = tempfile::tempdir().expect("test directory");
+    let db = Postgres::start(dir.path());
+    let (app, base) = serve(db.forge(), dir.path());
+    let owner = super::GitAccount::create(&db, dir.path(), &base, "owner");
+    let api = super::Api::new(&base, &owner);
+    let path = release_project(api);
+    api.post(
+        &format!("{path}/releases"),
+        json!({"tag_name":"v2","ref":"main","released_at":"2039-03-01T12:00:00Z"}),
+    );
+    let schema = graphql(
+        api,
+        r#"{__type(name:"ReleaseSort"){enumValues{name}}}"#,
+        json!({}),
+    );
+    let mut choices: Vec<_> = schema["__type"]["enumValues"]
+        .as_array()
+        .expect("sort choices")
+        .iter()
+        .map(|value| value["name"].as_str().expect("sort name"))
+        .collect();
+    choices.sort_unstable();
+    assert_eq!(
+        choices,
+        [
+            "CREATED_ASC",
+            "CREATED_DESC",
+            "RELEASED_AT_ASC",
+            "RELEASED_AT_DESC"
+        ]
+    );
+    let check = |base: &str| {
+        let api = super::Api::new(base, &owner);
+        let query = "query allReleases($fullPath:ID!,$sort:ReleaseSort){project(fullPath:$fullPath){releases(sort:$sort,first:2){nodes{tagName}}}}";
+        for (sort, tags) in [
+            ("CREATED_DESC", ["v2", "v1"]),
+            ("CREATED_ASC", ["v1", "v2"]),
+            ("RELEASED_AT_DESC", ["v1", "v2"]),
+            ("RELEASED_AT_ASC", ["v2", "v1"]),
+        ] {
+            let data = graphql(api, query, json!({"fullPath":"owner/lab","sort":sort}));
+            assert_eq!(
+                data["project"]["releases"]["nodes"],
+                json!([{"tagName":tags[0]},{"tagName":tags[1]}])
+            );
+        }
+    };
+    check(&base);
+    drop(app);
+    let (_app, base) = serve(db.forge(), dir.path());
+    check(&base);
+}
+
 fn response_header<'a>(headers: &'a str, name: &str) -> Option<&'a str> {
     headers.lines().find_map(|line| {
         let (key, value) = line.split_once(':')?;
