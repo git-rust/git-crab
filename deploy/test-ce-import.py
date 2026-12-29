@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import patch
 
 import ce_import as trial
+import ce_review_blockers as blockers
 import ce_review_control as control
 import ce_review_history as reviews
 
@@ -332,8 +333,11 @@ class ImportEvidence(unittest.TestCase):
             "tagged_control": {
                 "projects": 1, "closed_reviews": 1, "retained_tags": 2, "versions": 2, "resolved_diff_threads": 1,
                 "diff_notes": 2, "historical_approvals": 1, "replays": 2, "restored_before_replay_verified": True,
-                "manual_closure_events": 1, "missing_version_rejected": True,
+                "manual_closure_events": 1, "missing_version_rejected": True, "changed_older_patch_rejected": True,
+                "ambiguous_closure_rejected": True, "unmapped_actor_rejected": True,
             },
+            "blocked_control": {"local_missing_heads": 2, "fork_missing_heads": 2, "rejected_previews": 4,
+                                "rejected_writes": 4, "failed_strict_audits": 4},
         }
 
     def exercise_report(self, result, denied=28):
@@ -379,6 +383,8 @@ class ImportEvidence(unittest.TestCase):
         self.assertEqual(report.get("ce_outsider_denied_reads"), 28)
         self.assertIs(report["active_restored"], True)
         self.assertEqual(report["tagged_control"], result["tagged_control"])
+        self.assertEqual(report["blocked_control"], result["blocked_control"])
+        self.assertEqual(report["review_versions"], dict(total=6, restored=2, blocked=4, source_only=0))
 
     def test_incomplete_source_or_target_cannot_emit_a_success_report(self):
         result = self.complete_report()
@@ -402,9 +408,10 @@ class ImportEvidence(unittest.TestCase):
         for case, broken in corrupt(result):
             with self.subTest(case=case), self.assertRaises(ValueError):
                 self.exercise_report(broken)
-        for case, broken in corrupt(result["tagged_control"]):
-            with self.subTest(tagged_case=case), self.assertRaises(ValueError):
-                self.exercise_report(result | {"tagged_control": broken})
+        for key in ("tagged_control", "blocked_control"):
+            for case, broken in corrupt(result[key]):
+                with self.subTest(section=key, case=case), self.assertRaises(ValueError):
+                    self.exercise_report(result | {key: broken})
 
     def test_disallow_dirty_checkout_or_unapproved_ref(self):
         for ref, dirty in (("topic", ""), ("main", "secret")):
@@ -619,6 +626,68 @@ class ReviewSource(unittest.TestCase):
             with self.assertRaises(ValueError):
                 control.prepare(row, event | change, discussion)
 
+    def test_blocker_requires_each_missing_head_and_its_ce_identity(self):
+        for fork in (False, True):
+            with tempfile.TemporaryDirectory() as work:
+                source = Path(work)
+                author, reviewer = 6, 8
+                ids = dict(source=12 if fork else 11, project=11, review=41, iid=7, author=author, reviewer=reviewer,
+                           event=19, discussion="d" * 40, notes=[31, 32])
+                notes = [dict(id=key, discussion_id=ids["discussion"], author_id=user, resolved_by_id=reviewer)
+                         for key, user in ((31, reviewer), (32, author))]
+                versions = [dict(id=i, head_commit_sha=sha * 40) for i, sha in ((80, "a"), (81, "b"))]
+                row = dict(id=41, iid=7, target_project_id=11, source_project_id=ids["source"], author_id=author,
+                           notes=notes, metrics={"latest_closed_by_id": reviewer},
+                           resource_state_events=[{"id": 19, "user_id": reviewer}], inline_diff_ids=[80, 81],
+                           inline_diffs=versions)
+                missing = [dict(merge_request_id=41, iid=7, version_id=v["id"], field="head_commit_sha",
+                                sha=v["head_commit_sha"]) for v in versions]
+                identities = source / "review-identities.json"
+                identities.write_text(json.dumps(ids | {"missing": missing}))
+                self.assertEqual(control.source_users(source, row, blocked=True), (author, reviewer))
+                for change in (dict(source_project_id=13), dict(target_project_id=12), dict(author_id=7),
+                               dict(approvals=[{"user_id": reviewer}]), dict(inline_diffs=versions[:1])):
+                    with self.assertRaises(ValueError):
+                        control.source_users(source, row | change, blocked=True)
+                for change in (dict(merge_request_id=42), dict(iid=8), dict(version_id=81),
+                               dict(field="start_commit_sha"), dict(sha="c" * 40)):
+                    identities.write_text(json.dumps(ids | {"missing": [missing[0] | change, missing[1]]}))
+                    with self.assertRaises(ValueError):
+                        control.source_users(source, row, blocked=True)
+
+    def test_failed_import_requires_exact_cli_and_audit_reasons(self):
+        from unittest.mock import Mock
+
+        for fork in (False, True):
+            row = dict(id=41, target_project_id=11, source_project_id=12 if fork else 11, inline_diff_ids=[80, 81])
+            rejection = (b"unsupported inline diff history for a fork" if fork else
+                         b"closed review diff version 80 is not reachable through project branches or tags")
+            expected = ({"unsupported": {"unsupported_fork_inline_history": 1}} if fork else
+                        {"absent": {"no_import_receipt": 1}})
+            relations = {"merge_requests": {"outcomes": expected}, "merge_request_state_events": {"outcomes": expected}}
+            if not fork:
+                relations[control.VERSIONS] = control.inventory(["41:80", "41:81"]) | {
+                    "source": "present", "outcomes": {"absent": {"no_import_receipt": 2}}}
+            failed = subprocess.CompletedProcess([], 1, stderr=rejection)
+
+            def exercise(preview=failed, write=failed, report=relations):
+                result = json.dumps({"reconciliation": {"passed": False, "relations": report}})
+                cli = Mock(side_effect=[preview, write, subprocess.CompletedProcess([], 1, stdout=result)])
+                blockers.reject(cli, blockers.Case(row, "/scope", [], ["load"], ["audit"]), "repos")
+                self.assertEqual([x.args for x in cli.call_args_list],
+                                 [("load", "--repos", "repos", "--dry-run"), ("load", "--repos", "repos"), ("audit",)])
+
+            exercise()
+            for bad in (subprocess.CompletedProcess([], 1, stderr=b"unrelated failure"),
+                        subprocess.CompletedProcess([], 0, stderr=rejection)):
+                with self.assertRaises(ValueError):
+                    exercise(preview=bad)
+                with self.assertRaises(ValueError):
+                    exercise(write=bad)
+            for key in relations:
+                with self.assertRaises(ValueError):
+                    exercise(report=relations | {key: {"outcomes": {"verified": {"matched": 1}}}})
+
     def test_tagged_control_requires_three_authenticated_readers_after_restore(self):
         users = ["owner", "rollbackpeer", "outside"]
         profiles = [{"id": i, "username": name} for i, name in enumerate(users, 11)]
@@ -711,7 +780,7 @@ class ReviewSource(unittest.TestCase):
                          outcomes={"changed": {"diff_version_set_differs": 1}})
 
         def exercise(*, lost_receipt=None, bad_summary=False, missing_problem=False, partial=remaining,
-                     author=6, reviewer=8, discussion="d" * 40):
+                     author=6, reviewer=8, discussion="d" * 40, bad_reason=None):
             # All input roles and receipts agree even when a CE identity has been replaced.
             notes = [dict(id=key, discussion_id=discussion, author_id=user, resolved_by_id=reviewer)
                      for key, user in ((31, reviewer), (32, author))]
@@ -719,7 +788,8 @@ class ReviewSource(unittest.TestCase):
                        metrics={"latest_closed_by_id": reviewer}, approvals=[{"user_id": reviewer}],
                        resource_state_events=[{"id": 19, "user_id": reviewer}], inline_diff_ids=[80, 81],
                        inline_diffs=[item | {"head_commit_sha": str(item["id"]) * 20} for item in reversed(listing)])
-            phases, omissions = [], []
+            row["inline_diffs"][0]["files"] = [{"diff": "First change"}]
+            phases, omissions, rejected = [], [], []
 
             def run(binary, command, *args, env, check):
                 if command != "audit-project-export":
@@ -728,7 +798,26 @@ class ReviewSource(unittest.TestCase):
                 self.assertEqual(manifest["projects"][0]["relations"][relation], expected)
                 source = args[args.index("--source") + 1] / "merge_requests.ndjson"
                 data = json.loads(source.read_text())
-                if data != row:
+                if data["resource_state_events"] != row["resource_state_events"]:
+                    reason = "ambiguous_manual_closure" if len(data["resource_state_events"]) == 2 else "unmapped_user"
+                    if reason == "unmapped_user":
+                        self.assertEqual(data["metrics"]["latest_closed_by_id"], data["resource_state_events"][0]["user_id"])
+                        self.assertNotIn(data["metrics"]["latest_closed_by_id"], (author, reviewer))
+                    key = "merge_requests" if reason == "unmapped_user" else "merge_request_state_events"
+                    rejected.append(reason)
+                    problem = dict(relation=key, problem="source_unreadable",
+                                   reason="unexpected" if bad_reason == reason else reason)
+                    report = dict(passed=False, problems=[problem], relations={key: {"source": "unreadable"}})
+                elif data != row and len(data["inline_diffs"]) == 2:
+                    self.assertEqual(data["inline_diffs"][0]["files"], [{"diff": "Other change"}])
+                    self.assertEqual(data["inline_diffs"][1], row["inline_diffs"][1])
+                    reason = "diff_version_content_differs"
+                    rejected.append(reason)
+                    changed = {"changed": {reason: 1 if bad_reason == reason else 2}}
+                    report = dict(passed=False, relations={
+                        "merge_requests": {"outcomes": {"changed": {reason: 1}}},
+                        relation: expected | dict(source="present", outcomes=changed)})
+                elif data != row:
                     self.assertEqual(data["inline_diffs"], row["inline_diffs"][1:])
                     omissions.append((env["DATABASE_URL"], len(phases), data["inline_diff_ids"]))
                     both = data["inline_diff_ids"] == [81]
@@ -774,6 +863,7 @@ class ReviewSource(unittest.TestCase):
                 for observed in observe.call_args_list:
                     self.assertEqual(observed.args[4:], ((14, 15, 16), commits))
             self.assertEqual(phases, ["review-converted"] * 2 + ["review-restored"] * 2)
+            self.assertEqual(rejected, ["diff_version_content_differs", "ambiguous_manual_closure", "unmapped_user"] * 2)
             self.assertTrue(result["missing_version_rejected"])
             self.assertEqual(result["versions"], 2)
             return omissions
@@ -784,7 +874,8 @@ class ReviewSource(unittest.TestCase):
                        dict(partial=remaining | {"identities_sha256": sha256(b"41:80\n").hexdigest()}),
                        dict(partial=remaining | {"outcomes": {"verified": {"matched": 1}}}),
                        dict(partial=remaining | {"records": True}),
-                       *(dict(lost_receipt=i) for i in range(1, 5))):
+                       dict(bad_reason="diff_version_content_differs"), dict(bad_reason="ambiguous_manual_closure"),
+                       dict(bad_reason="unmapped_user"), *(dict(lost_receipt=i) for i in range(1, 5))):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 exercise(**change)
         self.assertEqual(omissions, [("review-converted", 0, [80, 81]), ("review-converted", 0, [81]),
@@ -841,17 +932,24 @@ class ReviewSource(unittest.TestCase):
                      resource_type="MergeRequest", source_commit=None, source_merge_request_id=None)
         replies = [mr, summaries[::-1], *details, thread, [thread], votes, status, [event], event]
 
-        def check(data, *, reviewer=True, children=None):
+        def check(data, *, reviewer=True, children=None, pages=None):
             # Keep all routes consistent unless testing a single endpoint.
             if children is None:
                 notes = data[4]["notes"]
                 children = [notes, *notes]
-            with patch("ce_package_import.api", side_effect=data + children):
+            if pages is None:
+                pages = [data[1][i:i + 1] for i in range(3)]
+            with patch("ce_package_import.api", side_effect=data[:2] + pages + data[2:] + children):
                 return control.observe("unused", "fixture", "/projects/42", source, (15, 16, 17), commits,
                                        reviewer=reviewer)
 
         found, paths = check(replies)
         self.assertEqual(found, (14, [10, 11], 51))
+        self.assertEqual(paths[2:5], [f"{paths[1]}?per_page=1&page={i}" for i in range(1, 4)])
+        for pages in ([[summaries[0]], [summaries[1]], []], [[summaries[1]], [summaries[1]], []],
+                      [[summaries[1]], [summaries[0]], [summaries[0]]]):
+            with self.assertRaises(ValueError):
+                check(replies, pages=pages)
         peer = deepcopy(replies)
         peer[7]["user_has_approved"] = False
         self.assertEqual(check(peer, reviewer=False), (found, paths))
@@ -1216,7 +1314,7 @@ class ReviewSource(unittest.TestCase):
                         bundle(Path(temp), review, inventory)
                     self.assertEqual(list(Path(temp).iterdir()), [])
 
-            # The two source-only cases have a target with just the original default branch.
+            # The two rejected cases have a target with just the original default branch.
             upstream = Path(work) / "upstream.git"
             git("init", "--bare", str(upstream))
             git("push", str(upstream), "main")
@@ -1224,10 +1322,14 @@ class ReviewSource(unittest.TestCase):
 
             def unretained(review=row, inventory=listing, source=11, project=target):
                 with tempfile.TemporaryDirectory(dir=work) as temp:
-                    reviews.verify_target(Path(temp), run_git, Path(work).as_uri(), project, base, heads,
-                                          source=source, retained=False, review_line=json.dumps(review),
-                                          inventory=json.dumps(inventory))
-                    self.assertEqual(list(Path(temp).iterdir()), [])
+                    missing = reviews.verify_target(Path(temp), run_git, Path(work).as_uri(), project, base, heads,
+                                                    source=source, retained=False, review_line=json.dumps(review),
+                                                    inventory=json.dumps(inventory))
+                    self.assertEqual(missing, [dict(merge_request_id=41, iid=1, version_id=i,
+                                                    field="head_commit_sha", sha=head)
+                                               for i, head in enumerate(heads, 80)])
+                    self.assertEqual(run_git(temp, "bundle", "list-heads", Path(temp) / "review.bundle"),
+                                     f"{base} refs/heads/main")
 
             unretained()
             unretained(row | {"source_project_id": 12}, source=12)

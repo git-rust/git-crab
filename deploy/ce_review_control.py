@@ -1,4 +1,5 @@
 """Import one closed same-project CE review whose two revisions remain tagged."""
+from copy import deepcopy
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
@@ -17,9 +18,12 @@ def check_tags(tags, heads):
             and {tag["name"]: tag["commit"]["id"] for tag in tags} == dict(zip(TAGS, heads, strict=True)))
 
 
-def prepare(row, event, thread):
-    """Use the verified CE metrics and positions only for this same-project fixture."""
-    require(row["source_project_id"] == row["target_project_id"] and row["state_id"] == 2
+def prepare(row, event, thread, *, fork_source=None):
+    """Use verified CE metrics and positions. Only the negative fork control has a separate source."""
+    require(fork_source is None or (type(fork_source) is int and fork_source > 0
+                                    and fork_source != row["target_project_id"]))
+    source = row["target_project_id"] if fork_source is None else fork_source
+    require(row["source_project_id"] == source and row["state_id"] == 2
             and event["merge_request_id"] == row["id"] and event["state"] == "closed"
             and event["id"] > 0 and event["latest_closed_by_id"] == event["user_id"] > 0
             and event["latest_closed_at"] and event["merged_at"] is None
@@ -160,6 +164,9 @@ def observe(base, token, scope, row, readers, commits, *, reviewer):
     listing = api(base, token, versions)
     require(same_payload([v["id"] for v in listing], row["inline_diff_ids"][::-1]))
     paths = [path, versions]
+    for page in (1, 2, 3):
+        paths.append(f"{versions}?per_page=1&page={page}")
+        require(same_payload(api(base, token, paths[-1]), listing[page - 1:page]))
     for version, summary, expected in zip(row["inline_diffs"], reversed(listing), commits, strict=True):
         paths.append(versions + f"/{version['id']}")
         actual = api(base, token, paths[-1])
@@ -218,20 +225,27 @@ def observe(base, token, scope, row, readers, commits, *, reviewer):
     return (review["id"], ids, closure["id"]), paths + note_paths
 
 
-def source_users(directory, row):
+def source_users(directory, row, *, blocked=False):
     """Check the original CE identities before the import file can supply its own mappings."""
     ids = json.loads((directory / "review-identities.json").read_text())
     author, reviewer = ids["author"], ids["reviewer"]
     first, reply = ids["notes"]
     event, = row["resource_state_events"]
-    vote, = row["approvals"]
     require(all(type(n) is int and n > 0 for n in (ids["project"], ids["review"], ids["iid"], author,
                                                    reviewer, first, reply, ids["event"]))
             and author != reviewer and first < reply)
     require(same_payload([row["source_project_id"], row["target_project_id"], row["id"], row["iid"], row["author_id"]],
-                         [ids["project"], ids["project"], ids["review"], ids["iid"], author]))
-    require(same_payload([event["id"], event["user_id"], row["metrics"]["latest_closed_by_id"], vote["user_id"]],
-                         [ids["event"], reviewer, reviewer, reviewer]))
+                         [ids["source"] if blocked else ids["project"], ids["project"], ids["review"], ids["iid"], author]))
+    require(same_payload([event["id"], event["user_id"], row["metrics"]["latest_closed_by_id"]],
+                         [ids["event"], reviewer, reviewer]))
+    if blocked:
+        require(not row.get("approvals"))
+        require(same_payload(ids["missing"], [
+            dict(merge_request_id=row["id"], iid=row["iid"], version_id=v["id"],
+                 field="head_commit_sha", sha=v["head_commit_sha"]) for v in row["inline_diffs"]]))
+    else:
+        vote, = row["approvals"]
+        require(matches_id(vote["user_id"], reviewer))
     for note, key, user in zip(row["notes"], (first, reply), (reviewer, author), strict=True):
         require(same_payload([note["id"], note["discussion_id"], note["author_id"], note["resolved_by_id"]],
                              [key, ids["discussion"], user, reviewer]))
@@ -277,8 +291,17 @@ def target(directory, env, binary):
             report = json.loads(result.stdout)["reconciliation"]
             passed = rejected is None
             require((result.returncode == 0) == passed and report["passed"] is passed)
+            if rejected in ("ambiguous_manual_closure", "unmapped_user"):
+                key = "merge_requests" if rejected == "unmapped_user" else "merge_request_state_events"
+                require(report["relations"][key]["source"] == "unreadable"
+                        and any(problem["relation"] == key and problem["problem"] == "source_unreadable"
+                                and problem.get("reason") == rejected for problem in report["problems"]))
+                return []
             if not passed:
                 require(report["relations"]["merge_requests"]["outcomes"]["changed"].get(rejected) == 1)
+                if rejected == "diff_version_content_differs":
+                    require(same_payload(report["relations"].get(VERSIONS), relations[VERSIONS] | {
+                        "source": "present", "outcomes": {"changed": {rejected: 2}}}))
                 if rejected == "diff_version_set_differs":
                     # save_versions stores the CE pairs oldest first. Only the newer version remains.
                     remaining = inventory([next(reversed(versions))])
@@ -294,6 +317,16 @@ def target(directory, env, binary):
     expected = None
     backup = directory / "review-backup"
     omitted = row | {"inline_diffs": row["inline_diffs"][1:]}
+    modified = deepcopy(row)
+    older, = modified["inline_diffs"][0]["files"]
+    patch = older["diff"]
+    older["diff"] = patch.replace("First change", "Other change")
+    require(older["diff"] != patch and len(older["diff"].encode()) == len(patch.encode()))
+    event, = row["resource_state_events"]
+    ambiguous = row | {"resource_state_events": [event, event | {"id": event["id"] + 1}]}
+    unknown = max(author, reviewer) + 1
+    unmapped = row | {"resource_state_events": [event | {"user_id": unknown}],
+                      "metrics": row["metrics"] | {"latest_closed_by_id": unknown}}
     for phase in ("converted", "restored"):
         root = directory / ("review-" + phase)
         root.mkdir()
@@ -318,6 +351,9 @@ def target(directory, env, binary):
             else:
                 cli("restore", "--source", backup, "--repos", repos)
             audit(omitted | {"inline_diff_ids": row["inline_diff_ids"][1:]}, "diff_version_set_differs")
+            audit(modified, "diff_version_content_differs")
+            audit(ambiguous, "ambiguous_manual_closure")
+            audit(unmapped, "unmapped_user")
             for replay in (False, True):
                 if replay:
                     cli(*load)
@@ -339,4 +375,5 @@ def target(directory, env, binary):
                 cli("backup", "--repos", repos, "--destination", backup)
     return {"projects": 1, "closed_reviews": 1, "retained_tags": 2, "versions": 2, "resolved_diff_threads": 1,
             "diff_notes": 2, "historical_approvals": 1, "replays": 2, "restored_before_replay_verified": True,
-            "manual_closure_events": 1, "missing_version_rejected": True}
+            "manual_closure_events": 1, "missing_version_rejected": True, "changed_older_patch_rejected": True,
+            "ambiguous_closure_rejected": True, "unmapped_actor_rejected": True}

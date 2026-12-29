@@ -406,6 +406,27 @@ pub(super) fn verify(source: &Path) {
         observe(&restored, root, false);
         import(&restored, root, false);
         observe(&restored, root, false);
+
+        // Delete only on the restored copy. The other project has the same issue IID.
+        let (_app, base) = serve(restored.forge(), root);
+        let admin = Api::new(&base, &owner);
+        let author = Api::new(&base, &peer);
+        let outside = Api::new(&base, &outsider);
+        let [first, second] = fixtures
+            .each_ref()
+            .map(|(_, scope, _, issue)| format!("{scope}/issues/{}/notes", issue["iid"]));
+        let removed = format!("{first}/{}", admin.get(&first)[0]["id"]);
+        let retained = admin.get(&second);
+        admin.expect("DELETE", &removed, None, 204);
+        import(&restored, root, false);
+        for reader in [admin, author] {
+            assert_eq!(reader.get(&first), json!([]));
+            reader.expect("GET", &removed, None, 404);
+            assert_eq!(reader.get(&second), retained);
+        }
+        for path in [&first, &second, &removed] {
+            outside.expect("GET", path, None, 404);
+        }
     }
     println!("\nCE_IMPORT active-restored");
     assert_eq!(account(&db, "blocked"), mapping);

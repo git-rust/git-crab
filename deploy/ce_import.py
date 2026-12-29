@@ -12,6 +12,7 @@ from urllib.parse import quote
 from ce_lab import VERSION, disposable, require, run
 from ce_review_history import capture as capture_review, check_denied, milliseconds
 import ce_review_control as control
+import ce_review_blockers as blockers
 
 ROOT = Path(__file__).resolve().parents[1]
 BINARY = ROOT / "target/debug/forge-server"
@@ -321,8 +322,7 @@ def capture(directory, private, cid):
         check_denied(paths, lambda path: smoke.api(base, "/api/v4" + path, "Bearer " + private["QA_PEER_TOKEN"])[0])
     stage("ce.tagged_review", 1)
     # Neither rewritten head survives in the first two projects or their fork.
-    # Keep these checks out of the GitCrab checkpoints and target input files.
-    print(json.dumps({"stage": "ce.review_source_only", "versions": 4, "force_pushes": 2, "forks": 1,
+    print(json.dumps({"stage": "ce.review_unretained", "versions": 4, "force_pushes": 2, "forks": 1,
                       "manual_closures": 2, "deleted_branches": 2, "resolved_diff_threads": 2, "diff_notes": 4,
                       "denied_reads": 2 * (len(local_paths) + len(fork_paths)),
                       "not_imported": {"closed_mr_inline_history": 2, "resolved_diff_threads": 2, "diff_notes": 4}}), flush=True)
@@ -358,15 +358,19 @@ def evidence(output):
 
 
 def check_report(result, denied):
-    """Only the completed issue rehearsal and the retained review count toward the target."""
+    """Require the issue rehearsal, two restored versions and four classified blockers."""
     require(type(denied) is int and denied == 28)
-    require(isinstance(result, dict) and "tagged_control" in result)
-    totals = {key: value for key, value in result.items() if key != "tagged_control"}
+    require(isinstance(result, dict) and {"tagged_control", "blocked_control"} <= result.keys())
+    totals = {key: value for key, value in result.items() if key not in ("tagged_control", "blocked_control")}
     expected = {"confirmed": 10, "expected": 10, "skipped": 0, "active_restored": True}
     tagged = {"projects": 1, "closed_reviews": 1, "retained_tags": 2, "versions": 2, "resolved_diff_threads": 1,
               "diff_notes": 2, "historical_approvals": 1, "replays": 2, "restored_before_replay_verified": True,
-              "manual_closure_events": 1, "missing_version_rejected": True}
-    for actual, required in ((totals, expected), (result["tagged_control"], tagged)):
+              "manual_closure_events": 1, "missing_version_rejected": True, "changed_older_patch_rejected": True,
+              "ambiguous_closure_rejected": True, "unmapped_actor_rejected": True}
+    blocked = {"local_missing_heads": 2, "fork_missing_heads": 2, "rejected_previews": 4,
+               "rejected_writes": 4, "failed_strict_audits": 4}
+    for actual, required in ((totals, expected), (result["tagged_control"], tagged),
+                             (result["blocked_control"], blocked)):
         # Python considers True, 1 and 1.0 equal. Keep counters and flags distinct.
         require(actual == required and all(type(actual[k]) is type(v) for k, v in required.items()))
 
@@ -386,6 +390,7 @@ def target(directory, private):
                  "--", "--ignored", "--exact", CASE, "--nocapture", env=env, timeout=600)
     report = evidence(result)
     report["tagged_control"] = control.target(directory, env, BINARY)
+    report["blocked_control"] = blockers.target(directory, env, BINARY)
     return report
 
 
@@ -413,6 +418,7 @@ def exercise():
     check_report(result, denied)
     print(json.dumps(dict(result, candidate=revision, binary_sha256=binary, ce=VERSION[0], revision=VERSION[1],
                           ce_outsider_denied_reads=denied,
+                          review_versions={"total": 6, "restored": 2, "blocked": 4, "source_only": 0},
                           projects=2, issues=2, internal_notes=2, manual_closures=1, commit_closures=1,
                           issue_discussions=2, issue_label_links=2, issue_milestone_links=2, generic_files=1)))
 
@@ -420,7 +426,7 @@ def exercise():
 def failure_sites(error):
     """Keep one call site per driver, without paths, source text or exception data."""
     drivers = {str(ROOT / "deploy" / name): name
-               for name in ("ce_import.py", "ce_review_history.py", "ce_review_control.py")}
+               for name in ("ce_import.py", "ce_review_history.py", "ce_review_control.py", "ce_review_blockers.py")}
     sites = {}
     for frame, line in traceback.walk_tb(error.__traceback__):
         name = drivers.get(frame.f_code.co_filename)

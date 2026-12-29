@@ -102,8 +102,7 @@ def verify_target(directory, run_git, origin, target, base, heads, *, source, re
     finally:
         sys.path.pop(0)
 
-    # Check the original SQL row while the bare copy is available. Keep the
-    # identities in memory and retain only the existing bundle.
+    # Compare the original SQL row with the approved refs, before export.
     expected_versions = json.loads(inventory, object_pairs_hook=check_review_heads.unique)
     project = target["id"]
     checks, forks, reviews = check_review_heads.read_versions(project, [review_line], expected_versions)
@@ -128,14 +127,14 @@ def verify_target(directory, run_git, origin, target, base, heads, *, source, re
         run_git(repo, "fsck", "--strict", "--full")
         missing, mismatches = check_review_heads.check_commits(Path(repo), checks)
         require(not mismatches)
-        if not retained:
-            require([(item["field"], item["sha"]) for item in missing]
-                    == [("head_commit_sha", head) for head in heads])
-            return
-        require(not missing)
+        expected_missing = [] if retained else [
+            dict(identity, field="head_commit_sha", sha=head)
+            for (identity, _), head in zip(checks, heads, strict=True)]
+        require(missing == expected_missing)
         bundle = directory / "review.bundle"
         run_git(repo, "bundle", "create", bundle, *refs)
         require(sorted(run_git(repo, "bundle", "list-heads", bundle).splitlines()) == expected)
+        return missing
 
 
 def check_remaining_refs(branches, tags, target, base, *, retained=None):
@@ -413,18 +412,22 @@ def capture(directory, private, owner, peer, sql, project, actor, admin, *, fork
             check_approval(row, approvals[0], api(paths[-1]), admin, api is owner)
         require(api(versions) == listing and [api(endpoint) for endpoint in endpoints] == details)
     check_versions(row, listing, details, base, heads, pushed)
-    verify_target(directory, run_git, origin, project_info, base, heads, source=source["id"],
-                  retained=retained, review_line=lines[0], inventory=inventory)
+    if not retained:
+        directory /= "blocked-fork" if fork else "blocked-local"
+        directory.mkdir(mode=0o700)
+    missing = verify_target(directory, run_git, origin, project_info, base, heads, source=source["id"],
+                            retained=retained, review_line=lines[0], inventory=inventory)
+    control.save_versions(directory, listing)
+    # Pin authenticated CE users and REST creation IDs independently of the prepared import.
+    captured = dict(project=project, review=created["id"], iid=created["iid"], author=actor, reviewer=admin,
+                    event=closure["id"], discussion=thread[0].rsplit("/", 1)[1], notes=thread[1])
+    record = control.prepare(row, event, discussion, fork_source=source["id"] if fork else None)
     if retained:
-        control.save_versions(directory, listing)
-        # Pin the authenticated CE users and REST creation IDs before preparing SQL for import.
-        captured = dict(project=project, review=created["id"], iid=created["iid"], author=actor, reviewer=admin,
-                        event=closure["id"], discussion=thread[0].rsplit("/", 1)[1], notes=thread[1])
-        (directory / "review-identities.json").write_text(json.dumps(captured))
-        record = control.prepare(row, event, discussion)
         record["approvals"] = approvals
-        # Keep independent CE REST expectations outside the input to the importer.
         commits = [control.version_commits(version) for version in reversed(details)]
         (directory / "review-commits.json").write_text(json.dumps(commits))
-        (directory / "review.ndjson").write_text(json.dumps(record) + "\n")
+    else:
+        captured.update(source=source["id"], missing=missing)
+    (directory / "review-identities.json").write_text(json.dumps(captured))
+    (directory / "review.ndjson").write_text(json.dumps(record) + "\n")
     return row["id"], row["iid"], paths

@@ -1109,7 +1109,7 @@ rehearsal, with separate read-only SQL snapshots
 for the account transitions and the issue histories. It does not attest
 to a production write freeze.
 
-The [source-only MR check](../deploy/ce_review_history.py) compares two
+The [deleted-branch MR check](../deploy/ce_review_history.py) compares two
 proposals with the same project-local IID and distinct global IDs. The
 Developer pushes the first proposal in the first project. For the second,
 the Developer forks the second private project and pushes to the fork.
@@ -1137,12 +1137,24 @@ After branch deletion the check fetches each target project's branches
 and tags into an empty bare repository. It checks the two SQL version
 IDs against the independent inventory. Both start commits must remain
 reachable and both proposal heads must be unreachable in each target.
-The check discards these copies without creating a bundle.
+The private record binds each missing SHA to its target project, source
+project, MR ID, IID and version. The bundle contains only the default branch.
 
-The `ce.review_source_only` record lists both histories, both resolved
+The `ce.review_unretained` record lists both histories, both resolved
 threads and all four notes under `not_imported`. No branch or tag
-retains the rewritten commits. The GitCrab import and restore counts
-exclude these histories.
+retains the rewritten commits. After CE cleanup, the
+[rejection check](../deploy/ce_review_blockers.py) creates two empty private
+review targets from those bundles and a fork owned by the mapped author.
+The same-project import must name the first unreachable version. The fork
+must report unsupported inline history. Both previews and writes must
+fail, and strict reconciliation must confirm the expected outcome.
+The check repeats after restoring an independent database and repositories.
+It checks the database for partial records and confirms both readers see
+empty MR lists. The outsider must receive 404.
+
+Only the final report classifies all six regular versions. Two must survive
+restore and four must have explicit blockers. None may remain unclassified.
+The report contains counts only. The private evidence is deleted with the lab.
 
 In a third private project the Developer pushes one commit, then replaces
 it with two commits in a single force-push. CE tags the two version tips
@@ -1181,9 +1193,11 @@ can receive the missing proof once. Conflicting evidence, multiple events
 and replays after local event deletion stop the import.
 
 The check uses the REST positions only when the original and current
-SQL position columns match. It rejects a missing version in the strict
-audit while the MR is still present. The author and reviewer read the
-versions, notes and approval again after replay, backup and restore,
+SQL position columns match. With the MR still present, strict reconciliation
+must reject a missing version, an older patch changed without changing its
+length, a second closure event and an unmapped closing actor. The author
+and reviewer read the versions one per page and check the empty final page.
+They read versions, notes and approval again after replay, backup and restore,
 before any repairing write and after another replay. Both GitCrab
 approval endpoints must show the same reviewer and timestamp. Only the
 reviewer sees `user_has_approved: true`, and neither reader can approve
@@ -1199,6 +1213,11 @@ On GitCrab the outsider must still get 404 and the deleted branch
 must stay absent. The `tagged_control`
 result covers only this same-project case. It does not establish that
 fork or unreferenced revisions can be migrated.
+
+On the restored copy with active accounts, the reviewer removes the internal
+note from the first confidential issue. Replaying both project exports must
+leave that note absent and the second issue's note unchanged for both
+readers. The outsider must still receive 404.
 
 After both account snapshots, CE creates a separate active user with
 a read-only API token. The check verifies the identity and empty project
