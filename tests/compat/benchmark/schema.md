@@ -15,7 +15,8 @@ both checkouts. PostgreSQL needs the `btree_gist` and `pg_trgm` extensions. Supp
 approved local GitCrab binary built from the candidate revision. Keep its independent
 build log and SHA-256. No Git objects or packages are fetched by the diagnostic.
 The CE repository needs the blobs for `VERSION`, `db/structure.sql`, `db/migrate`,
-`db/post_migrate` and `db/schema_migrations` at
+`db/post_migrate`, `db/schema_migrations` and both Ruby models
+`lib/gitlab/database/background_migration/{batched_migration,batched_job}.rb` at
 `1d622aeef067af01274e9569ac3760c8c15c7e1d` (FOSS 19.6.2).
 The local GitCrab object database must contain the selected migration tree.
 
@@ -32,6 +33,22 @@ python3 -B tests/compat/benchmark/schema.py \
 The opt-in PostgreSQL tests introduce a missing column, enum and default drift, an orphan,
 a repeated IID within one project, legitimate IID reuse across projects, a sequence reset and
 a modified synthetic SQLx checksum. No service is contacted by the offline suite.
+
+The background migration test uses small local tables by default. To run the same
+control on the complete pinned CE DDL, with real Rails source markers and synthetic
+rows, supply the local CE checkout. This requires space for an extra CE catalog.
+
+```sh
+GITCRAB_SCHEMA_TEST=1 GITCRAB_SCHEMA_CE_SOURCE="$CE_CHECKOUT" \
+  python3 -B tests/compat/benchmark/test_schema_pg.py -v \
+    PostgreSQL.test_background_jobs_and_rails_markers_on_a_frozen_copy
+```
+
+The fixture covers all six migration and four job states, two unknown status codes,
+a missing ledger entry and unsuccessful jobs attached to terminal migrations.
+It rejects a writable database, then reads the same frozen copy twice. Offline
+controls also move a running job between parents while keeping both status
+histograms fixed and test an orphan independently of the CE foreign key.
 
 The driver verifies the exact CE DDL digest before loading it. A private Unix socket serves
 one new cluster. The CE database loads `structure.sql` with deferred function body checks.
@@ -52,6 +69,21 @@ use explicit read-only transactions. Teardown happens before any report is writt
   The Rails marker follows [the upstream version hash](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/lib/gitlab/database/schema_migrations/migrations.rb#L28).
   The corresponding Ruby source SHA-256 is separate. Empty Rails and background migration
   tables in a DDL-only database leave actual deployed migration state unknown.
+* `background_models` in the same file binds the two reviewed state maps to their
+  model hashes. In `ce_ddl_background`, `unfinished` follows
+  [BatchedMigration.unfinished](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/lib/gitlab/database/background_migration/batched_migration.rb#L38).
+  Only finished (3) and finalized (6) are excluded. Paused, active (including holds),
+  failed, finalizing and unknown codes all count. A failed
+  [job](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/lib/gitlab/database/background_migration/batched_job.rb#L46)
+  has code 2, which is unknown for the parent. Inspect `terminal_unsettled_jobs`
+  and `orphan_jobs` even if `unfinished` is zero. The diagnostic flags every
+  nonsucceeded job under either terminal state for review.
+* The read-only query checks ledger versions and `queued_migration_version`
+  against the static version markers in one snapshot. A known queue version missing
+  from the ledger raises a risk. Unspecified and out-of-source versions remain
+  separate unresolved counts because old versions can be absent from this checkout.
+  Matching markers establish version membership only. The report retains aggregate
+  counts without job arguments, metrics, class names or row IDs.
 * `comparison.json` lists object paths and changed fields. A matching table projection
   covers table metadata only. Columns, indexes, triggers and constraints have independent
   entries. Different names may represent the same logical entity. The first field mappings
@@ -63,7 +95,7 @@ use explicit read-only transactions. Teardown happens before any report is writt
   The next-value estimate is limited to uncached, unit-increment, noncycling project
   sequences and never calls `nextval`. Empty tables supply no evidence of preserved data.
 
-Exit 0 indicates successful collection without detected SQLx or data-integrity errors.
+Exit 0 indicates successful collection without detected SQLx, background or data-integrity errors.
 Structural differences and query preparation failures remain in the report. An incomplete
 command fails. The diagnostic has no API, UI, DB Swap or performance verdict. Rails execution,
 real background migration state, populated native copies, validated translators and application

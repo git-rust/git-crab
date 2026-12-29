@@ -7,7 +7,7 @@ import unittest
 
 from lab_driver import runtime_probe, sqlx_digest
 import schema
-from snapshot import cluster, sql
+from snapshot import CheckpointError, cluster, sql
 
 
 @unittest.skipUnless(os.getenv("GITCRAB_SCHEMA_TEST") == "1", "opt in to disposable PostgreSQL")
@@ -102,6 +102,58 @@ class PostgreSQL(unittest.TestCase):
         self.assertEqual(schema.check_history(expected, schema.sqlx_history(self.env)), [])
         sql(self.env, "UPDATE _sqlx_migrations SET checksum=decode(repeat('02',48),'hex')")
         self.assertEqual(schema.check_history(expected, schema.sqlx_history(self.env))[0]["problem"], "checksum")
+
+    def test_background_jobs_and_rails_markers_on_a_frozen_copy(self):
+        sql(self.env, "CREATE DATABASE ce_fixture TEMPLATE template0")
+        ce = dict(self.env, PGDATABASE="ce_fixture")
+        if source := os.getenv("GITCRAB_SCHEMA_CE_SOURCE"):
+            revision = schema.git(schema.ROOT, "rev-parse", "HEAD").decode().strip()
+            structure, rails, _ = schema.sources(Path(source), revision)
+            schema.background_sources(Path(source))
+            schema.run_sql(ce, b"SET check_function_bodies=off; SET client_min_messages=warning;\n"+structure)
+            sql(self.env, "CHECKPOINT")
+        else:
+            rails = {v: dict(marker=schema.digest(v.encode())) for v in ("20260330104732", "20260402112422")}
+            sql(ce, """
+                CREATE TABLE schema_migrations(version varchar PRIMARY KEY);
+                CREATE TABLE batched_background_migrations(id bigint PRIMARY KEY, created_at timestamptz,
+                    updated_at timestamptz, max_value bigint, batch_size int, sub_batch_size int, "interval" int,
+                    status smallint, job_class_name text, table_name text, column_name text, gitlab_schema text,
+                    job_arguments jsonb, queued_migration_version text UNIQUE);
+                CREATE TABLE batched_background_migration_jobs(id bigint PRIMARY KEY, created_at timestamptz,
+                    updated_at timestamptz, batched_background_migration_id bigint, min_value bigint,
+                    max_value bigint, batch_size int, sub_batch_size int, status smallint, metrics jsonb);
+            """)
+        with self.assertRaisesRegex(CheckpointError, "writable"):
+            schema.background_history(ce, rails)
+        sql(ce, """
+            INSERT INTO schema_migrations(version) VALUES ('20260330104732'), ('private');
+            INSERT INTO batched_background_migrations
+                (id,created_at,updated_at,max_value,batch_size,sub_batch_size,"interval",status,
+                 job_class_name,table_name,column_name,gitlab_schema,job_arguments,queued_migration_version)
+            SELECT s+1,now(),now(),2,2,1,1,s,'private'||s,'namespaces','id','gitlab_main_org','["private"]',
+                   CASE s WHEN 1 THEN '20260330104732' WHEN 4 THEN '20260402112422' WHEN 2 THEN 'private' END
+            FROM generate_series(0,6) AS s;
+            INSERT INTO batched_background_migration_jobs
+                (id,created_at,updated_at,batched_background_migration_id,min_value,max_value,batch_size,
+                 sub_batch_size,status,metrics)
+            SELECT n,now(),now(),parent,1,2,2,1,status,'{"private":1}'
+            FROM (VALUES (1,2,0),(2,2,1),(3,4,3),(4,7,2),(5,5,2),(6,4,9)) AS jobs(n,parent,status);
+        """)
+        sql(self.env, "ALTER DATABASE ce_fixture SET default_transaction_read_only TO on")
+        result = schema.background_history(ce, rails)
+        self.assertEqual((result["schema_migrations"], result["matching_markers"]), (2, 1))
+        self.assertEqual(result["queued_versions"], {"unspecified": 4, "outside_source": 1,
+                                                     "source_and_ledger": 1, "missing_from_ledger": 1})
+        self.assertEqual((result["background_rows"], result["unfinished"]), (7, 5))
+        self.assertEqual(result["migrations"], dict(paused=1, active=1, unknown=1, finished=1,
+                                                    failed=1, finalizing=1, finalized=1))
+        self.assertEqual(result["jobs"], dict(pending=1, running=1, failed=2, succeeded=1, unknown=1))
+        self.assertEqual((result["terminal_unsettled_jobs"], result["orphan_jobs"]), (2, 0))
+        self.assertEqual(len(result["risks"]), 3)
+        self.assertNotIn("private", json.dumps(result))
+        self.assertNotIn(schema.digest(b"private"), json.dumps(result))
+        self.assertEqual(schema.background_history(ce, rails), result)
 
     def test_missing_column_default_and_enum(self):
         before = schema.inventory(self.env)
