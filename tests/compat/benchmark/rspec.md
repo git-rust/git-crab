@@ -72,6 +72,63 @@ module yields the expected exit 43. Missing Ruby, other failures and
 unexpected success block collection. This control runs after the locked
 bundle checks. An unavailable real gem still blocks the run.
 
+## Named QA datasets
+
+The [parameter check](rspec_parameters.py) reads all six feature specs with
+`with_them` from the pinned CE tree. It checks every generated ID against
+the [F01 inventory](inventory.md), including the ordinary example alongside
+the container registry table. It preserves the row label, typed values,
+lines for `where`, the row, `with_them` and `it`, and the source blob.
+Ruby symbols appear as objects with a `symbol` key. The only token data
+are public names and types from the spec source.
+
+| Browser spec | Table lines | Example line | Rows |
+| --- | --- | ---: | ---: |
+| Self-managed registry without TLS | 38–55 | 78 | 3 |
+| Dependency proxy | 39–59 | 86 | 3 |
+| Maven project | 50–67 | 79 | 3 |
+| NuGet group | 65–71 | 98 | 3 |
+| NuGet project | 42–59 | 82 | 3 |
+| Auto DevOps templates | 25–29 | 50 | 1 |
+
+The registry example at line 131 uses TLS. It has the same title as
+line 78 and no dataset. The NuGet group table puts CI job credentials
+second. The project table puts them third. The parser preserves these
+orders and the upstream field names, including `maven_header_name` in
+the NuGet project spec.
+
+For source inspection use Ruby 3.4 with Prism and JSON available under
+`--disable-gems`. The report records both Ruby and Prism versions. Supply
+the SHA-256 of `scope.lock.json` from the F01 run. Keep new output files
+outside the source and scope trees.
+
+```sh
+b=tests/compat/benchmark
+ruby --disable-gems "$b/test_rspec_parameters.rb"
+python3 -B scripts/compat.py run compat.benchmark.test_rspec_parameters --timeout 90
+for mode in write verify; do
+  python3 -B "$b/rspec_parameters.py" "$mode" --ce-source "$CE_CHECKOUT" \
+    --scope "$SCOPE_DIR" --scope-receipt "$SCOPE_RECEIPT" --out "$OUT/tables.json"
+done
+```
+
+Source inspection parses literal hashes and pipe tables without evaluating
+their contents. It gives ID candidates in declaration order. The
+`source_only` report leaves `native` and `ready_datasets` null.
+
+For a separate native check, repeat both commands in the loop with
+`--native` and a fresh path. Use the exact QA bundle above. An optional
+`--tag registry` exercises filtering. The check calls the same discovery
+runner on all 368 IDs and compares the 17 declarations against the line,
+blob, title and dataset name. Filtered, skipped and pending entries keep
+their data. The report retains the catalog digest and totals for both
+families. Exit 1 means discovery succeeded but selected no ready datasets.
+Exit 2 blocks on missing prerequisites, zero runnable examples in the
+catalog, mismatched identities or a changed report.
+
+Both modes leave every example at `not_run`. Neither starts a browser,
+registry, job or product server. All transfer legs remain blocked.
+
 ## Three translated Users API checks
 
 [rspec_users.py](rspec_users.py) follows

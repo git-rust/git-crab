@@ -62,6 +62,8 @@ compat.benchmark.journey_compare	tests/compat/benchmark/journey_compare.py	manua
 compat.benchmark.test_journey_compare	tests/compat/benchmark/test_journey_compare.py	pr	20	benchmark-graphql	fixture	python	-	-
 compat.benchmark.scoring	tests/compat/benchmark/scoring.py	helper	0	benchmark-scoring	fixture	python	compat.benchmark.test_scoring	-
 compat.benchmark.rspec	tests/compat/benchmark/rspec.py	manual	1	benchmark-rspec	files	ce-source,git,python,ruby	-	--ce-source <checkout> --scope <inventory-dir> --out <new-file>
+compat.benchmark.rspec_parameters	tests/compat/benchmark/rspec_parameters.py	manual	1	benchmark-rspec	files	ce-source,git,python,ruby	compat.benchmark.rspec	<write|verify> --ce-source <checkout> --scope <inventory-dir> --scope-receipt <digest> --out <new-file> [--native [--tag <tag>]]
+compat.benchmark.test_rspec_parameters	tests/compat/benchmark/test_rspec_parameters.py	pr	9	benchmark-rspec	fixture	python	-	-
 compat.benchmark.rspec_controls	tests/compat/benchmark/rspec_controls.py	helper	0	benchmark-rspec	fixture	python	compat.benchmark.rspec	-
 compat.benchmark.test_rspec_controls	tests/compat/benchmark/test_rspec_controls.py	pr	8	benchmark-rspec	fixture	python	-	-
 compat.benchmark.rspec_users	tests/compat/benchmark/rspec_users.py	helper	0	benchmark-rspec	fixture	python	compat.benchmark.rspec	-
