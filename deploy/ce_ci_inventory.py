@@ -56,6 +56,7 @@ def capture(directory, api, cid, completed, capture_variables):
             row, = jobs
             if row["status"] == status:
                 return row
+        return None
 
     build = wait_for(lambda: job("/jobs?include_retried=true", "pending"), "unclaimed build")
     bridge = wait_for(lambda: job("/trigger_jobs", "manual"), "manual bridge")
