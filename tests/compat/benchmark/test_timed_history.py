@@ -39,7 +39,9 @@ def example(name=C8):
             lanes.append(lane)
             for item in calls:
                 start = release + i + item["attempt"]*100
-                lane["attempts"].append(dict(**item, start_ns=start, sent_ns=start+1, end_ns=start+40,
+                scheduled = lane["attempts"][-1]["end_ns"] if lane["attempts"] else release
+                lane["attempts"].append(dict(**item, scheduled_ns=scheduled,
+                                             start_ns=start, sent_ns=start+1, end_ns=start+40,
                                              pid=1000+item["serial"], exit=0, status=200, received_bytes=12000,
                                              history_sha256=history))
     record["summary"] = h.summarize(name, stages)
@@ -58,6 +60,59 @@ class Trials(unittest.TestCase):
             self.assertFalse(record["scope"]["capacity_verified"])
             self.assertFalse(record["scope"]["paired"])
             self.assertEqual(record["scope"]["blocked_legs"], list(ledger.LEGS))
+
+    def test_rates_use_the_entire_barrier_window_for_each_phase(self):
+        for name, clients in ((C8, 8), (LARGE, 1)):
+            stats = h.verify(example(name), profile=name, **PINS)
+            for phase, count in (("warmup", 8), ("timed", 80)):
+                calls = count // clients
+                window = 100*(calls-1) + 40 + clients-1
+                result = stats[phase]
+                self.assertEqual(result["window_ns"], window)
+                self.assertEqual(result["successful_bytes"], count*12000)
+                self.assertEqual(result["successes"], count)
+                self.assertEqual(result["failures"], 0)
+                self.assertEqual(result["timeouts"], 0)
+                self.assertAlmostEqual(result["offered_rps"]*window/1e9, count)
+                self.assertEqual(result["successful_rps"], result["offered_rps"])
+                self.assertAlmostEqual(result["successful_bytes_per_s"]*window/1e9, count*12000)
+                self.assertEqual(result["startup_ns"], {"p50": 1, "p95": 1, "p99": 1})
+                self.assertEqual(result["collection_ns"], {"p50": 39, "p95": 39, "p99": 39})
+                self.assertEqual(result["delay_ns"]["p95"], 60 if calls > 1 else 7)
+                for i in range(clients):
+                    self.assertEqual(result["clients"][i], dict(
+                        client=i, attempts=calls, successful_bytes=calls*12000,
+                        delay_ns=i+60*(calls-1), startup_ns=calls, collection_ns=39*calls,
+                        idle_ns=clients-1-i))
+
+    def test_positive_bytes_and_nonfirst_curl_start_reconcile_per_client(self):
+        for field in ("received_bytes", "sent_ns"):
+            for phase, index in (("warmup", 0), ("timed", 8)):
+                record = example()
+                lanes = record["stages"][phase]["lanes"]
+                lanes[0]["attempts"][index][field] += 1
+                if field == "received_bytes":
+                    lanes[1]["attempts"][index][field] -= 1
+                actual = h.summarize(C8, record["stages"])[phase]
+                expected = record["summary"][phase]
+                self.assertEqual(actual["latency_ns"], expected["latency_ns"])
+                self.assertEqual(actual["window_ns"], expected["window_ns"])
+                self.assertNotEqual(actual["clients"], expected["clients"])
+                with self.subTest(field=field, phase=phase), self.assertRaises(ValueError):
+                    h.verify(record, profile=C8, **PINS)
+
+    def test_intended_start_is_release_then_previous_completion(self):
+        for index in (0, 3):
+            record = example()
+            row = record["stages"]["timed"]["lanes"][5]["attempts"][index]
+            row["scheduled_ns"] += 1
+            self.assertLess(row["scheduled_ns"], row["start_ns"])
+            with self.assertRaises(ValueError):
+                h.summarize(C8, record["stages"])
+        record = example()
+        del record["scope"]["measurement"]
+        with self.assertRaises(ValueError):
+            h.verify(record, profile=C8, **PINS)
 
     def test_profiles_cannot_be_substituted(self):
         record = example()
@@ -150,6 +205,12 @@ class Trials(unittest.TestCase):
 
         h.collect(C8, record, fetch)
         attempts = [item for stage in record["stages"].values() for lane in stage["lanes"] for item in lane["attempts"]]
+        for stage in record["stages"].values():
+            for lane in stage["lanes"]:
+                scheduled = stage["released_ns"]
+                for row in lane["attempts"]:
+                    self.assertEqual(row["scheduled_ns"], scheduled)
+                    scheduled = row["end_ns"]
         self.assertEqual(sorted(row["serial"] for row in attempts), list(range(1, 89)))
         self.assertEqual([row["serial"] for row in attempts if row["exit"]], [10])
         with self.assertRaises(ValueError):

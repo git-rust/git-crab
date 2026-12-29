@@ -32,6 +32,7 @@ FROZEN = {
 WINDOWS = {"warmup": 60, "timed": 300}
 PROJECT = "history"
 LIMIT = 1024*1024
+CURL_TIMEOUT_S = 30
 
 
 def scope(name):
@@ -40,6 +41,7 @@ def scope(name):
     return dict(profile=name, profile_sha256=plans.PINS[name], operation=spec["operation"],
                 workload_sha256=ledger.digest(ledger.encode(plans.workload(spec))), role=spec["role"],
                 clients=spec["clients"], transport="gitcrab-local-http", clock="host_monotonic_ns", retries=0,
+                measurement="closed-loop-history-v2", connection="fresh", curl_timeout_s=CURL_TIMEOUT_S,
                 paired=False, behavioral_passes=0, blocked_legs=list(ledger.LEGS), capacity_verified=False)
 
 
@@ -89,7 +91,7 @@ def transport(proc, port, pid, token, root):
     ledger.require(type(port) is int and 1024 <= port <= 65535 and samples.natural(pid) and pid > 0
                    and token and token.isascii() and token.isprintable(), "invalid endpoint")
     path = f"/api/v4/projects/{pid}/repository/commits?ref_name=main&per_page=20"
-    command = ["curl", "-qSs", "--noproxy", "*", "--proto", "=http", "--max-time", "30",
+    command = ["curl", "-qSs", "--noproxy", "*", "--proto", "=http", "--max-time", str(CURL_TIMEOUT_S),
                "--max-filesize", str(LIMIT), "-H", "@-", "-w", "\n%{http_code}", f"http://127.0.0.1:{port}"+path]
     env = dict(PATH=os.environ["PATH"], HOME=str(root), LC_ALL="C")
     header = f"PRIVATE-TOKEN: {token}\n".encode()
@@ -100,7 +102,7 @@ def transport(proc, port, pid, token, root):
                               stderr=subprocess.DEVNULL) as curl:
             row.update(pid=curl.pid, sent_ns=time.monotonic_ns())
             try:
-                raw, _ = curl.communicate(header, timeout=35)
+                raw, _ = curl.communicate(header, timeout=CURL_TIMEOUT_S+5)
             except subprocess.TimeoutExpired:
                 curl.kill()
                 curl.communicate()
@@ -121,18 +123,19 @@ def collect(name, record, fetch):
         lane.update(worker=threading.get_native_id(), ready_ns=time.monotonic_ns())
         barrier.wait(timeout=15)
         deadline = stage["released_ns"] + window*10**9
+        scheduled = stage["released_ns"]
         for item in calls:
             start = time.monotonic_ns()
             if start >= deadline:
                 return
-            row = dict(**item, start_ns=start)
+            row = dict(**item, scheduled_ns=scheduled, start_ns=start)
             lane["attempts"].append(row)
             try:
                 fetch(row)
             except (OSError, subprocess.SubprocessError) as error:
                 row["error"] = type(error).__name__
             finally:
-                row.setdefault("end_ns", time.monotonic_ns())
+                scheduled = row.setdefault("end_ns", time.monotonic_ns())
 
     for label, window in WINDOWS.items():
         record["stage"] = label
@@ -144,6 +147,28 @@ def collect(name, record, fetch):
                     for lane, calls in zip(lanes, schedule[label], strict=True)]
             for job in jobs:
                 job.result()
+
+
+def phase_stats(lanes, release, end, overlap):
+    """Project only complete, semantically correct trials onto the P01 counters."""
+    window = end-release
+    clients = []
+    calls = []
+    for lane in lanes:
+        rows = lane["attempts"]
+        calls.extend(dict(row, transport="ok", http_status=row["status"], semantic_ok=True) for row in rows)
+        clients.append(dict(client=lane["client"], attempts=len(rows),
+                            successful_bytes=sum(r["received_bytes"] for r in rows),
+                            delay_ns=sum(r["start_ns"]-r["scheduled_ns"] for r in rows),
+                            startup_ns=sum(r["sent_ns"]-r["start_ns"] for r in rows),
+                            collection_ns=sum(r["end_ns"]-r["sent_ns"] for r in rows),
+                            idle_ns=end-rows[-1]["end_ns"]))
+    return dict(samples.statistics_for(calls, window),
+                window_ns=window, first_overlap_ns=overlap, clients=clients,
+                successful_bytes=sum(c["successful_bytes"] for c in clients),
+                startup_ns=samples.nearest(r["sent_ns"]-r["start_ns"] for r in calls),
+                collection_ns=samples.nearest(r["end_ns"]-r["sent_ns"] for r in calls),
+                insufficient=[k for k, n in budgets.REQUIREMENTS.items() if len(calls) < n])
 
 
 def summarize(name, stages):
@@ -161,7 +186,6 @@ def summarize(name, stages):
                        "wrong phase or client count")
         previous_end = end
         workers = set()
-        durations = []
         first = []
         for i, (lane, calls) in enumerate(zip(lanes, schedule[label], strict=True)):
             ledger.fields(lane, ("client", "worker", "ready_ns", "attempts"))
@@ -173,26 +197,24 @@ def summarize(name, stages):
             workers.add(worker)
             last = release
             for row, item in zip(lane["attempts"], calls, strict=True):
-                ledger.fields(row, (*item, "start_ns", "sent_ns", "end_ns", "pid", "exit", "status",
+                ledger.fields(row, (*item, "scheduled_ns", "start_ns", "sent_ns", "end_ns", "pid", "exit", "status",
                                     "received_bytes", "history_sha256"))
                 ledger.require(samples.same(item, {k: row[k] for k in item}), "changed request")
                 ledger.require(all(samples.natural(row[k]) for k in (
-                    "start_ns", "sent_ns", "end_ns", "pid", "exit", "status", "received_bytes"))
+                    "scheduled_ns", "start_ns", "sent_ns", "end_ns", "pid", "exit", "status", "received_bytes"))
                     and 0 < row["pid"] and row["pid"] not in pids and row["exit"] == 0 and row["status"] == 200
                     and 0 < row["received_bytes"] <= LIMIT and row["history_sha256"] == FROZEN[name][1],
                     "failed history request")
                 pids.add(row["pid"])
-                ledger.require(last <= row["start_ns"] <= row["sent_ns"] < row["end_ns"] <= release+seconds*10**9,
+                ledger.require(row["scheduled_ns"] == last <= row["start_ns"]
+                               <= row["sent_ns"] < row["end_ns"] <= release+seconds*10**9,
                                "invalid request timing")
-                durations.append(row["end_ns"]-row["start_ns"])
                 last = row["end_ns"]
             first.append(lane["attempts"][0])
             end = max(end, last)
         overlap = min(row["end_ns"] for row in first) - max(row["sent_ns"] for row in first)
         ledger.require(overlap > 0, "first requests did not overlap")
-        summary[label] = dict(attempts=len(durations), window_ns=end-release, first_overlap_ns=overlap,
-                              latency_ns=samples.nearest(durations),
-                              insufficient=[k for k, n in budgets.REQUIREMENTS.items() if len(durations) < n])
+        summary[label] = phase_stats(lanes, release, end, overlap)
     return summary
 
 
