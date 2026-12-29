@@ -644,10 +644,25 @@ async fn list_project(
     State(app): State<App>,
     headers: HeaderMap,
     Path(project): Path<String>,
-    OriginalUri(uri): OriginalUri,
-    Query(filter): Query<Filter>,
+    OriginalUri(mut uri): OriginalUri,
+    Query(mut filter): Query<Filter>,
 ) -> WebResult<Response> {
     let actor = authenticated_v4(&app.db, &headers).await?.0;
+    // CE caps this collection instead of rejecting an oversized positive
+    // page. Carry the effective size into the navigation links as well.
+    if let Some(size) = &mut filter.paging.per_page
+        && size.parse::<u64>().is_ok_and(|n| n > 100)
+    {
+        *size = "100".into();
+        let mut query = url::form_urlencoded::Serializer::new(String::new());
+        for (key, value) in url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
+        {
+            query.append_pair(&key, if key == "per_page" { size } else { &value });
+        }
+        uri = format!("{}?{}", uri.path(), query.finish())
+            .parse()
+            .map_err(internal)?;
+    }
     list_in(&app, &actor, &uri, filter, Scope::Project, Some(&project)).await
 }
 

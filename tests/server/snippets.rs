@@ -1658,3 +1658,65 @@ fn project_snippet_user_agent_detail_requires_instance_admin() {
         );
     }
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn project_snippet_list_caps_oversized_positive_pages() {
+    let dir = tempfile::tempdir().expect("test directory");
+    let db = Postgres::start(dir.path());
+    let (app, base) = serve(db.forge(), dir.path());
+    let owner = super::GitAccount::create(&db, dir.path(), &base, "owner");
+    let api = super::Api::new(&base, &owner);
+    let (collection, path) = private_snippet(api);
+    let first = api.get(&path);
+    let second = api.post(&collection,json!({"title":"second","visibility":"private","files":[{"file_path":"a.txt","content":"more"}]}));
+    let check = |base: &str| {
+        let api = super::Api::new(base, &owner);
+        let page = |size| {
+            let url = format!("{collection}?per_page={size}");
+            let (status, headers, body) = super::request_with_headers(
+                base,
+                &url,
+                &["--header", &owner.private],
+                &dir.path().join("headers"),
+            );
+            assert_eq!(status, 200);
+            let rows = serde_json::from_str::<Value>(&body).expect("snippet list");
+            assert_eq!(rows.as_array().map(Vec::len), Some(2));
+            assert_eq!(rows[0]["id"], second["id"]);
+            assert_eq!(rows[1]["id"], first["id"]);
+            let paging = headers
+                .lines()
+                .map(str::to_ascii_lowercase)
+                .filter(|field| {
+                    [
+                        "x-page:",
+                        "x-per-page:",
+                        "x-next-page:",
+                        "x-prev-page:",
+                        "x-total:",
+                        "x-total-pages:",
+                        "link:",
+                    ]
+                    .iter()
+                    .any(|key| field.starts_with(key))
+                })
+                .collect::<Vec<_>>();
+            assert!(paging.iter().any(|field| field == "x-per-page: 100"));
+            assert!(paging.iter().any(|field| field == "x-total: 2"));
+            (rows, paging)
+        };
+        assert_eq!(page(101), page(100));
+        assert_eq!(
+            api.get(&format!("{collection}?page=2&per_page=1"))[0]["id"],
+            first["id"]
+        );
+        for size in ["0", "-1"] {
+            api.expect("GET", &format!("{collection}?per_page={size}"), None, 400);
+        }
+    };
+    check(&base);
+    drop(app);
+    let (_app, base) = serve(db.forge(), dir.path());
+    check(&base);
+}
