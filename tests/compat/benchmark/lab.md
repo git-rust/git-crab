@@ -56,9 +56,26 @@ The private `runs.ce.runtime` and `runs.rust.runtime` records in `db_swap/result
 include the observed PostgreSQL version number, encoding, collation, character type,
 timezone and installed extension versions. Each database must have a projects table and
 nonempty migration history. Rails supplies the count and latest version. SQLx also
-requires every migration to have succeeded. These checks do not compare migration
-checksums. Phase B and C reuse the exchanged stores and make no new origin claims.
-The supervisor checks both runtime records before accepting a passing report.
+requires every migration to have succeeded with a 48-byte checksum.
+Phase B and C reuse the exchanged stores and make no new origin claims.
+
+Before allocating the pair, the supervisor reads the selected commit's migration
+blobs and computes `sqlx_sha256`. Each line contains the decimal version, a colon
+and the lowercase SHA-384 of the SQL file. Lines use numeric order and one LF
+between records. The SHA-256 covers these bytes without a final newline. Gaps in
+the source versions do not create synthetic records. PostgreSQL computes the same
+digest from the installed history in the query that reads the count and latest
+version. A missing or different pin stops the supervised native probe before
+workload tokens and calls. The supervisor also recomputes the digest from Git
+during evidence review. This does not check CE migration contents or attest
+that the executable was built from the declared source.
+
+Run the PostgreSQL controls on a disposable host with local PG tools.
+
+```sh
+python3 -B scripts/compat.py run compat.db_swap.test_runtime_probe --timeout 90
+GITCRAB_SCHEMA_TEST=1 python3 -B tests/compat/benchmark/test_schema_pg.py
+```
 
 ## Read the result
 

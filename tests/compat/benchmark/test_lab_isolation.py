@@ -30,7 +30,7 @@ class Isolation(fixture.Laboratory):
         clients = dict(python="3.12.0", git="2.40", docker="27.0", postgres="17.1",
                        pg_dump="17.1", psql="17.1", ruby="3.3", json_schemer="2.4.0")
         facts = dict(gitcrab=fixture.REV, binary_sha256=fixture.CID, arch="x86_64", locale="C",
-                     timezone="UTC", clients=clients, migrations=3, migrations_tree="c"*40,
+                     timezone="UTC", clients=clients, migrations=3, sqlx_sha256="e"*64, migrations_tree="c"*40,
                      validator="d"*40, image_id=lab.DIGEST, available_memory=driver.MIN_MEMORY,
                      free_scratch=driver.MIN_DISK, free_docker=driver.MIN_DISK, memory_shortfall=0,
                      scratch_shortfall=0, docker_shortfall=0)
@@ -144,6 +144,21 @@ class Isolation(fixture.Laboratory):
             path.write_bytes(ledger.encode(raw))
             compare.report(raw, path.parent)
             self.args_cli[self.hashes[i]] = receipt(root)
+        self.audit()
+
+    def test_reissued_matching_receipts_cannot_substitute_a_different_sqlx_history(self):
+        for i, root in enumerate(self.roots):
+            preflight = root / "preflight.json"
+            metadata = ledger.decode(preflight.read_bytes())
+            metadata["facts"]["sqlx_sha256"] = "0"*64
+            preflight.write_bytes(ledger.encode(metadata))
+            if i != 2:
+                path = root / "db_swap/results.json"
+                raw = ledger.decode(path.read_bytes())
+                raw["runs"]["rust"]["runtime"]["postgres"]["sqlx_sha256"] = "0"*64
+                path.write_bytes(ledger.encode(raw))
+                compare.report(raw, path.parent)
+            self.args_cli[self.hashes[i]] = receipt(root, i == 2)
         self.audit()
 
     def test_every_run_must_independently_meet_capacity_with_no_blockers(self):

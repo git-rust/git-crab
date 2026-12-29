@@ -60,6 +60,7 @@ def preflight(args, raw):
     expected = dict(gitcrab=args.candidate, binary_sha256=args.binary_sha256, arch="x86_64", locale="C",
                     timezone="UTC", image_id=driver.lab.DIGEST, clients=clients, migrations=facts["migrations"],
                     migrations_tree=facts["migrations_tree"], validator=facts["validator"],
+                    sqlx_sha256=driver.sqlx_digest(args.candidate),
                     scratch_shortfall=0, memory_shortfall=0, docker_shortfall=0)
     ledger.require(ledger.encode(facts) == ledger.encode(expected), "preflight mismatch")
     return facts

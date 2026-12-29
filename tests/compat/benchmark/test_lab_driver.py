@@ -42,7 +42,9 @@ class Laboratory(unittest.TestCase):
         self.enterContext(patch.object(driver, "check_capacity", return_value=None))
         self.enterContext(patch.object(driver, "check_runtime", return_value=None))
         self.enterContext(patch.object(driver, "check_engine", return_value=None))
-        self.sources = self.enterContext(patch.object(driver, "check_sources", return_value=None))
+        self.enterContext(patch.object(driver, "sqlx_digest", return_value="e"*64))
+        self.sources = self.enterContext(patch.object(driver, "check_sources",
+                                         side_effect=lambda args, env, facts: facts.update(sqlx_sha256="e"*64)))
 
     def engine(self, command, *args, **kwargs):
         if command == "run":
@@ -79,6 +81,7 @@ class Laboratory(unittest.TestCase):
         self.assertNotIn("HTTPS_PROXY", env)
         self.assertNotIn("PGPASSWORD", env)
         self.assertEqual(env["DOCKER_HOST"], driver.LOCAL)
+        self.assertEqual(env["SWAP_SQLX_SHA256"], "e"*64)
         evidence = Path(command[command.index("--out") + 1])
         evidence.mkdir(mode=0o700)
         with patch.dict(os.environ, env, clear=True), self.lab.clean():
@@ -242,7 +245,7 @@ class Fixture(Laboratory):
                     self.assertIn("incomplete_evidence", status["blockers"])
 
     def test_passing_report_requires_both_origin_probes(self):
-        for mutation in ("omit", "swap", "worker"):
+        for mutation in ("omit", "swap", "worker", "history"):
             def edited(*args):
                 self.child(*args)
                 path = self.out / "db_swap" / "results.json"
@@ -250,6 +253,8 @@ class Fixture(Laboratory):
                 runs = raw["runs"]
                 if mutation == "omit":
                     del runs["rust"]["runtime"]
+                elif mutation == "history":
+                    runs["rust"]["runtime"]["postgres"]["sqlx_sha256"] = "1"*64
                 elif mutation == "swap":
                     runs["rust"]["runtime"] = runs["ce"]["runtime"]
                 else:
@@ -507,7 +512,8 @@ class Preflight(unittest.TestCase):
                 file.parent.mkdir(parents=True)
                 file.touch()
             with (patch.object(driver, "ROOT", root), patch.object(os, "access", return_value=True),
-                  patch.object(driver, "digest", return_value=CID)):
+                  patch.object(driver, "digest", return_value=CID),
+                  patch.object(driver, "sqlx_digest", return_value="e"*64)):
                 sequence = [REV, "", "blob\tmigrations/example.sql", REV, lab.PIN, ""]
                 self.probe.side_effect = sequence
                 self.assertEqual(driver.check_sources(args, {}, {}), "ce_revision_or_schemas")
