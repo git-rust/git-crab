@@ -831,6 +831,8 @@ impl ProjectObject {
 
 #[derive(SimpleObject)]
 struct ProjectPermissions {
+    read_project: bool,
+    admin_project: bool,
     create_snippet: bool,
     create_issue: bool,
     push_code: bool,
@@ -1562,6 +1564,9 @@ impl ProjectObject {
             false
         };
         Ok(ProjectPermissions {
+            read_project: true,
+            admin_project: writable
+                && level.is_some_and(|level| level >= i32::from(Permission::Maintain.level())),
             create_snippet,
             create_issue,
             push_code: writable

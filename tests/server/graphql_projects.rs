@@ -700,3 +700,84 @@ fn projects_sort_is_private_to_the_user_and_distinguishes_omission_from_null() {
     );
     assert_eq!(read(&reader), initial);
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn direct_project_members_can_read_group_paths_without_admin_rights() {
+    use super::deploy_keys::{api, auth_for};
+    let root = tempfile::tempdir().expect("temporary server directory");
+    let db = Postgres::start(root.path());
+    let owner = auth_for(&db, "groupowner");
+    let reporter = auth_for(&db, "directreporter");
+    let (_app, base) = serve(db.forge(), root.path());
+    let group = api(
+        &base,
+        "/api/v4/groups",
+        &owner,
+        "POST",
+        Some(json!({
+            "name":"Root Team", "path":"root-team","visibility":"private"
+        })),
+        201,
+    );
+    let project = api(
+        &base,
+        "/api/v4/projects",
+        &owner,
+        "POST",
+        Some(json!({
+            "name":"sample","namespace_id":group["id"], "visibility":"private"
+        })),
+        201,
+    );
+    let lookup = |actor| {
+        let reply = api(
+            &base,
+            "/api/graphql",
+            actor,
+            "POST",
+            Some(json!({"query":r#"{
+            project(fullPath:"root-team/sample") { userPermissions { readProject adminProject } }
+            namespace(fullPath:"root-team") { name path fullPath }
+            group(fullPath:"root-team") { name path fullPath }
+        }"#})),
+            200,
+        );
+        assert!(reply.get("errors").is_none(), "{reply}");
+        reply["data"].clone()
+    };
+    let hidden = json!({"project":null,"namespace":null,"group":null});
+    assert_eq!(lookup(&reporter), hidden);
+    let user = api(&base, "/api/v4/user", &reporter, "GET", None, 200);
+    let members = format!("/api/v4/projects/{}/members", project["id"]);
+    api(
+        &base,
+        &members,
+        &owner,
+        "POST",
+        Some(json!({"user_id":user["id"],"access_level":20})),
+        201,
+    );
+    for (actor, admin) in [(&owner, true), (&reporter, false)] {
+        let data = lookup(actor);
+        assert_eq!(
+            data["project"]["userPermissions"],
+            json!({"readProject":true,"adminProject":admin})
+        );
+        for field in ["namespace", "group"] {
+            assert_eq!(
+                data[field],
+                json!({"name":"Root Team","path":"root-team","fullPath":"root-team"})
+            );
+        }
+    }
+    api(
+        &base,
+        &format!("{members}/{}", user["id"]),
+        &owner,
+        "DELETE",
+        None,
+        204,
+    );
+    assert_eq!(lookup(&reporter), hidden);
+}
