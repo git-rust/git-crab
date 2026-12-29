@@ -16,3 +16,5 @@
 2c9000950f759c85ab244354e40e6690456f7dbe:tests/server/import_accounts.rs:discord-client-id:144
 # SHA-256 of GitLab FOSS lib/api/api.rb at 1d622aeef067af01274e9569ac3760c8c15c7e1d.
 5991ecd26baf08e858bdbf10eab630332f7cca36:tests/compat/benchmark/rest_templates.py:generic-api-key:41
+# SHA-256 of GitLab FOSS doc/api/openapi/openapi_v3.yaml at 1d622aeef067af01274e9569ac3760c8c15c7e1d.
+c25a64d837b7fbd7ca69c04c9e452081f9b12b05:tests/compat/benchmark/rest_integration_validation.py:generic-api-key:19
