@@ -39,7 +39,7 @@ class ContractScope(unittest.TestCase):
                          {"seed": 58, "replay": 50})
         self.assertEqual({kind: len(keys) for kind, keys in scope.catalog().items()},
                          {"rest": 1544, "graphql_operations": 991, "graphql_roots": 953,
-                          "qa": 368, "page_entry": 358, "web_state": 145})
+                          "qa": 368, "page_entry": 358, "web_state": 147})
 
     def test_inventory_and_multiple_roles(self):
         for name in ("ce", "rust"):
