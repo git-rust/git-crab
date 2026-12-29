@@ -6,8 +6,8 @@ cd "$FBASE"
 fresh=false
 if [[ $# == 1 && $1 == --seed-pair ]]; then
     [[ ${E8_LAB_SLOT:-} == "$E7_LABEL" && ! -e version && -s admin.hdr ]]
-    [[ $CE_REVERSE_URL == http://127.0.0.1:3457 && $(docker port "$CE_REVERSE_CONTAINER" 8080/tcp) == 127.0.0.1:3457 ]]
-    docker exec "$CE_REVERSE_CONTAINER" test -s "/var/opt/gitlab/$e8_original/db.oid"
+    [[ $CE_REVERSE_URL == http://127.0.0.1:3457 ]]
+    require_parked_slot
     [[ $(target_sql -c 'SELECT count(*) FROM projects') == 0 ]]
     if [[ ! -s users.json ]]; then
         fresh=true

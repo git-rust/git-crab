@@ -30,7 +30,6 @@ cat >> "$root/env.sh" <<'STUB'
 docker() {
     case "$*" in
         'port model 8080/tcp') echo 127.0.0.1:3457 ;;
-        'exec model test -s /var/opt/gitlab/e8_e712345678_original/db.oid') return 0 ;;
         'exec model cat /var/opt/gitlab/e8_e712345678_original/db.oid') cat "$PGHOST/db.oid" ;;
         *) return 2 ;;
     esac
@@ -85,15 +84,18 @@ for mode in seed reverse; do
         if run >"$root/stdout" 2>"$root/error"; then echo "Accepted $1 on $mode" >&2; exit 1; fi
         [[ $(db -c 'SELECT count(*) FROM users') == "$before" && ! -e $FBASE/writes ]]
     }
-    if [[ $mode == reverse ]]; then
+    if [[ $mode == seed ]]; then
         db -c 'CREATE DATABASE e8_e712345678_original_gitlab ALLOW_CONNECTIONS false' \
             -c 'CREATE DATABASE e8_e712345678_original_registry ALLOW_CONNECTIONS false'
-        printf 'gitlabhq_production|1\nregistry|2\n' >"$root/db.oid"
-        reject 'mismatched database identities'
-        [[ ! -e $FBASE/version && ! -e $FBASE/owner.password ]]
-        db -c "SELECT CASE WHEN datname='e8_e712345678_original_registry' THEN 'registry' ELSE 'gitlabhq_production' END,oid
-            FROM pg_database WHERE datname IN ('e8_e712345678_original_gitlab','e8_e712345678_original_registry') ORDER BY 1" >"$root/db.oid"
     fi
+    printf 'gitlabhq_production|1\nregistry|2\n' >"$root/db.oid"
+    reject 'mismatched database identities'
+    [[ ! -e $FBASE/version && ! -e $FBASE/owner.password ]]
+    db -c "SELECT CASE WHEN datname='e8_e712345678_original_registry' THEN 'registry' ELSE 'gitlabhq_production' END,oid
+        FROM pg_database WHERE datname IN ('e8_e712345678_original_gitlab','e8_e712345678_original_registry') ORDER BY 1" >"$root/db.oid"
+    db -c 'ALTER DATABASE e8_e712345678_original_registry ALLOW_CONNECTIONS true'
+    reject 'an unfenced parked database'
+    db -c 'ALTER DATABASE e8_e712345678_original_registry ALLOW_CONNECTIONS false'
     db -c "INSERT INTO users(username) VALUES('unrelated')"
     reject 'pre-existing CE human'
     db -c "DELETE FROM users WHERE username='unrelated'"
