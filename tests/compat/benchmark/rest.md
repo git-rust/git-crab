@@ -617,3 +617,32 @@ Pin both schema files to detect upstream changes. The fixture's shape
 verdict checks the entity fields. It does not certify conformance to those
 generic schemas. Verify the order, conflict messages, links and each
 role against live CE before assigning any paired credit.
+
+## Personal and project snippets
+
+Use `--snippet-files` in both `rest_local.py` and `rest_tag_bindings.py`.
+Run `python3 -B scripts/compat.py run compat.benchmark.test_rest_snippets --timeout 90`
+for offline controls. Work only on the disposable local fixture.
+
+Give three snippets the same title. Keep one public personal snippet,
+one private personal snippet and one private project snippet. Check
+creation by different authors, rejection of missing files, edit and
+delete permissions, repeated deletion and a moved nested file. Compare
+the exact UTF-8 bytes including the last newline. Check the original and
+moved paths, the first blob, an absent ref and both project and global
+lookups. Verify clone and file URLs against the local origin. The public
+SSH port in the responses is fixed for the restart comparison. The actual
+listener still uses an ephemeral port.
+
+Read each visible page and the first empty page as the owner, Reporter
+and outsider. Probe anonymous access separately. Repeat 85 reads after
+restarting the process. A successful response for another snippet must
+still fail the case and its route. Only projected checks leave the fixture.
+
+The CE `BasicSnippet` entity exposes HTTP and SSH repository URLs. The
+pinned `public_api/v4/snippets.json` array schema forbids extra fields
+and omits these URLs. Its author avatar field also requires a string.
+The driver checks the entity with both URLs and permits a null avatar
+on this isolated fixture. Check the array schema independently and retain
+the differences. Verify all responses, pagination and URL expectations
+on running CE before assigning compatibility credit.
