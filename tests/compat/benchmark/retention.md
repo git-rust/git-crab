@@ -1,6 +1,12 @@
 # R02 offline publication retention
 
-Use this check for a single [sanitized HTTP report](publication.md) without serial or historical supplements. It verifies the complete directory against a fresh reconstruction from the private [ledger](ledger.md) and [scope](inventory.md). Only the publisher's expected report members can appear. Keep the separate manifest and trusted receipts outside the report. The tool does not upload, delete, extend retention, edit workflows or confer release authority.
+Use this check for a single [sanitized HTTP report](publication.md), optionally
+with serial performance evidence. Historical comparisons are outside this
+profile. The check reconstructs the complete directory from the private
+[ledger](ledger.md), [scope](inventory.md) and any pinned trials. Only the
+publisher's expected report members can appear. Keep the separate manifest
+and trusted receipts outside the report. The tool does not upload, delete,
+extend retention, edit workflows or confer release authority.
 
 ## Inputs from the controlling job
 
@@ -28,7 +34,48 @@ Record the returned `manifest_sha256` in the controlling job before distributing
 check_http_artifact verify --manifest-sha256 "$TRUSTED_MANIFEST_SHA256"
 ```
 
-Exit 0 confirms a current, reproducible artifact. A current report can describe blocked or failed comparisons. The tool always reports `release=false`. Missing evidence, an expired interval, mixed receipts or unrecognized public files give exit 2. A stale report and its own authentic manifest still fail against a different current attempt, even if both use the same source revision. Digest checks rely on trusted external custody of the expected values.
+For HTTP-only `retention.py`, exit 0 confirms a current, reproducible artifact.
+A current report can describe blocked or failed comparisons. The tool always
+reports `release=false`. Missing evidence, an expired interval, mixed receipts
+or unrecognized public files give exit 2. A stale report and its own authentic
+manifest still fail against a different current attempt, even if both use
+the same source revision. Digest checks rely on trusted external custody
+of the expected values.
+
+## Retain serial performance alongside HTTP
+
+When the plan requires [paired serial trials](publication.md#attach-serial-performance-evidence),
+use the original A, B and C plan lock from before collection and the trial
+receipt recorded independently at completion. Run the measurements on the
+dedicated worker. The offline checks only replay recorded samples.
+
+```bash
+serial=(--serial "$SERIES" --serial-lock "$PRECOMMIT" --serial-receipt "$TRIAL_RECEIPT")
+check_http_artifact issue "${serial[@]}"
+check_http_artifact verify "${serial[@]}" --manifest-sha256 "$TRUSTED_MANIFEST_SHA256"
+```
+
+For `shard_retention.py`, append `common+=("${serial[@]}")` after defining
+`common` below. Supply all three options on every issue, verify and
+verify-store command. Keep the series private. The public directory and
+ZIP gain one member, `performance.csv`. The Markdown and JSON summaries
+also include the recomputed budget and any blocked legs.
+
+The version 2 retention manifest binds both serial digests and keeps the
+HTTP and serial decisions separate. Its digest is covered by the shard
+index regardless of collector mode. The index version still describes
+the collector. Omitting all three options retains the seven-file HTTP-only
+format with a version 1 manifest. It cannot verify an eight-file report.
+
+For the combined profile, require `scope=http-with-serial`, `current=true`,
+`compatible=true` and `serial_budget_met=true` for exit 0. A blocked leg,
+budget miss or HTTP difference remains visible with exit 1, including
+after a successful store check. A missing shard still has its own
+diagnostic. Exit 2 rejects incomplete pins, changed measurements, a
+different host or a series from a previous attempt. Retain the original
+manifest or index digest outside the bundle. Recomputing all trusted
+inputs from a replacement would lose the original attempt binding.
+Both `capacity_verified` and `release` remain false.
 
 ## Retain a complete HTTP shard delivery
 
@@ -115,10 +162,11 @@ python3 -B scripts/compat.py run compat.benchmark.test_shard_retention --timeout
   private `ledger/` must contain exactly the expected events and primary
   observation files. Every supplied event and body must match a retained
   observation in canonical shard order.
-* Only the seven files in `report/` are sanitized. The check regenerates
-  them from the ledger, inventory and rules. The separate `retention.json`
+* Only the files in `report/` are sanitized. The check regenerates them
+  from the ledger, inventory, rules and any pinned trials. The separate `retention.json`
   can also be verified with the standard HTTP command above.
-* Exit 0 requires a current publication and a positive HTTP decision.
+* Exit 0 requires a current publication, a positive HTTP decision and
+  a successful serial budget when requested.
   Exit 1 with `current=true` retains a negative or blocked decision.
   Exit 1 with `current=false` and `missing` lists each absent case alias,
   wave, expected observation count and absent direct prerequisites. Map
@@ -164,8 +212,8 @@ snapshot for each check. No mode contacts GitHub or grants release approval.
 
 Use `verify-store` for a report uploaded as a flat ZIP by a workflow in the
 same repository, with the candidate revision as its head. Store only the
-seven generated public files at the archive root. Keep the report manifest
-and the private ledger outside it.
+generated public files at the archive root. Keep the report manifest,
+the private ledger and any raw performance samples outside it.
 
 Record the repository ID, workflow run ID, head revision, artifact ID, name
 and archive SHA-256 from the trusted publishing job. Keep a distinct artifact
@@ -199,9 +247,17 @@ or release readiness.
 
 ```sh
 python3 -B scripts/compat.py run compat.benchmark.test_retention --timeout 90
+python3 -B scripts/compat.py run compat.benchmark.test_shard_retention --timeout 90
 ```
 
-These synthetic tests exercise a successful round trip, a prior matching report substituted for a current difference, both time boundaries, expiry during reconstruction, clock and policy changes, a missing primary observation, missing and extra public files, altered content and indirect manifest paths. The artifact store's actual retention and deletion behavior still require separate CI verification.
+These tests build local reports and ZIP files from synthetic observations.
+Controls cover both time boundaries, expiry during reconstruction, clock
+and policy changes, a missing primary observation, changed public files
+and indirect manifest paths. The serial controls substitute an older
+successful series for a blocked retry, change a trial host and remove
+`performance.csv` from the ZIP. Each fails after recomputing the local
+digest. These checks use simulated store metadata. Actual retention and
+deletion still require separate CI verification.
 
 ## Check the Actions attempt for a sharded artifact
 

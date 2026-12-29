@@ -18,6 +18,7 @@ import shard_retention as tool
 import shards
 import shard_watch
 import test_publication
+import test_reproduce
 import test_retention
 
 
@@ -393,6 +394,56 @@ class ShardRetention(unittest.TestCase):
         result = self.execute(self.store(args), 1, receipt=receipt, now=1500, stored=True)
         self.assertTrue(result["collector_verified"])
         self.assertFalse(result["compatible"])
+
+    def test_watched_serial_success_cannot_cover_a_new_attempt(self):
+        args = self.collect()
+        serial = test_reproduce.series(ingest.read(args["run"]), args["scope"], memory=10, count=400)
+        current = args | serial
+        issued = self.execute(current)
+        self.assertTrue(issued["collector_verified"])
+        self.assertTrue(issued["serial_budget_met"])
+        self.assertFalse(issued["capacity_verified"])
+        receipt = issued["index_sha256"]
+        replay = self.execute(self.store(current), receipt=receipt, stored=True)
+        self.assertTrue(replay["serial_budget_met"])
+        self.execute(args, 2, receipt=receipt)
+        for key in serial:
+            with self.subTest(omitted=key), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as failure:
+                self.execute({k: v for k, v in current.items() if k != key}, receipt=receipt)
+            self.assertEqual(failure.exception.code, 2)
+        retry = self.collect(attempt="next-run")
+        self.execute(retry | serial, 2)
+        self.assertFalse(retry["out"].exists())
+        blocked = test_reproduce.series(ingest.read(retry["run"]), retry["scope"], memory=10, count=400, block="C")
+        original = self.execute(retry | blocked, 1)
+        stale = ingest.read(serial["serial"])
+        stale["lock"] = blocked["serial_lock"]
+        blocked["serial"].write_bytes(ledger.encode(stale))
+        blocked["serial_receipt"] = ledger.digest(blocked["serial"].read_bytes())
+        self.execute(retry | blocked, 2, receipt=original["index_sha256"])
+
+    def test_blocked_serial_leg_stays_negative_despite_green_http_and_store(self):
+        args = self.prepare()
+        serial = test_reproduce.series(ingest.read(args["run"]), args["scope"], memory=12, block="B")
+        args.update(serial)
+        issued = self.execute(args, 1)
+        result = self.execute(self.store(args), 1, receipt=issued["index_sha256"], stored=True)
+        self.assertTrue(result["compatible"])
+        self.assertFalse(result["serial_budget_met"])
+        self.assertFalse(result["capacity_verified"])
+        summary = ingest.read(args["out"] / "report/summary.json")
+        self.assertEqual(summary["performance"]["legs"]["B"]["blockers"], ["transfer_failed"])
+
+    def test_rehashed_mixed_serial_environment_never_issues_an_index(self):
+        args = self.prepare()
+        serial = test_reproduce.series(ingest.read(args["run"]), args["scope"], memory=10)
+        path = serial["serial"]
+        data = ingest.read(path)
+        data["results"]["C"][0]["environment"]["host"] = "9"*64
+        path.write_bytes(ledger.encode(data))
+        serial["serial_receipt"] = ledger.digest(path.read_bytes())
+        self.execute(args | serial, 2)
+        self.assertFalse(args["out"].exists())
 
     def test_missing_collected_delivery_retains_diagnostics(self):
         args = self.collect()
