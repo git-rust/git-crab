@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import sys
 
+import capacity_export
 import inventory_evidence
 import ledger
 import publication
@@ -75,6 +76,8 @@ def markdown(summary):
         lines.append("See [per-leg resource deltas](http/performance.csv).")
     if "history" in http:
         lines.append("See [historical comparisons](http/history.csv).")
+    if "capacity" in summary:
+        lines.extend(capacity_export.markdown(summary["capacity"]))
     if "inventory" in summary:
         totals = summary["inventory"]["totals"]
         lines.extend(["", "## Source inventory", "",
@@ -121,6 +124,10 @@ def rebuild(args):
                 and swap["supported_subset_current"])
     if args.inventory:
         groups["inventory"] = inventory_evidence.rebuild(args.scope, args.ledger, groups["http"])
+    capacity = capacity_export.rebuild(args)
+    if capacity is not None:
+        workload, groups["capacity"] = capacity
+        complete = complete and workload["status"] == "consistent"
     artifacts = {folder + "/" + name: ledger.digest(body)
                  for folder, files in groups.items() for name, body in files.items()}
     table = transfers(swap)
@@ -138,6 +145,8 @@ def rebuild(args):
         summary.update(version=2, recovery=recovery, supported_subset_current=complete)
         root["recovery.csv"] = recovery_table(recovery)
         artifacts["recovery.csv"] = ledger.digest(root["recovery.csv"])
+    if capacity is not None:
+        summary.update(version=3, capacity=workload)
     root.update({"compat_report.md": markdown(summary), "summary.json": ledger.encode(summary)})
     return root, groups, complete
 
@@ -167,6 +176,10 @@ def main(argv=None):
     cli.add_argument("--swap-receipt", required=True)
     cli.add_argument("--recovery", type=Path, help="private synthetic D07 record")
     cli.add_argument("--recovery-receipt")
+    cli.add_argument("--capacity-plan", type=Path, help="frozen E8 v1 comparison plan")
+    cli.add_argument("--capacity-lock")
+    cli.add_argument("--capacity-series", type=Path, help="private raw E8 trial directory")
+    cli.add_argument("--capacity-receipt", help="independently retained SHA-256 of the E8 trial index")
     for key in rollback_budgets.LIMITS:
         cli.add_argument("--" + key + "-ns", type=int)
     args = cli.parse_args(argv)
@@ -182,7 +195,7 @@ def main(argv=None):
         verify(args.out, root, groups)
         print(json.dumps(dict(verified=True, complete=complete, release=False)))
         return 0 if complete else 1
-    except (OSError, KeyError, TypeError, ValueError, IndexError, AttributeError):
+    except (OSError, KeyError, TypeError, ValueError, IndexError, AttributeError, ArithmeticError, RuntimeError):
         print(json.dumps(dict(verified=False, complete=False, release=False)))
         return 2
 

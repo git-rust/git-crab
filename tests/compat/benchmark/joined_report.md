@@ -127,3 +127,45 @@ times unverified. Any unset, exceeded or blocked requested control
 prevents exit 0. These measurements describe only a separate synthetic
 PostgreSQL and Git exercise. They cannot fill the B or C transfer cells,
 change HTTP scores, certify application rollback or grant release approval.
+
+## Reconcile a repeated E8 capacity series
+
+Keep the [E8 v1 plan, precommitted lock, private trial directory and index
+receipt](capacity_pairs.md) separately from the serial HTTP trials. The
+`after` revision and executable digest must both match the requested HTTP
+build. The collection context binds the E8 host and workload separately.
+A shared build does not imply a shared environment, data set or attempt.
+
+```bash
+check_transfer_evidence write --capacity-plan "$E8_PLAN" --capacity-lock "$E8_LOCK" \
+  --capacity-series "$E8_SERIES" --capacity-receipt "$E8_INDEX_SHA256"
+check_transfer_evidence verify --capacity-plan "$E8_PLAN" --capacity-lock "$E8_LOCK" \
+  --capacity-series "$E8_SERIES" --capacity-receipt "$E8_INDEX_SHA256"
+python3 -B scripts/compat.py run compat.benchmark.test_joined_capacity --timeout 90
+```
+
+With all four inputs the joined summary uses version 3. Both commands replay
+every scheduled trial from its pinned files. The `capacity` summary retains the
+plan, receipt, comparison status, blockers and per-build recovery bounds.
+The CSV files below remain separate from `http/performance.csv`, `transfer.csv`
+and the optional D07 `recovery.csv`.
+
+* `capacity/attempts.csv` lists each slot, including failed attempts. Read and
+  write times in milliseconds start at the E8 write fence. The downtime
+  target applies to the time to verified writes. Rollback is a separate
+  duration. The E8 round B workload spans both transfer directions in the
+  declared mode, so these numbers cannot fill DB Swap's B or C cells.
+* `capacity/metrics.csv` gives medians, exact paired deltas, relative changes
+  in percent and loss counts for CE against each build and before against
+  after. The metric name identifies the round, operation or resource window
+  and unit. A blank change denotes an undefined percentage. Inspect the
+  inconclusive flag for sparse percentiles and unstable series.
+* `capacity/pairs.csv` preserves the exact baseline and candidate values per
+  pair, including fractions. A median of zero can hide one losing pair.
+
+A recorded failed attempt retains the other slot timings and suppresses both
+comparison tables and aggregate recovery bounds. An inconclusive or regressed
+series prevents exit 0. A missing slot, an incomplete set of options or a
+different build is invalid and returns 2. A consistent series cannot satisfy
+a missing serial budget, change HTTP votes or establish capacity, rollback,
+conversion or release readiness.
