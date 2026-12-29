@@ -69,8 +69,50 @@ class Workers(unittest.TestCase):
         self.fetch.side_effect = [dict(processes=[]), self.ce]
         self.assertEqual(self.read("ce", None), worker_receipt("ce"))
         self.pause.assert_called_once()
-        starting = dict(self.rust, queues=self.rust["queues"] | {"push": dict(state="starting")})
-        self.fetch.side_effect = [starting, self.rust]
+        self.fetch.side_effect = [self.starting(), self.rust]
+        self.assertEqual(self.read("rust", None), worker_receipt("rust"))
+
+    def starting(self):
+        queues = self.rust["queues"]
+        push = dict(queues["push"], state="starting", last_success_unix_seconds=None)
+        return dict(self.rust, queues=queues | {"push": push})
+
+    def test_starting_queue_cannot_hide_a_bad_snapshot_until_the_next_poll(self):
+        for queue, edits in (("push", dict(cycle_errors=1)), ("push", dict(truncated=True)),
+                             ("push", dict(last_success_unix_seconds=1998)), ("mail", dict(state="stalled")),
+                             ("mail", dict(cycle_errors=1)), ("mail", dict(last_success_unix_seconds=1939)),
+                             ("mail", dict(last_success_unix_seconds=2001))):
+            self.fetch.reset_mock()
+            starting = self.starting()
+            starting["queues"][queue] = starting["queues"][queue] | edits
+            self.fetch.side_effect = [starting, self.rust]
+            with self.subTest(queue=queue, edits=edits), self.assertRaises(ValueError):
+                self.read("rust", None)
+            self.fetch.assert_called_once()
+        self.pause.assert_not_called()
+
+    def test_starting_queue_requires_current_sample_and_lease(self):
+        incomplete = self.starting()
+        del incomplete["queues"]["push"]["last_success_unix_seconds"]
+        self.fetch.side_effect = [incomplete, self.rust]
+        with self.assertRaises(ValueError):
+            self.read("rust", None)
+        for edits in (dict(sampled_at_unix_seconds=2002), dict(lease_last_success_unix_seconds=1969),
+                      dict(lease_last_success_unix_seconds=2001)):
+            self.fetch.side_effect = [self.starting() | edits, self.rust]
+            with self.subTest(edits=edits), self.assertRaises(ValueError):
+                self.read("rust", None)
+        self.pause.assert_not_called()
+
+    def test_interrupt_during_startup_retry_releases_alarm_before_next_probe(self):
+        previous = signal.getsignal(signal.SIGALRM)
+        self.fetch.side_effect = [self.starting(), self.rust]
+        self.pause.side_effect = KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            self.read("rust", None)
+        self.fetch.assert_called_once()
+        self.assertEqual(signal.getsignal(signal.SIGALRM), previous)
+        self.assertEqual(signal.getitimer(signal.ITIMER_REAL), (0, 0))
         self.assertEqual(self.read("rust", None), worker_receipt("rust"))
 
     def test_expired_probe_cannot_become_ready(self):

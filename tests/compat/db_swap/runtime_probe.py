@@ -107,10 +107,15 @@ def verify_workers(summary, origin):
             raise ValueError("no usable Sidekiq capacity")
         return
     if (origin != "rust" or summary.keys() != {"sample_age", "lease_age", "heartbeats"}
-            or type(summary["sample_age"]) is not int or not 0 <= summary["sample_age"] <= 5
-            or type(summary["lease_age"]) is not int or not 0 <= summary["lease_age"] <= 30
             or not isinstance(summary["heartbeats"], dict) or summary["heartbeats"].keys() != GRACE.keys()):
         raise ValueError("invalid GitCrab worker sample")
+    _verify_ages(summary)
+
+
+def _verify_ages(summary):
+    if (type(summary["sample_age"]) is not int or not 0 <= summary["sample_age"] <= 5
+            or type(summary["lease_age"]) is not int or not 0 <= summary["lease_age"] <= 30):
+        raise ValueError("invalid GitCrab worker clock")
     for queue, age in summary["heartbeats"].items():
         if age is None and queue == "registry_cleanup":
             continue
@@ -150,20 +155,25 @@ def heartbeats(data):
         raise ValueError("invalid GitCrab worker snapshot")
     ages = {}
     for name, row in queues.items():
-        if not isinstance(row, dict):
+        if not isinstance(row, dict) or "last_success_unix_seconds" not in row:
             raise ValueError("invalid queue data")
-        state, last = row.get("state"), row.get("last_success_unix_seconds")
-        if state == "starting":
-            return None
+        state, last = row.get("state"), row["last_success_unix_seconds"]
         if type(row.get("cycle_errors")) is not int or row["cycle_errors"] != 0 or row.get("truncated") is not False:
             raise ValueError("unhealthy worker cycle")
+        if state == "starting" and last is None:
+            continue
         if state == "disabled" and name == "registry_cleanup" and last is None:
             ages[name] = None
         elif state in ("idle", "running", "pending") and type(last) is int:
             ages[name] = sample - last
         else:
             raise ValueError("unhealthy GitCrab worker")
-    return dict(sample_age=int(time.time()) - sample, lease_age=sample - lease, heartbeats=ages)
+    summary = dict(sample_age=int(time.time()) - sample, lease_age=sample - lease, heartbeats=ages)
+    if ages.keys() != queues.keys():
+        # A starting queue permits another poll only after checking the rest of this snapshot.
+        _verify_ages(summary)
+        return None
+    return summary
 
 
 def workers(base, origin, admin):

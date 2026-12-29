@@ -13,6 +13,7 @@ satisfy this check. Preserve them separately.
 
 ```sh
 python3 -B scripts/compat.py run compat.benchmark.test_lab_driver --timeout 90
+python3 -B scripts/compat.py run compat.db_swap.test_runtime_probe --timeout 90
 python3 -B scripts/compat.py run compat.benchmark.test_lab_isolation --timeout 90
 ```
 
@@ -63,10 +64,21 @@ memory and free scratch and Docker space can vary, each above or at its minimum.
 Both completed runs must report four distinct PostgreSQL system identifier
 digests across the two pairs. The interrupted run stops before readiness.
 Older captures without database digests cannot establish this property.
-The comparison removes only the checked identifier from each origin's
-metadata. All remaining runtime fields must agree between runs, including locale,
-services, extensions and migrations. Native history length must match the source
-count. The two direct verdicts can differ. The summary retains each leg.
+
+The `runtime_sha256` comparison excludes the checked cluster identifiers.
+For GitCrab workers, it compares the queue names and enabled flags after
+checking both samples against the [readiness limits](lab.md#origin-readiness).
+Sample age, lease age and each queue's heartbeat age can differ in seconds.
+For example, a mail heartbeat age of 2 seconds in one run and 3 in the
+other is valid. An age of 61 seconds fails even if repeated in both runs.
+Changing whether registry cleanup is enabled also fails.
+
+The two `worker_samples_sha256` entries identify the original GitCrab
+`runtime.workers` summaries in run order using the ledger JSON encoding.
+The independent receipts still cover every byte of the captured files.
+All other runtime fields must agree, including CE worker capacity, locale,
+services, extensions and migrations. Native history length must match the
+source count. The two direct verdicts can differ. The summary retains each leg.
 
 Exit 2 means inconclusive evidence. Reused labels, IDs, ports or files,
 symlinks, changed receipts, missing stop evidence and forced termination all
