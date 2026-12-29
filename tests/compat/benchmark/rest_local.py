@@ -21,6 +21,7 @@ import rest_boards as boards
 import rest_integrations as integrations
 import rest_variables as variables
 import rest_snippet_notes as conversations
+import rest_templates as templates
 import rest_snippets as snippets
 import rest_schedules as schedules
 import rest_branches as adapter
@@ -236,13 +237,13 @@ def group_reader(origin, credentials, users):
     return read_groups
 
 
-def resource_reader(origin, credentials, users, contract):
+def resource_reader(origin, credentials, users, contract, *, template_catalog=None):
     owner = credentials["owner"]
     group = api(origin, owner, "/groups", dict(name=contract.GROUP, path=contract.GROUP, visibility="private"))
     gid = group["id"]
     levels = {users["owner"]: 50, users["reporter"]: 20}
     api(origin, owner, f"/groups/{gid}/members", dict(user_id=users["reporter"], access_level=20))
-    if contract in (labels, milestones, boards):
+    if contract in (labels, milestones, boards, templates):
         guest = api(origin, credentials["guest"], "/user")
         require(guest["username"] == contract.GUEST and not guest.get("is_admin") and type(guest["id"]) is int
                 and guest["id"] > 0 and guest["id"] not in users.values())
@@ -259,7 +260,7 @@ def resource_reader(origin, credentials, users, contract):
     if contract is schedules:
         ids["owner"] = users["owner"]
     require(all(type(value) is int and value > 0 for value in ids.values()))
-    handles = {}
+    handles = dict(catalog=template_catalog) if contract is templates else {}
 
     def check(app):
         if contract is variables:
@@ -273,7 +274,7 @@ def resource_reader(origin, credentials, users, contract):
                 and g["visibility"] == p["visibility"] == "private")
         members = api(app, owner, f"/groups/{gid}/members/all")
         require(len(members) == len(levels) and {m["id"]: m["access_level"] for m in members} == levels)
-        if contract in (labels, milestones, boards):
+        if contract in (labels, milestones, boards, templates):
             actor = api(app, credentials["guest"], "/user")
             require(actor["username"] == contract.GUEST and not actor.get("is_admin") and levels[actor["id"]] == 10)
 
@@ -289,9 +290,10 @@ def resource_reader(origin, credentials, users, contract):
 def diagnostic(output, binary, *, tag_pages=False, unsigned=False, file_head=False,
                commit_statuses=False, markdown_uploads=False, group_uploads=False, badge_scope=False, label_scope=False,
                milestone_scope=False, board_scope=False, schedule_scope=False, integration_scope=False,
-               variable_scope=False, snippet_scope=False, note_scope=False):
+               variable_scope=False, snippet_scope=False, note_scope=False, template_catalog=None):
     require(sum((tag_pages, unsigned, file_head, commit_statuses, markdown_uploads, group_uploads, badge_scope,
-                 label_scope, milestone_scope, board_scope, schedule_scope, integration_scope, variable_scope, snippet_scope, note_scope)) <= 1)
+                 label_scope, milestone_scope, board_scope, schedule_scope, integration_scope, variable_scope, snippet_scope,
+                 note_scope, template_catalog is not None)) <= 1)
     reader = files.read if file_head else refs.read if unsigned else tags.read if tag_pages else read
     tag_pages = tag_pages or unsigned
     env = {k: os.environ[k] for k in ("PATH", "LD_LIBRARY_PATH", "PGSHAREDIR") if k in os.environ}
@@ -317,11 +319,12 @@ def diagnostic(output, binary, *, tag_pages=False, unsigned=False, file_head=Fal
                 require(token and token not in credentials.values())
                 smoke.run(binary, "grant-instance-admin", variables.OPERATOR, env=env)
                 credentials["admin"] = token
-            choices = ((note_scope, conversations), (snippet_scope, snippets), (variable_scope, variables), (integration_scope, integrations),
+            choices = ((template_catalog is not None, templates),
+                       (note_scope, conversations), (snippet_scope, snippets), (variable_scope, variables), (integration_scope, integrations),
                        (schedule_scope, schedules),
                        (board_scope, boards), (milestone_scope, milestones), (label_scope, labels), (badge_scope, badges))
             resource = next((module for selected, module in choices if selected), None)
-            if resource in (labels, milestones, boards):
+            if resource in (labels, milestones, boards, templates):
                 token = smoke.run(binary, "create-user", resource.GUEST, env=env).stdout.decode().strip()
                 require(token and token not in credentials.values())
                 credentials["guest"] = token
@@ -333,7 +336,7 @@ def diagnostic(output, binary, *, tag_pages=False, unsigned=False, file_head=Fal
                 output["stage"] = "seed"
                 fixture = seed(origin, credentials, source, file_head=file_head)
                 if resource is not None:
-                    reader = resource_reader(origin, credentials, fixture[0], resource)
+                    reader = resource_reader(origin, credentials, fixture[0], resource, template_catalog=template_catalog)
                 if group_uploads:
                     reader = group_reader(origin, credentials, fixture[0])
                 if markdown_uploads:
@@ -372,6 +375,7 @@ def main():
     parser.add_argument("--source-sha", required=True)
     parser.add_argument("--binary-sha256", required=True)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--template-catalog", action="store_true", help="check global and private project templates")
     mode.add_argument("--snippet-notes", action="store_true", help="check snippet discussions and awards")
     mode.add_argument("--snippet-files", action="store_true", help="check personal and project snippets")
     mode.add_argument("--ci-variables", action="store_true", help="check scoped CI variable lifecycles")
@@ -396,7 +400,9 @@ def main():
     output = dict(format_version=1, request_plan_sha256=request_plan_sha256(),
                   mode="single_engine", stage="pins", outcome="blocked", routes=list(plan.ROUTES),
                   ce_sha=ledger.CE, paired=False, behavioral_passes=0, blocked_legs=list(ledger.LEGS))
-    if args.snippet_notes:
+    if args.template_catalog:
+        output.update(request_plan_sha256=templates.digest(), mode=templates.MODE, routes=list(templates.ROUTES))
+    elif args.snippet_notes:
         output.update(request_plan_sha256=conversations.digest(), mode=conversations.MODE, routes=list(conversations.ROUTES))
     elif args.snippet_files:
         output.update(request_plan_sha256=snippets.digest(), mode=snippets.MODE, routes=list(snippets.ROUTES))
@@ -447,7 +453,10 @@ def main():
             files.check_ce(args.ce_source)
         if args.commit_statuses:
             statuses.check_ce(args.ce_source)
-        if args.snippet_notes:
+        template_catalog = None
+        if args.template_catalog:
+            template_catalog = templates.check_ce(args.ce_source)
+        elif args.snippet_notes:
             conversations.check_ce(args.ce_source)
         elif args.snippet_files:
             snippets.check_ce(args.ce_source)
@@ -472,7 +481,8 @@ def main():
                    markdown_uploads=args.markdown_uploads, group_uploads=args.group_uploads, badge_scope=args.badges,
                    label_scope=args.labels, milestone_scope=args.milestones, board_scope=args.boards,
                    schedule_scope=args.schedules, integration_scope=args.task_integrations,
-                   variable_scope=args.ci_variables, snippet_scope=args.snippet_files, note_scope=args.snippet_notes)
+                   variable_scope=args.ci_variables, snippet_scope=args.snippet_files, note_scope=args.snippet_notes,
+                   template_catalog=template_catalog)
     except Exception as error:
         # Keep command lines, server logs, URLs and HTTP bodies in the disposable workspace.
         output["fault"] = type(error).__name__
