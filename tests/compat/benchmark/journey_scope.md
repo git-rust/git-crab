@@ -21,6 +21,11 @@ the page view sequence changed. The driver snapshot must reproduce each
 reviewed blob. Unrecognized or missing files fail the audit. The original
 contributor transport without an observer cannot attest browser reads.
 
+The contributor files at `e4b2ec4c` use the same default and browser
+routes. They add an optional Git readback after CI artifact removal.
+The retained checkout requires publication and coordinator evidence.
+The coordinator schedule remains outside this scope audit.
+
 ```sh
 python3 -B tests/compat/benchmark/journey_scope.py \
   --scope "$SCOPE" --scope-receipt "$SCOPE_RECEIPT" \

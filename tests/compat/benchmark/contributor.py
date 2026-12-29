@@ -244,8 +244,12 @@ def validate(result):
         check(result["no_ci"] == [] and result["ci"]["checked"] == list(timeline()), "W07", "missing_job_check")
     else:
         check(result["no_ci"] == list(timeline()), "W07", "missing_ci_check")
-    check(result["verified"] == ["merged", "reloaded", "after_restart", "after_revoked"],
-          "R00", "incomplete_readback")
+    checkpoints = [("initial", "merged"), ("restart", "reloaded"),
+                   ("restart", "after_restart"), ("revoked", "after_revoked")]
+    if "artifact_lifecycle" in result:
+        check("ci" in result and "publication" in result, "R00", "missing_publication_job")
+        checkpoints.append(("retained", "retained"))
+    check(result["verified"] == [event for _, event in checkpoints], "R00", "incomplete_readback")
     git = result["git"]
     failures = [row for row in git if row["expected_denial"]]
     check([row["selector"] for row in failures] == ["restart.push_after_removal", "revoked.push_after_removal"]
@@ -255,8 +259,7 @@ def validate(result):
     if result["with_lfs"]:
         expected.append("initial.upload")
     expected.append("initial.push")
-    for stage, event in (("initial", "merged"), ("restart", "reloaded"),
-                         ("restart", "after_restart"), ("revoked", "after_revoked")):
+    for stage, event in checkpoints:
         if event.startswith("after_"):
             expected.append(stage+".push_after_removal")
         expected.extend(stage+"."+event+"_"+operation for operation in ("refs", "clone"))

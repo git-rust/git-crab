@@ -247,6 +247,14 @@ apply. Inspect the extra `artifact_lifecycle` section for these three stages.
 * Restart again and repeat those three missing reads **before** the owner
   repeats the deletion. Check the original job, trace and publication
   again. The database must still contain exactly one job and one pipeline.
+  A new Git clone and ref advertisement must agree on the main tip, tag,
+  both merge parents, file contents and CI configuration. Read the tag,
+  release, environment and deployment through four additional GETs. Require
+  the release link to match its detail and the recorded merge SHA to agree
+  with the tag, release, deployment and last deployment. Pointing either
+  deployment record at the source branch fails this check even when the
+  source and merged trees contain identical bytes. The local API stores
+  deployment metadata only.
 
 For `none`, require exit 0. For `wrong-retained-file`, require exit 1 and
 `W08` at `restarted.package`. The last GET deliberately reads the baseline

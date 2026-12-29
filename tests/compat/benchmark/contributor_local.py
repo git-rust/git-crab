@@ -96,12 +96,16 @@ def transport(root, proc, remote, tokens, result, actor, name, cwd, *args, denie
 
 
 def validate(root, journey, remote, invoke, step):
-    local = git._environment(root)
     journey.private(c.OWNER, remote)
     journey.readback()
     journey.thread()
     journey.branch("main", journey.merged)
     journey.branch(journey.values["branch"], journey.topic)
+    validate_git(root, journey, remote, invoke, step)
+
+
+def validate_git(root, journey, remote, invoke, step):
+    local = git._environment(root)
     refs = invoke(c.OWNER, step+"_refs", root, "ls-remote", "--refs", remote)
     wanted = {b"refs/heads/main": journey.merged.encode(),
               ("refs/heads/"+journey.values["branch"]).encode(): journey.topic.encode()}
@@ -172,6 +176,7 @@ def exercise(root, env, binary, result, *, observer=None, lifecycle=None):
                                   protocol.transport(origin, tokens, proc))
 
             if phase == "retained":
+                validate_git(root, journey, remote, invoke, "retained")
                 observe_artifact("restarted")
                 check_jobs(env, enabled=True)
                 continue

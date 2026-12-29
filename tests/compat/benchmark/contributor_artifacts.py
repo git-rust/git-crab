@@ -16,6 +16,13 @@ ROUTES.update(delete="DELETE /projects/:id/jobs/:job_id/artifacts",
               keep="POST /projects/:id/jobs/:job_id/artifacts/keep",
               asset="GET "+publish.RELEASES+"/:tag_name/assets/links/:link_id",
               package="GET "+publish.GENERIC)
+DETAILS = {
+    "tag": publish.TAGS+"/:tag_name",
+    "release": publish.RELEASES+"/:tag_name",
+    "environment": publish.ENVIRONMENTS+"/:environment_id",
+    "deployment": publish.DEPLOYMENTS+"/:deployment_id",
+}
+ROUTES.update({kind: "GET "+path for kind, path in DETAILS.items()})
 SPEC = "spec/requests/api/ci/job_artifacts_spec.rb"
 
 
@@ -50,6 +57,9 @@ def requests(phase):
     yield "deleted", "job", c.OWNER, 200
     for kind in ("archive", "tree", "file"):
         yield kind, kind, c.OWNER, 404
+    if phase == "restarted":
+        for kind in DETAILS:
+            yield kind, kind, c.OWNER, 200
     for kind in ("trace", "asset", "package"):
         yield kind, kind, c.OWNER, 200
 
@@ -93,6 +103,12 @@ class Probe:
         paths = {name: data.target(name, job.pid, job.job) for name in ("job", "archive", "trace", "tree", "file")}
         paths.update(delete=paths["archive"], keep=paths["archive"]+"/keep")
         paths["asset"] = f"/api/v4/projects/{job.pid}/releases/{publish.TAG}/assets/links/{publication['link_id']}"
+        detail, records = {}, []
+        if phase == "restarted":
+            prefix = f"/api/v4/projects/{job.pid}"
+            paths.update(tag=prefix+"/repository/tags/"+publish.TAG, release=prefix+"/releases/"+publish.TAG,
+                         environment=prefix+f"/environments/{publication['environment_id']}",
+                         deployment=prefix+f"/deployments/{publication['deployment_id']}")
         expected = "/api/v4"+publish.upload_path(job.pid, publish.BINARY)
         wrong = phase == "restarted" and self.report["control"] == "wrong-retained-file"
         paths["package"] = "/api/v4"+publish.upload_path(job.pid, publish.BASELINE) if wrong else expected
@@ -100,7 +116,7 @@ class Probe:
             status, _, body = send(actor, ROUTES[kind].split()[0], paths[kind], None, {})
             row = step(phase, label, kind, actor, status)
             self.report["steps"].append(row)
-            owner = {"asset": "W09", "package": "W08"}.get(kind, "W07R")
+            owner = "W09" if kind in DETAILS or kind == "asset" else "W08" if kind == "package" else "W07R"
             c.check(status == wanted, owner, row["selector"]+"_status")
             if status != 200:
                 c.check(job.artifact not in body and (status != 204 or not body), owner, "unexpected_body")
@@ -111,10 +127,18 @@ class Probe:
                 c.check(body == data.archive(job.artifact), owner, "archive_changed")
             elif kind == "trace":
                 c.check(body == ci.TRACE, owner, "lost_trace")
+            elif kind in DETAILS:
+                detail[kind] = ledger.decode(body)
+                records.append(row)
             elif kind == "asset":
                 # Never dereference a server-provided URL.
-                c.fields(ledger.decode(body), dict(id=publication["link_id"], url=origin+expected,
-                                                  link_type="package"), owner, "lost_release_asset")
+                asset = dict(id=publication["link_id"], url=origin+expected, link_type="package")
+                c.fields(ledger.decode(body), asset, owner, "lost_release_asset")
+                if phase == "restarted":
+                    publish.validate_record(publication["merge_sha"], summary=publication, **detail)
+                    c.fields(detail["release"], dict(assets=dict(links=[asset])), owner, "retained_release_link")
+                    for record in records:
+                        record["merge_sha"] = publication["merge_sha"]
             elif kind == "package":
                 if wrong:
                     ledger.require(body == t05.git_ops.MAIN and body != job.artifact, "invalid baseline control")
@@ -127,12 +151,16 @@ def complete(report, publication):
     for phase in PHASES:
         for label, kind, actor, status in requests(phase):
             row = step(phase, label, kind, actor, status)
+            if kind in DETAILS:
+                row["merge_sha"] = publication["merge_sha"]
             if kind == "package":
                 row["sha256"] = publication["sha256"]
             expected.append(row)
     c.check(report["checked"] == list(PHASES) and len(report["steps"]) == len(expected),
             "W07R", "artifact_lifecycle_incomplete")
     for actual, wanted in zip(report["steps"], expected, strict=True):
+        if "merge_sha" in wanted:
+            c.check(actual.get("merge_sha") == wanted["merge_sha"], "W09", wanted["selector"])
         if "sha256" in wanted:
             c.check(actual.get("sha256") == wanted["sha256"], "W08", wanted["selector"])
         c.check(ledger.encode(actual) == ledger.encode(wanted), "W07R", "artifact_schedule")
