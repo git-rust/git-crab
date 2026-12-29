@@ -639,8 +639,8 @@ fn git_tag_date(header: &[u8]) -> Option<String> {
 
 async fn read_tags(app: &App, repo: &Repo, items: Vec<Reference>) -> WebResult<Vec<Tag>> {
     let mut tags = tag_values(app, repo, items).await?;
-    // CE exposes an empty message for lightweight tag reads. Keep the absent
-    // annotation in the shared representation used by creation and web pages.
+    // CE exposes an empty message for lightweight tags. Keep the absent
+    // annotation in the shared representation used by web pages.
     for tag in &mut tags {
         tag.message.get_or_insert_default();
     }

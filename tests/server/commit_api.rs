@@ -562,3 +562,34 @@ fn protected_tag_access_levels_keep_ids_across_reads() {
         assert_eq!(get(&path), json!([]));
     });
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn tag_creation_returns_a_string_message_and_null_creation_time() {
+    fixture(|base, scope, sha, owner, _| {
+        let path = format!("{scope}/repository/tags");
+        api(
+            base,
+            &format!("{scope}/protected_tags"),
+            owner,
+            "POST",
+            Some(json!({"name":"v*"})),
+            201,
+        );
+        for (name, message) in [("v1.1", None), ("v1.2", Some("QA release"))] {
+            let mut input = json!({"tag_name":name,"ref":sha});
+            if let Some(text) = message {
+                input["message"] = json!(text);
+            }
+            let created = api(base, &path, owner, "POST", Some(input), 201);
+            assert_eq!(created.get("created_at"), Some(&Value::Null));
+            let detail = api(base, &format!("{path}/{name}"), owner, "GET", None, 200);
+            assert_eq!(detail["created_at"].is_string(), message.is_some());
+            for tag in [created, detail] {
+                assert_eq!(tag["message"], message.unwrap_or_default());
+                assert_eq!(tag["protected"], true);
+                assert_eq!(tag["commit"]["id"], sha);
+            }
+        }
+    });
+}
