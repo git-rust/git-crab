@@ -215,13 +215,53 @@ def check_runtime(env, facts):
     return None
 
 
-def check_capacity(env, facts):
+def memory_headroom():
+    """Bound host memory by remaining capacity at every visible level of the worker's hierarchy."""
     available = int(re.search(r"MemAvailable:\s+(\d+)", Path("/proc/meminfo").read_text())[1]) * 1024
-    cgroup = Path("/sys/fs/cgroup")
-    if (cgroup / "memory.max").is_file():
-        limit = (cgroup / "memory.max").read_text().strip()
-        if limit != "max":
-            available = min(available, int(limit) - int((cgroup / "memory.current").read_text()))
+    membership = Path("/proc/self/cgroup")
+    original = membership.read_text()
+    legacy, unified = [], []
+    for line in original.splitlines():
+        hierarchy, controllers, group = line.split(":", 2)
+        if "memory" in controllers.split(","):
+            legacy.append(group)
+        elif hierarchy == "0" and not controllers:
+            unified.append(group)
+    # Hybrid systems may assign the memory controller to v1.
+    selected = legacy or unified
+    ledger.require(len(selected) == 1 and len(unified) <= 1, "ambiguous memory hierarchy")
+    root = Path("/sys/fs/cgroup")
+    if legacy:
+        root = root / "memory"
+        maximum, usage = "memory.limit_in_bytes", "memory.usage_in_bytes"
+    else:
+        ledger.require((root / "cgroup.controllers").is_file(), "missing unified mount")
+        maximum, usage = "memory.max", "memory.current"
+    name = selected[0]
+    ledger.require(name.startswith("/") and ".." not in name.split("/"), "invalid cgroup path")
+    group = root / name.lstrip("/")
+    ledger.require(group.resolve(strict=True) == group and group.is_dir(), "indirect cgroup")
+    while True:
+        try:
+            limit = (group / maximum).read_text().strip()
+        except FileNotFoundError:
+            # The v2 root and undelegated descendants may have no memory controller.
+            if legacy or not group.is_dir() or (group / usage).exists():
+                raise
+            limit = "max"
+        if legacy or limit != "max":
+            used = (group / usage).read_text().strip()
+            ledger.require(limit.isdecimal() and used.isdecimal(), "invalid memory counters")
+            available = min(available, max(0, int(limit) - int(used)))
+        if group == root:
+            break
+        group = group.parent
+    ledger.require(membership.read_text() == original, "memory hierarchy changed")
+    return available
+
+
+def check_capacity(env, facts):
+    available = memory_headroom()
     facts["available_memory"] = available
     facts["free_scratch"] = shutil.disk_usage(env["TMPDIR"]).free
     facts["memory_shortfall"] = max(0, MIN_MEMORY - available)

@@ -517,6 +517,115 @@ class Fixture(Laboratory):
         proc.terminate.assert_called_once_with()
 
 
+class MemoryCapacity(unittest.TestCase):
+    def setUp(self):
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.cgroup = self.home / "sys/fs/cgroup"
+        self.cgroup.mkdir(parents=True)
+        (self.cgroup / "cgroup.controllers").write_text("memory cpu")
+        self.worker = self.cgroup / "batch/worker"
+        self.worker.mkdir(parents=True)
+        self.membership = self.home / "proc/self/cgroup"
+        self.membership.parent.mkdir(parents=True)
+        self.membership.write_text("0::/batch/worker\n")
+        (self.home / "proc/meminfo").write_text(f"MemAvailable: {16 * driver.GIB // 1024} kB\n")
+        self.enterContext(patch.object(driver, "Path", side_effect=lambda name: self.home / name.lstrip("/")))
+        self.enterContext(patch.object(driver.shutil, "disk_usage", return_value=SimpleNamespace(free=driver.MIN_DISK)))
+        self.socket = self.enterContext(patch.object(driver.socket, "socket"))
+        self.env = {"TMPDIR": str(self.home)}
+
+    def budget(self, expected):
+        facts = {}
+        result = driver.check_capacity(self.env, facts)
+        self.assertEqual(facts["available_memory"], expected)
+        self.assertEqual(facts["memory_shortfall"], max(0, driver.MIN_MEMORY - expected))
+        self.assertEqual(result, "memory" if expected < driver.MIN_MEMORY else None)
+        self.assertEqual(self.socket.call_count, 0 if result else 4)
+        self.assertNotIn("worker", str(facts))
+
+    def test_unlimited_worker_cannot_borrow_its_parents_used_memory(self):
+        (self.worker / "memory.max").write_text("max")
+        (self.worker.parent / "memory.max").write_text(str(10 * driver.GIB))
+        (self.worker.parent / "memory.current").write_text(str(4 * driver.GIB))
+        self.budget(6 * driver.GIB)
+
+    def test_worker_limit_takes_precedence_over_larger_ancestor_headroom(self):
+        for group, used in ((self.cgroup, 6), (self.worker.parent, 8), (self.worker, 12)):
+            (group / "memory.max").write_text(str(16 * driver.GIB))
+            (group / "memory.current").write_text(str(used * driver.GIB))
+        self.budget(4 * driver.GIB)
+
+    def test_namespace_root_at_minimum_with_colons_in_membership(self):
+        self.membership.write_text("0::/batch/worker:2\n")
+        (self.worker.parent / "worker:2").mkdir()
+        (self.cgroup / "memory.max").write_text(str(driver.MIN_MEMORY + 123))
+        (self.cgroup / "memory.current").write_text("123")
+        self.budget(driver.MIN_MEMORY)
+
+    def test_unlimited_namespace_retains_host_shortfall(self):
+        self.membership.write_text("0::/\n")
+        (self.home / "proc/meminfo").write_text("MemAvailable: 1 kB\n")
+        (self.cgroup / "memory.max").write_text("max")
+        self.budget(1024)
+
+    def test_move_during_capacity_probe_is_inconclusive(self):
+        original = Path.read_text
+
+        def move(path):
+            result = original(path)
+            if path == self.membership:
+                self.membership.write_text("0::/batch\n")
+            return result
+
+        with patch.object(Path, "read_text", move), self.assertRaisesRegex(ValueError, "changed"):
+            driver.check_capacity(self.env, {})
+        self.socket.assert_not_called()
+
+    def test_legacy_memory_controller_in_a_hybrid_membership(self):
+        self.membership.write_text("6:memory:/job\n0::/batch/worker\n")
+        group = self.cgroup / "memory/job"
+        group.mkdir(parents=True)
+        for directory in (group.parent, group):
+            (directory / "memory.limit_in_bytes").write_text(str(driver.MIN_MEMORY))
+            (directory / "memory.usage_in_bytes").write_text("1")
+        self.budget(driver.MIN_MEMORY - 1)
+
+    def test_missing_ambiguous_or_indirect_membership_is_inconclusive(self):
+        (self.cgroup / "other").symlink_to(self.worker)
+        for membership in ("0::/other", "0::/missing", "0::/../outside", "0::relative",
+                           "0::/\n0::/batch/worker", "invalid", "0::/batch/worker (deleted)"):
+            with self.subTest(membership=membership), self.assertRaises((ValueError, OSError)):
+                self.membership.write_text(membership)
+                driver.check_capacity(self.env, {})
+        self.socket.assert_not_called()
+
+    def test_missing_or_malformed_usage_cannot_inflate_memory(self):
+        (self.worker / "memory.max").write_text(str(driver.MIN_MEMORY))
+        for value in (None, "-1", "unknown", "1_2"):
+            with self.subTest(value=value), self.assertRaises((ValueError, OSError)):
+                if value is not None:
+                    (self.worker / "memory.current").write_text(value)
+                driver.check_capacity(self.env, {})
+        self.socket.assert_not_called()
+
+    def test_incomplete_controller_blocks_preflight_without_disclosing_paths(self):
+        (self.worker / "memory.current").write_text("123")
+        args = SimpleNamespace(candidate=REV, binary_sha256=CID, build_receipt=None)
+        env = dict(self.env, LC_ALL="C", TZ="UTC")
+        for probe in ("check_runtime", "check_pg_clients", "check_git_clients", "check_sources", "check_engine"):
+            self.enterContext(patch.object(driver, probe, return_value=None))
+        result = driver.preflight(args, env)
+        self.assertEqual(result["blockers"], ["capacity_probe"])
+        self.assertNotIn("worker", str(result))
+        self.assertNotIn("available_memory", result["facts"])
+        self.socket.assert_not_called()
+
+    def test_usage_above_current_limit_leaves_no_headroom(self):
+        (self.worker / "memory.max").write_text("100")
+        (self.worker / "memory.current").write_text("101")
+        self.budget(0)
+
+
 class Preflight(unittest.TestCase):
     def setUp(self):
         self.probe = self.enterContext(patch.object(driver, "probe"))
@@ -634,9 +743,7 @@ class Preflight(unittest.TestCase):
 
     def test_separate_shortfalls_are_visible_without_opening_ports(self):
         facts = {}
-        def source(path):
-            return "MemAvailable: 1 kB" if path.name == "meminfo" else "max"
-        with patch.object(Path, "read_text", source), patch.object(driver.shutil, "disk_usage",
+        with patch.object(driver, "memory_headroom", return_value=1024), patch.object(driver.shutil, "disk_usage",
                 return_value=SimpleNamespace(free=12)), patch.object(
                 driver.socket, "socket", side_effect=AssertionError):
             self.assertEqual(driver.check_capacity({"TMPDIR": "/tmp"}, facts), "memory")
