@@ -55,7 +55,7 @@ class Artifacts(unittest.TestCase):
             return 200, {}, t05.git_ops.MAIN
         if path.endswith(("/artifacts", "/tree", "/receipt.txt")):
             return (404, {}, b"") if self.deleted else (200, {}, self.archive)
-        self.fail("unexpected request")
+        raise AssertionError("unexpected request")
 
     def phases(self):
         def exchange(role, method, path, body, headers):
