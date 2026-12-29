@@ -112,13 +112,16 @@ with a hard link. Leave previous deliveries in place. Use a new run ID,
 schedule digest and directory for every attempt.
 
 The monotonic deadline starts before each ticket appears. Delivery and
-slot validation must finish before the individual job limit and the
+validation, including hashing the file, must finish before the job limit and the
 total schedule limit. Submit all legs, both sides and every attempt
 even when blocked. A missing or invalid delivery stops later waves.
 After each wave, the collector checks the exact set of tickets and
 deliveries. A changed ticket, an indirect file or a changed earlier
-delivery stops dispatch before the next ticket. This barrier uses the
-same total time budget. Keep writers on a private local filesystem.
+delivery stops dispatch before the next ticket. Every barrier, including
+the last one, must finish strictly before the total deadline. If the final
+barrier reaches that deadline, the collector retains the accepted hashes
+and records a timeout even when no jobs remain. It issues no ledger receipt.
+Keep writers on a private local filesystem.
 The collector caches digests for unchanged files between barriers using
 device, inode, size and nanosecond modification and change times. These
 checks cannot prevent concurrent writes. After the last wave the

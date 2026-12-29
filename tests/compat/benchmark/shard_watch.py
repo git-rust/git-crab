@@ -73,9 +73,10 @@ def receive(folder, plan, wave, status, end):
             ledger.require(item["schedule_sha256"] == status["schedule_sha256"]
                            and item["case_id"] == job["case_id"], "stale or misplaced shard")
             shards.delivery(plan, job, item["batch"])
+            digest = ledger.digest(raw)
             if now() >= expires[name]:
                 raise TimeoutError
-            accepted[name] = ledger.digest(raw)
+            accepted[name] = digest
             del jobs[name]
             status["pending"].remove(name[:-5])
         if jobs:
@@ -181,7 +182,7 @@ def collect(out, run, scope, profile, bindings, *, parallel, trusted):
             receive(folder, plan, wave, status, end)
             issued[f"wave-{index}.json"] = ledger.digest(ledger.encode(ticket(trusted, index, wave)))
             barrier(folder, issued, status["deliveries"], checked)
-            if index < len(plan["waves"]) and now() >= end:
+            if now() >= end:
                 raise TimeoutError
         tickets(out, plan, trusted)
         missing, batches, hashes = deliveries(folder, plan, trusted)
