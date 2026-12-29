@@ -1433,3 +1433,296 @@ fn snippet_http_push_publishes_files_and_keeps_read_only_clients_out() {
     let advertised = checked(git(&viewer_git).args(["ls-remote", remote, "refs/heads/main"]));
     assert!(advertised.starts_with(expected.trim_ascii_end()));
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn snippet_connection_lists_only_visible_nodes_with_a_first_bound() {
+    use super::deploy_keys::{api, auth_for};
+    let root = tempfile::tempdir().expect("tempdir");
+    let db = Postgres::start(root.path());
+    let owner = auth_for(&db, "listowner");
+    let peer = auth_for(&db, "listpeer");
+    let (_app, base) = serve(db.forge(), root.path());
+    let list = |actor: &tempfile::NamedTempFile, query: &str| {
+        let response = api(
+            &base,
+            "/api/graphql",
+            actor,
+            "POST",
+            Some(json!({"query":query})),
+            200,
+        );
+        assert!(response.get("errors").is_none(), "{response}");
+        response["data"]["snippets"].clone()
+    };
+    let all = "{snippets{__typename nodes{id}}}";
+    let empty = json!({"__typename":"SnippetConnection","nodes":[]});
+    assert_eq!(list(&owner, all), empty);
+    for title in ["first", "second"] {
+        api(
+            &base,
+            "/api/v4/snippets",
+            &owner,
+            "POST",
+            Some(
+                json!({"title":title,"visibility":"private","files":[{"file_path":"a.txt","content":"a"}]}),
+            ),
+            201,
+        );
+    }
+    assert_eq!(list(&peer, all), empty);
+    assert_eq!(
+        list(&owner, "{snippets(first:1){nodes{title}}}"),
+        json!({"nodes":[{"title":"second"}]})
+    );
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn snippet_blob_cursors_and_raw_metadata_survive_a_restart() {
+    use super::deploy_keys::{api, auth_for};
+    let root = tempfile::tempdir().expect("tempdir");
+    let db = Postgres::start(root.path());
+    let owner = auth_for(&db, "blobowner");
+    let (app, base) = serve(db.forge(), root.path());
+    let project = api(
+        &base,
+        "/api/v4/projects",
+        &owner,
+        "POST",
+        Some(json!({"name":"blobproject","visibility":"private"})),
+        201,
+    );
+    let list = format!("/api/v4/projects/{}/snippets", project["id"]);
+    let mut cases = Vec::new();
+    let page = |base: &str, gid: &str, after: Value| {
+        let query = r#"query($id:SnippetID!,$after:String){snippets(ids:[$id]){nodes{id fileName rawUrl importedFrom blobs(first:1,after:$after){nodes{path} pageInfo{endCursor hasNextPage} hasUnretrievableBlobs}}}}"#;
+        let data = api(
+            base,
+            "/api/graphql",
+            &owner,
+            "POST",
+            Some(json!({"query":query,"variables":{"id":gid,"after":after}})),
+            200,
+        );
+        assert!(data.get("errors").is_none(), "{data}");
+        data["data"]["snippets"]["nodes"][0].clone()
+    };
+    for (route, kind) in [("/api/v4/snippets", "Personal"), (list.as_str(), "Project")] {
+        let snippet = api(
+            &base,
+            route,
+            &owner,
+            "POST",
+            Some(
+                json!({"title":"two files","visibility":"private","files":[{"file_path":"a.txt","content":"a"},{"file_path":"b.txt","content":"b"}]}),
+            ),
+            201,
+        );
+        let gid = format!("gid://gitlab/{kind}Snippet/{}", snippet["id"]);
+        let first = page(&base, &gid, Value::Null);
+        assert_eq!(first["fileName"], "a.txt", "{first}");
+        assert_eq!(first["rawUrl"], snippet["raw_url"]);
+        assert_eq!(first["importedFrom"], "NONE");
+        assert_eq!(first["blobs"]["nodes"], json!([{"path":"a.txt"}]));
+        assert_eq!(first["blobs"]["pageInfo"]["hasNextPage"], true);
+        assert_eq!(first["blobs"]["hasUnretrievableBlobs"], false);
+        cases.push((gid, first["blobs"]["pageInfo"]["endCursor"].clone()));
+    }
+    drop(app);
+    let (_app, base) = serve(db.forge(), root.path());
+    for (gid, cursor) in cases {
+        let last = page(&base, &gid, cursor);
+        assert_eq!(last["blobs"]["nodes"], json!([{"path":"b.txt"}]));
+        assert_eq!(last["blobs"]["pageInfo"]["hasNextPage"], false);
+        assert_eq!(last["fileName"], "a.txt");
+    }
+}
+
+fn private_snippet(api: super::Api) -> (String, String) {
+    let project = api.post(
+        "/api/v4/projects",
+        json!({"name":"samples","visibility":"private","snippets_enabled":true}),
+    );
+    let collection = format!("/api/v4/projects/{}/snippets", project["id"]);
+    let snippet = api.post(&collection,json!({"title":"demo","visibility":"private","files":[{"file_path":"a.txt","content":"changes"}]}));
+    let item = format!("{collection}/{}", snippet["id"]);
+    (collection, item)
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn project_snippet_invalid_actions_leave_content_unchanged() {
+    let root = tempfile::tempdir().expect("test directory");
+    let db = Postgres::start(root.path());
+    let (app, base) = serve(db.forge(), root.path());
+    let owner = super::GitAccount::create(&db, root.path(), &base, "owner");
+    let api = super::Api::new(&base, &owner);
+    let (_, path) = private_snippet(api);
+    let raw = format!("{path}/raw");
+    let before = api.get(&path);
+    for invalid in [
+        json!({"action":"update","file_path":"a.txt"}),
+        json!({"action":"move","file_path":"b.txt"}),
+        json!({"action":"move","previous_path":"a.txt","file_path":"a.txt"}),
+    ] {
+        let data = json!({"title":"Invalid","files":[invalid]});
+        let body = api.expect("PUT", &path, Some(data), 422);
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).expect("error body"),
+            json!({"message":{"error":"Snippet actions have invalid data"}})
+        );
+        assert_eq!(api.expect("GET", &raw, None, 200), "changes");
+        assert_eq!(api.get(&path), before);
+    }
+    api.put(
+        &path,
+        json!({"files":[{"action":"update","file_path":"a.txt","content":"edited"}]}),
+    );
+    drop(app);
+    let (_app, base) = serve(db.forge(), root.path());
+    assert_eq!(
+        super::Api::new(&base, &owner).expect("GET", &raw, None, 200),
+        "edited"
+    );
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn project_snippet_raw_distinguishes_missing_ref_file_and_snippet() {
+    let dir = tempfile::tempdir().expect("test directory");
+    let db = Postgres::start(dir.path());
+    let (app, base) = serve(db.forge(), dir.path());
+    let owner = super::GitAccount::create(&db, dir.path(), &base, "owner");
+    let (collection, path) = private_snippet(super::Api::new(&base, &owner));
+    let check = |base: &str| {
+        let api = super::Api::new(base, &owner);
+        let files = format!("{path}/files");
+        assert_eq!(
+            api.expect("GET", &format!("{files}/main/a.txt/raw"), None, 200),
+            "changes"
+        );
+        for (target, message) in [
+            (
+                format!("{files}/absent/a.txt/raw"),
+                "404 Reference Not Found",
+            ),
+            (format!("{files}/main/absent.txt/raw"), "404 File Not Found"),
+            (format!("{collection}/100000/raw"), "404 Snippet Not Found"),
+        ] {
+            let error = api.expect("GET", &target, None, 404);
+            assert_eq!(
+                serde_json::from_str::<Value>(&error).expect("error body"),
+                json!({"message":message})
+            );
+        }
+    };
+    check(&base);
+    drop(app);
+    let (_app, base) = serve(db.forge(), dir.path());
+    check(&base);
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn project_snippet_user_agent_detail_requires_instance_admin() {
+    let dir = tempfile::tempdir().expect("test directory");
+    let db = Postgres::start(dir.path());
+    let (app, base) = serve(db.forge(), dir.path());
+    let owner = super::GitAccount::create(&db, dir.path(), &base, "owner");
+    let (collection, path) = private_snippet(super::Api::new(&base, &owner));
+    let detail = format!("{path}/user_agent_detail");
+    let missing = format!("{collection}/100000/user_agent_detail");
+    let check = |base: &str| {
+        let api = super::Api::new(base, &owner);
+        assert_eq!(api.get(&path)["title"], "demo");
+        assert_eq!(request(base, &detail, &[]).0, 401);
+        for route in [&detail, &missing] {
+            api.expect("GET", route, None, 403);
+        }
+    };
+    check(&base);
+    drop(app);
+    let (_app, base) = serve(db.forge(), dir.path());
+    check(&base);
+    checked(db.forge().args(["grant-instance-admin", "owner"]));
+    let api = super::Api::new(&base, &owner);
+    for (route, message) in [
+        (&detail, "404 UserAgentDetail Not Found"),
+        (&missing, "404 Snippet Not Found"),
+    ] {
+        let body = api.expect("GET", route, None, 404);
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).expect("error body"),
+            json!({"message":message})
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn project_snippet_list_caps_oversized_positive_pages() {
+    let dir = tempfile::tempdir().expect("test directory");
+    let db = Postgres::start(dir.path());
+    let (app, base) = serve(db.forge(), dir.path());
+    let owner = super::GitAccount::create(&db, dir.path(), &base, "owner");
+    let api = super::Api::new(&base, &owner);
+    let (collection, path) = private_snippet(api);
+    let first = api.get(&path);
+    let second = api.post(&collection,json!({"title":"second","visibility":"private","files":[{"file_path":"a.txt","content":"more"}]}));
+    let check = |base: &str| {
+        let api = super::Api::new(base, &owner);
+        let page = |size: i32, effective: u32| {
+            let url = format!("{collection}?per_page={size}");
+            let (status, headers, body) = super::request_with_headers(
+                base,
+                &url,
+                &["--header", &owner.private],
+                &dir.path().join("headers"),
+            );
+            assert_eq!(status, 200);
+            let rows = serde_json::from_str::<Value>(&body).expect("snippet list");
+            assert_eq!(rows.as_array().map(Vec::len), Some(2));
+            assert_eq!(rows[0]["id"], second["id"]);
+            assert_eq!(rows[1]["id"], first["id"]);
+            let paging = headers
+                .lines()
+                .map(str::to_ascii_lowercase)
+                .filter(|field| {
+                    [
+                        "x-page:",
+                        "x-per-page:",
+                        "x-next-page:",
+                        "x-prev-page:",
+                        "x-total:",
+                        "x-total-pages:",
+                        "link:",
+                    ]
+                    .iter()
+                    .any(|key| field.starts_with(key))
+                })
+                .collect::<Vec<_>>();
+            assert!(paging.contains(&format!("x-per-page: {effective}")));
+            let first_link = format!("link: <{base}{collection}?per_page={effective}&page=1>");
+            assert!(paging.iter().any(|field| field.starts_with(&first_link)));
+            assert!(paging.iter().any(|field| field == "x-total: 2"));
+            (rows, paging)
+        };
+        assert_eq!(page(101, 100), page(100, 100));
+        let default_page = page(20, 20);
+        for size in [-1, -2, -10] {
+            assert_eq!(page(size, 20), default_page);
+        }
+        assert_eq!(
+            api.get(&format!("{collection}?page=2&per_page=1"))[0]["id"],
+            first["id"]
+        );
+        for size in ["0", "-0", "bad", "-1.5"] {
+            api.expect("GET", &format!("{collection}?per_page={size}"), None, 400);
+        }
+    };
+    check(&base);
+    drop(app);
+    let (_app, base) = serve(db.forge(), dir.path());
+    check(&base);
+}

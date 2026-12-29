@@ -35,9 +35,9 @@ def sampled_services(side):
 def fixture(*, max_connections=40, run_id="e7aa123456"):
     limits = {"cpu_max": "400000 100000", "memory_max": "8589934592", "cpus": "0-3", "shared": True}
     clients = dict.fromkeys(("git", "lfs", "node", "chromium", "playwright"), "fixture-1")
-    clients.update(runner="19.6.0", registry="v4.43.0-gitlab", qa={"revision": c.CE, "mode": "upstream_qa",
+    clients.update(curl="8.14.1", ssh="OpenSSH_10.0p2", runner="19.6.0", registry="v4.43.0-gitlab", qa={"revision": c.CE, "mode": "upstream_qa",
                    "seed": 20261, "ruby": "3.4", "bundler": "2.6", "chromedriver": "144"})
-    env = {"limits": limits, "clients": clients, "profile": c.PROFILE["environment"].copy(),
+    env = {"driver_revision": "a" * 40, "limits": limits, "clients": clients, "profile": c.PROFILE["environment"].copy(),
            "forge": {"revision": "b" * 40, "sha256": "c" * 64, "require_ce_assets": True},
            "ce": {"revision": c.CE, "image": c.IMAGE, "version": "19.6.2"}}
     env["profile"]["ui_clients"] = {"affinity": "inherited", "nice_adjustment": 0}
@@ -48,7 +48,7 @@ def fixture(*, max_connections=40, run_id="e7aa123456"):
                            "verified_manifest_sql_sha256": {k: str(i) * 64 for i, k in enumerate(c.DIRECTIONS, 1)}},
               "exchange": {"checkpoint": {"freeze_and_storage_ms": 300, "fence_start_ms": 3100, "attempt": "a" * 32,
                                           "dump_and_direct_ms": 120, "conversion_ms": 80},
-                           "resume": {"reads_verified_ms": 4100, "writes_verified_ms": 4300, "attempt": "a" * 32,
+                           "resume": {"driver_revision": env["driver_revision"], "reads_verified_ms": 4100, "writes_verified_ms": 4300, "attempt": "a" * 32,
                                       "conversion_and_restart_ms": 500},
                            "round_b": "completed"}, "rounds": {}, "budgets": {}}
     for name, sha in report["recovery"]["verified_manifest_sql_sha256"].items():
@@ -137,6 +137,7 @@ class Capacity(unittest.TestCase):
     @patch("capacity.subprocess.run")
     def test_public_tables_recompute_both_rounds_and_retain_failures(self, runner):
         self.report["environment"]["clients"]["git"] = self.record["host"]["storage"] = "private|text"
+        client_digest = self.evaluate()["clients_sha256"]
         observation = self.record["rounds"]["B"]["load"]
         observation["cgroup"]["cpu_throttled"] = 1
         observation["first_ms"] = {"cpu_throttled": 4500}
@@ -160,7 +161,8 @@ class Capacity(unittest.TestCase):
             self.assertIn(c.PROFILE["environment"]["cache"], table)
             for secret in ("private|text", self.report["run_id"], "f" * 64, "1" * 64, str(root)):
                 self.assertNotIn(secret, table)
-            for field in ("within_profile", "E8 evaluation failed", c.PROFILE_SHA, "c" * 64, self.record["input_sha256"],
+            for field in ("a" * 40, client_digest,
+                          "within_profile", "E8 evaluation failed", c.PROFILE_SHA, "c" * 64, self.record["input_sha256"],
                           "B load was cpu_throttled at 4500 ms", "freeze_and_storage_ms", "Verified acknowledgments"):
                 self.assertIn(field, table)
             rows = [line.strip("| ").split(" | ") for line in table.splitlines() if line.startswith(("| A ", "| B "))]
@@ -297,6 +299,32 @@ class Capacity(unittest.TestCase):
         self.report["rounds"]["B"]["resources"]["load"]["forge"] = actual
         result = c.assess_input(data, self.report, self.record, "e" * 64)
         self.assertEqual(result["misses"], ["B.load.cpu_ms"])
+
+    def test_capacity_requires_the_same_driver_and_recorded_transport_clients(self):
+        env = self.report["environment"]
+        resume = self.report["exchange"]["resume"]
+        for driver, resumed in ((None, None), ("bad", "bad"), ("a" * 40, "b" * 40)):
+            with (self.subTest(driver=driver, resumed=resumed), patch.dict(env, driver_revision=driver),
+                  patch.dict(resume, driver_revision=resumed), self.assertRaises(ValueError)):
+                self.evaluate()
+        with patch.dict(env), patch.dict(resume), self.assertRaises(ValueError):
+            del env["driver_revision"], resume["driver_revision"]
+            self.evaluate()
+        clients = env["clients"]
+        for key in ("curl", "ssh"):
+            with patch.dict(clients), self.assertRaises(ValueError):
+                del clients[key]
+                self.evaluate()
+            for value in (None, True, "", " ", "8.0\nprivate", "curl 8.14.1", "OpenSSH_"):
+                with (self.subTest(key=key, value=value), patch.dict(clients, {key: value}),
+                      self.assertRaises(ValueError)):
+                    self.evaluate()
+        summary = self.evaluate()
+        self.assertEqual(summary["driver_revision"], env["driver_revision"])
+        expected = hashlib.sha256(json.dumps(clients, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        self.assertEqual(summary["clients_sha256"], expected)
+        with patch.dict(clients, curl="8.15.0-DEV"):
+            self.assertNotEqual(self.evaluate()["clients_sha256"], expected)
 
     def test_recovery_must_match_the_completed_checkpoint_and_resume(self):
         exchange = self.report["exchange"]

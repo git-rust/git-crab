@@ -207,7 +207,8 @@ fn mutates_v4_refs_with_git_and_enforces_current_ref_policies() {
         &format!("{repository}/tags"),
         json!({"tag_name": "plain", "ref": tag}),
     );
-    assert_eq!(created.get("message"), Some(&Value::Null));
+    assert_eq!(created["message"], "");
+    assert_eq!(created.get("created_at"), Some(&Value::Null));
     let plain = writer_api.get(&format!("{repository}/tags/plain"));
     assert_eq!(plain["target"], old);
     assert_eq!(plain["message"], "");

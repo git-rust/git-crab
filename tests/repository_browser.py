@@ -105,6 +105,17 @@ def topic_links(browser, project):
             field.fill("browser")
             field.press("Enter")
             expect(project_link).to_have_count(1)
+            readme = project.web_url + ("/-/blob/main/README.md" if width == 390 else "")
+            page.goto(readme)
+            table = page.locator("table[data-markdown-table-applied]")
+            for _ in range(2):
+                column = table.locator("th")
+                expect(table.locator("tbody td")).to_have_text(["C", "A", "B"])
+                for direction, order in (("ascending", ["A", "B", "C"]), ("descending", ["C", "B", "A"])):
+                    column.get_by_role("button").click()
+                    expect(column).to_have_attribute("aria-sort", direction)
+                    expect(table.locator("tbody td")).to_have_text(order)
+                page.reload()
 
 
 def exercise(root):
@@ -136,6 +147,7 @@ def exercise(root):
             (clone / "docs" / name).write_text("old\n")
             (clone / "README.md").write_text(
                 "# Read me\n\nAn **example**\n\n[Install](#install)\n\n"
+                "| Name |\n| ---- |\n| C |\n| A |\n| B |\n\n"
                 + "A paragraph.\n\n" * 60 + "## Install\n\nRun the installer.\n"
             )
             git("add", ".")

@@ -18,7 +18,8 @@ source_sql() {
         *'FROM reviews r JOIN review_comments n'*)
             jq -cn --argjson remove "$REMOVE" --argjson squash "$SQUASH" --arg sql "$2" '
               {uuid:"synthetic",author:(env.E8_TEST_MR_AUTHOR // "developer"),id:"synthetic",iid:1,
-               source_branch:"topic",target_branch:"main",title:"Test",description:"",
+               source_branch:"topic",target_branch:"main",title:"Test",description:(if env.E8_NULL=="1" and ($sql|contains("description_is_null"))
+                   then null else "" end),
                note:"Review",by:"owner",note_id:1}
               + (if $sql|contains("r.remove_source_branch") then {remove_source_branch:$remove} else {} end)
               + (if $sql|contains("r.squash") then {squash:$squash} else {} end)' ;;
@@ -39,7 +40,8 @@ api() {
         'POST projects/77/merge_requests')
             [[ ! -e stored ]]
             # CE uses the source project's default only when the preference is omitted.
-            jq -ce --arg author "$1" '. + {id:123,iid:1,state:"opened",project_id:77,author:{username:$author},
+            jq -ce --arg author "$1" 'if env.E8_NULL=="1" then select(has("description")|not) else . end
+              | {description:null} + . + {id:123,iid:1,state:"opened",project_id:77,author:{username:$author},
               force_remove_source_branch:(if .remove_source_branch==null then true else .remove_source_branch end),
               squash:(if .squash==null then false else .squash end)}' | tee stored ;;
         'GET projects/77/merge_requests/1')
@@ -90,6 +92,17 @@ for mode in import verify; do
     E8_TEST_MR_AUTHOR=owner REMOVE=false SQUASH=false bash "$root/reviews.sh" "$mode"
 done
 [[ $(<"$root/note-readers") == $'owner\nowner\ndeveloper' ]]
+
+rm -f -- "$root/stored" "$root/review-map" "$root/notes" "$root/review-note-map" "$root/estimate-actions"
+for mode in import verify; do
+    E8_NULL=1 REMOVE=false SQUASH=false bash "$root/reviews.sh" "$mode"
+done
+jq -e 'has("description") and .description==null' "$root/stored" >/dev/null
+for fault in 'del(.description)' '.description=""'; do
+    jq "$fault" "$root/stored" > "$root/changed"
+    mv "$root/changed" "$root/stored"
+    if E8_NULL=1 REMOVE=false SQUASH=false bash "$root/reviews.sh" verify >/dev/null 2>&1; then exit 1; fi
+done
 
 for REMOVE in true false; do
     for SQUASH in true false; do

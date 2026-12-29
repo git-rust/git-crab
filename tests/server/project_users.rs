@@ -374,3 +374,61 @@ fn directory_without_projects_filters_members_before_paging_for_admins_only() {
     assert_eq!(restored[0]["id"], reporter_id);
     check_pages(&["dirreporter", "dirz", "dira"]);
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables and curl"]
+fn directory_updated_order_uses_account_changes_and_stable_page_boundaries() {
+    let root = tempfile::tempdir().expect("temporary root");
+    let db = Postgres::start(root.path());
+    let admin = auth_for(&db, "admin");
+    checked(db.forge().args(["grant-instance-admin", "admin"]));
+    for name in ["swapowner", "swapreader", "swapguest"] {
+        auth_for(&db, name);
+    }
+    let sql = |statement: &str| {
+        checked(Command::new("psql").args([
+            "-Xq",
+            "-v",
+            "ON_ERROR_STOP=1",
+            db.dsn.as_str(),
+            "-c",
+            statement,
+        ]));
+    };
+    sql(
+        "UPDATE accounts SET updated_at=CASE WHEN username='swapowner'
+         THEN TIMESTAMPTZ '2022-01-03 00:00:00Z' ELSE TIMESTAMPTZ '2022-01-02 00:00:00Z' END
+         WHERE username LIKE 'swap%'",
+    );
+    let (_app, base) = serve(db.forge(), root.path());
+    let users = |order: &str, status| {
+        api(
+            &base,
+            &format!("/api/v4/users?search=swap&order_by={order}"),
+            &admin,
+            "GET",
+            None,
+            status,
+        )
+    };
+    let ids = users("id&sort=asc", 200);
+    let sorted = users("updated_at&sort=asc", 200);
+    assert_eq!(sorted, json!([ids[1], ids[2], ids[0]]));
+    assert_eq!(sorted, users("updated_at&sort=asc", 200));
+    assert_eq!(
+        users("updated_at&sort=desc", 200),
+        json!([ids[0], ids[2], ids[1]])
+    );
+    for page in 1..=3usize {
+        assert_eq!(
+            users(&format!("updated_at&sort=asc&per_page=1&page={page}"), 200),
+            json!([sorted[page - 1]])
+        );
+    }
+    users("unknown", 400);
+    sql("UPDATE accounts SET display_name='Reader' WHERE username='swapreader'");
+    assert_eq!(
+        users("updated_at&sort=desc", 200)[0]["username"],
+        "swapreader"
+    );
+}

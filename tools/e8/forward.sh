@@ -204,6 +204,9 @@ prepare() {
     capture_revoked ce ce "$source/revoked-pat"
     restore_revoked forge target_db "$source/revoked-pat"
     source tools/e8/forward-project.sh
+    source tools/e8/forward-identity.sh
+    forward_identity import
+    forward_identity verify
     source tools/e8/forward-relations.sh
     source tools/e8/forward-visits.sh
     source tools/e8/callouts.sh
@@ -211,6 +214,9 @@ prepare() {
     restore_callouts forge target_db "$source/callouts"
     bash tools/e8/forward-registry.sh import > "$work/distribution.json"
     bash tools/e8/forward-ci.sh import > "$work/history.json"
+    source tools/e8/forward-fetches.sh
+    replay_ce_fetches true
+    replay_ce_fetches false
     sha256sum < "$dir/direct/ce.sql" | cut -d' ' -f1 > "$work/source_sha256"
     cp "$manifest" "$work/manifest.json"
     cp "$dir/ce/lfs" "$work/lfs"

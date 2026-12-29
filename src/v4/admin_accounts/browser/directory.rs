@@ -3,59 +3,35 @@ use super::{Actor, Operation, User, actor};
 use crate::{
     App,
     access::{WebResult, internal},
-    v4::bad_request,
     web::escape,
 };
-use async_graphql::{ID, SimpleObject};
+
 use axum::http::HeaderMap;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use std::fmt::Write as _;
 
-#[derive(SimpleObject)]
-pub(in crate::v4) struct Memberships {
-    nodes: Vec<Membership>,
-}
-
-#[derive(SimpleObject)]
-struct Membership {
-    id: ID,
-    group_count: i32,
-    project_count: i32,
-}
-
 pub(in crate::v4) async fn membership_counts(
     app: &App,
     headers: &HeaderMap,
     usernames: Vec<String>,
-) -> WebResult<Memberships> {
+    limit: i32,
+) -> WebResult<Vec<(i64, String, String, i32, i32)>> {
     let (_, mut tx) = actor(app, headers, Operation::BrowserAdmin).await?;
-    if usernames.len() > 100 {
-        return Err(bad_request("Too many users"));
-    }
-    let rows: Vec<(i64, i32, i32)> = sqlx::query_as(
-        "SELECT u.api_id,
+    let rows = sqlx::query_as(
+        "SELECT u.api_id,u.username,coalesce(u.display_name,u.username),
             (SELECT count(*)::int FROM namespace_membership m JOIN namespaces n ON n.id=m.namespace_id
              WHERE m.actor=u.username AND n.kind='group'),
             (SELECT count(*)::int FROM project_membership p WHERE p.actor=u.username)
-         FROM accounts u WHERE u.username=ANY($1) AND NOT u.resource_bot",
+         FROM accounts u WHERE u.username=ANY($1) AND NOT u.resource_bot ORDER BY u.api_id LIMIT $2",
     )
-    .bind(usernames)
+    .bind(usernames).bind(limit)
     .fetch_all(&mut *tx)
     .await
     .map_err(internal)?;
     tx.commit().await.map_err(internal)?;
-    Ok(Memberships {
-        nodes: rows
-            .into_iter()
-            .map(|(id, group_count, project_count)| Membership {
-                id: ID(format!("gid://gitlab/User/{id}")),
-                group_count,
-                project_count,
-            })
-            .collect(),
-    })
+    Ok(rows)
 }
 
 #[derive(Deserialize)]

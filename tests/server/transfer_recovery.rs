@@ -237,3 +237,64 @@ fn interrupted_transfer_rolls_back_and_retries_after_restart() {
         "1"
     );
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn transferred_and_renamed_project_aliases_redirect_to_absolute_api_urls() {
+    let scratch = tempfile::tempdir().expect("test directory");
+    let root = scratch.path();
+    let postgres = Postgres::start(root);
+    let (app, base) = serve(postgres.forge(), root);
+    let owner = GitAccount::create(&postgres, root, &base, "owner");
+    let api = super::Api::new(&base, &owner);
+    let group = |name| {
+        api.post(
+            "/api/v4/groups",
+            json!({"name":name,"path":name,"visibility":"private"}),
+        )
+    };
+    let source = group("source");
+    let target = group("target");
+    let project = api.post(
+        "/api/v4/projects",
+        json!({"name":"origin","namespace_id":source["id"],"visibility":"private"}),
+    );
+    let path = format!("/api/v4/projects/{}", project["id"]);
+    let alias =
+        |base: &str, group: &str| {
+            let query = "?license=true&fixture=x%2Fy&fixture=%2B";
+            let old = format!("/api/v4/projects/{group}%2Forigin{query}");
+            let location = format!("{base}{path}{query}");
+            let (status, headers, body) = super::request_with_headers(
+                base,
+                &old,
+                &["--header", &owner.private],
+                &root.join("headers"),
+            );
+            assert_eq!(status, 301);
+            let mut fields = headers.lines().filter_map(|line| line.split_once(':'));
+            assert!(fields.clone().any(
+                |(key, value)| key.eq_ignore_ascii_case("location") && value.trim() == location
+            ));
+            assert!(!fields.any(|(key, _)| key.eq_ignore_ascii_case("content-type")));
+            assert_eq!(
+                body,
+                format!("This resource has been moved permanently to {location}")
+            );
+        };
+    api.put(
+        &format!("{path}/transfer"),
+        json!({"namespace":target["id"]}),
+    );
+    alias(&base, "source");
+    api.put(&path, json!({"name":"renamed","path":"renamed"}));
+    alias(&base, "source");
+    alias(&base, "target");
+    drop(app);
+    let (_app, base) = serve(postgres.forge(), root);
+    alias(&base, "source");
+    alias(&base, "target");
+    let shown = super::Api::new(&base, &owner).get(&path);
+    assert_eq!(shown["id"], project["id"]);
+    assert_eq!(shown["path_with_namespace"], "target/renamed");
+}

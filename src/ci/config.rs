@@ -33,6 +33,8 @@ impl Commands {
 #[serde(deny_unknown_fields, default)]
 struct Defaults {
     image: Option<super::image::Config>,
+    services: Option<Vec<super::image::Config>>,
+    retry: Option<u8>,
     before_script: Option<Commands>,
     after_script: Option<Commands>,
     tags: Option<Vec<String>>,
@@ -182,6 +184,8 @@ impl LegacyRef {
 #[serde(deny_unknown_fields)]
 struct JobConfig {
     image: Option<super::image::Config>,
+    services: Option<Vec<super::image::Config>>,
+    retry: Option<u8>,
     #[serde(default)]
     when: When,
     #[serde(default, deserialize_with = "delayed::deserialize")]
@@ -492,6 +496,8 @@ pub(super) struct Job {
     pub bridge_strategy: Option<&'static str>,
     pub bridge_forward: TriggerForward,
     pub image: Option<super::image::Image>,
+    pub services: Vec<super::image::Image>,
+    pub retry: u8,
     pub manual: bool,
     pub delayed_seconds: Option<f64>,
     pub run_when: &'static str,
@@ -575,6 +581,10 @@ pub(super) async fn compile(
     stages.insert(0, ".pre".into());
     stages.push(".post".into());
     let mut defaults: Defaults = extract(&mut root, "default")?.unwrap_or_default();
+    ensure!(
+        defaults.retry.unwrap_or_default() <= 2,
+        "retry must be between 0 and 2"
+    );
     let legacy_image = extract::<super::image::Config>(&mut root, "image")?;
     ensure!(
         legacy_image.is_none() || defaults.image.is_none(),
@@ -586,6 +596,18 @@ pub(super) async fn compile(
         .or(legacy_image)
         .map(super::image::Config::resolve)
         .transpose()?;
+    let legacy_services = extract::<Vec<super::image::Config>>(&mut root, "services")?;
+    ensure!(
+        legacy_services.is_none() || defaults.services.is_none(),
+        "services cannot be defined both globally and under default"
+    );
+    let default_services = defaults
+        .services
+        .take()
+        .or(legacy_services)
+        .map(super::image::services)
+        .transpose()?
+        .unwrap_or_default();
     let legacy_cache = extract::<cache::Definition>(&mut root, "cache")?;
     ensure!(
         legacy_cache.is_none() || defaults.cache.is_none(),
@@ -649,7 +671,8 @@ pub(super) async fn compile(
         files: &ctx.files,
     });
     let mut caches = rules::Caches::default();
-    if let Some(workflow) = extract::<rules::Workflow>(&mut root, "workflow")? {
+    let workflow = extract::<rules::Workflow>(&mut root, "workflow")?;
+    if let Some(workflow) = &workflow {
         for rule in &workflow.rules {
             rule.delay("workflow:rules:rule", true)?;
         }
@@ -696,7 +719,7 @@ pub(super) async fn compile(
                 && !name.contains('\0'),
             "unsupported job name"
         );
-        if matches!(name, "include" | "workflow" | "services" | "spec" | "types") {
+        if matches!(name, "include" | "workflow" | "spec" | "types") {
             bail!("unsupported CI configuration key {name}");
         }
         let mut job: JobConfig = yaml_serde::from_value(value)
@@ -732,6 +755,8 @@ pub(super) async fn compile(
         if bridge_target.is_some() {
             ensure!(
                 job.image.is_none()
+                    && job.services.is_none()
+                    && job.retry.is_none()
                     && job.before_script.is_none()
                     && job.after_script.is_none()
                     && job.cache.is_none()
@@ -901,7 +926,7 @@ pub(super) async fn compile(
                 rule.is_some_and(|rule| rule.when != Some(rules::When::Never))
             } else {
                 job.only.as_ref().map_or_else(
-                    || !context.is_merge_request(),
+                    || workflow.is_some() || !context.is_merge_request(),
                     |refs| refs.iter().any(|item| item.matches(context)),
                 ) && !job
                     .except
@@ -962,6 +987,20 @@ pub(super) async fn compile(
             .map(super::image::Config::resolve)
             .transpose()?
             .or_else(|| default_image.clone().filter(|_| inherits("image")));
+        let retry = job
+            .retry
+            .or_else(|| {
+                defaults
+                    .retry
+                    .filter(|_| bridge_target.is_none() && inherits("retry"))
+            })
+            .unwrap_or_default();
+        ensure!(retry <= 2, "job {name} retry must be between 0 and 2");
+        let services = match job.services {
+            Some(config) => super::image::services(config)?,
+            None if bridge_target.is_none() && inherits("services") => default_services.clone(),
+            None => Vec::new(),
+        };
         let environment = if job.environment.is_some() || job.resource_group.is_some() {
             let available = context
                 .filter(|_| included && rejected.is_none())
@@ -1038,6 +1077,8 @@ pub(super) async fn compile(
             bridge_strategy,
             bridge_forward,
             image,
+            services,
+            retry,
             manual: rule_error.is_none() && manual,
             delayed_seconds,
             run_when,
@@ -1300,6 +1341,30 @@ override:
         ] {
             assert!(parse(invalid.as_bytes()).await.is_err(), "{invalid}");
         }
+    }
+
+    #[tokio::test]
+    async fn resolves_service_images_and_honors_an_empty_override() {
+        let jobs = parse(
+            br#"
+default:
+  services: ["redis:7", {name: "postgres:16", pull_policy: always}]
+first: {script: echo first}
+second: {services: [], script: echo second}
+"#,
+        )
+        .await
+        .expect("service images");
+        let first = jobs.iter().find(|job| job.name == "first").expect("first");
+        let second = jobs
+            .iter()
+            .find(|job| job.name == "second")
+            .expect("second");
+        assert_eq!(
+            serde_json::to_value(&first.services).expect("runner services"),
+            serde_json::json!([{"name":"redis:7"},{"name":"postgres:16","pull_policy":["always"]}])
+        );
+        assert!(second.services.is_empty());
     }
 
     #[tokio::test]

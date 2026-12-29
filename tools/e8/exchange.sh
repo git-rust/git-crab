@@ -15,6 +15,23 @@ e8_check_driver_revision() {
     fi
 }
 
+# Both entry points must verify the server before starting it on a restored copy.
+e8_check_recorded_server() {
+    jq -es --arg revision "$E8_FORGE_SHA" --arg digest "$1" '
+      length==1 and (.[0].environment.forge | .revision==$revision and .sha256==$digest)' "$E8_A" >/dev/null || {
+        echo 'The server build differs from round A.' >&2
+        return 1
+    }
+}
+e8_check_unchanged_server() {
+    local digest
+    digest=$(sha256sum < "$FORGE_BIN") || return 1
+    [[ ${digest%% *} == "$1" ]] || {
+        echo 'The server build changed after preflight.' >&2
+        return 1
+    }
+}
+
 # Match tools/e7/ui.sh. CPU order selects the CE and Forge clients respectively.
 e8_ui_clients() {
     local cpus=${E8_BROWSER_CPUS:-}
@@ -451,6 +468,85 @@ e8_fence() {
     e8_snapshot
 }
 
+# The CI hook is removed before the issue hook runs. Its request journal
+# disappears with it, but the committed delivery effect remains in the dump.
+e8_record_delivery() {
+    local kind=$1 project=$2 journal=
+    [[ $E7_SIDE == forge && ${E8_PAIRED:-0} == 1 && ${E8_REPLAY:-0} != 1 ]] || return 0
+    [[ $kind == issue || $kind == push ]] || return 1
+    [[ ! -e $E7_ROOT/$kind.delivery ]] || return 1
+    if [[ $kind == issue ]]; then
+        journal=$(jq -ceS '.[0].request_data | objects' "$E7_ROOT/response" | sha256sum) || return 1
+    fi
+    tail -n +2 "$E7_ROOT/receipt" | jq -ces --arg kind "$kind" --argjson project "$project" \
+        --arg journal "${journal%% *}" \
+        --slurpfile wire "$E7_ROOT/$kind.wire" --slurpfile api "$E7_ROOT/response" '
+        select(length==1 and ($wire|length)==1 and ($api|length)==1 and ($api[0]|length)==1) |
+        .[0] as $body | $wire[0] as $w | $api[0][0] as $e | $e.request_data as $saved |
+        select($body.object_kind==$kind and $saved.object_kind==$kind and
+          $body.project.id==$project and $saved.project.id==$project
+          and $e.trigger==($kind+"_hooks") and $e.response_status=="200"
+          and $w.source_id==$e.request_headers["Idempotency-Key"] and $w.source_id==$e.request_headers["webhook-id"]
+          and ($w.source_id|test("^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"))
+          and ($w.payload_sha256|test("^[0-9a-f]{64}$"))) |
+        if $kind=="issue" then
+          select($body.object_attributes.project_id==$project and $body.object_attributes.action=="open" and
+                 $body.object_attributes==$saved.object_attributes and
+                 ($body.object_attributes.id|type=="number" and .>0 and .==floor)) |
+          {object_id:$body.object_attributes.id,commit_sha:null,journal_sha256:$journal}
+        else
+          select($body.project_id==$project and $saved.project_id==$project and
+                 $body.ref=="refs/heads/e8-proof-a" and $saved.ref==$body.ref and
+                 $body.before==("0"*40) and $saved.before==$body.before and
+                 $body.after==$saved.after and ($body.after|test("^[0-9a-f]{40}$"))) |
+          {object_id:$project,commit_sha:$body.after,journal_sha256:null}
+        end | .+{object_kind:$e.trigger,source_id:$w.source_id,project_id:$project,payload_sha256:$w.payload_sha256}' \
+        > "$E7_ROOT/$kind.delivery.new" || return 1
+    mv "$E7_ROOT/$kind.delivery.new" "$E7_ROOT/$kind.delivery"
+}
+
+e8_hash_checkpoint() (
+    local -a receipts=()
+    cd "$E8_CHECKPOINT" || exit 1
+    if [[ ${E8_PAIRED:-0} == 1 ]]; then
+        jq -ces 'select(length==2 and .[0].object_kind=="issue_hooks" and .[1].object_kind=="push_hooks"
+                    and .[0].source_id!=.[1].source_id and .[0].project_id!=.[1].project_id)' \
+            "$E7_RUN/forge/issue.delivery" "$E7_RUN/forge/push.delivery" >forge-deliveries.json || exit 1
+        chmod 400 forge-deliveries.json
+        receipts=(forge-deliveries.json)
+    fi
+    sha256sum ./*.tar ce/* fence/{queues,watermark} "${receipts[@]}" > SHA256SUMS
+)
+
+# A queue's jobs and scores can stay the same while its Redis counters change.
+# Bind both manifests to round A before trusting any locally recomputed hashes.
+e8_verify_checkpoint() {
+    local dir=$1 members
+    # An added optional input such as ce/artifact-locks.json would otherwise
+    # be consumed even if neither manifest contained a digest for it.
+    members=$(
+        cd "$dir" || exit 1
+        local -a paths=(./*.tar ce/* fence/{queues,watermark})
+        if [[ -e forge-deliveries.json || -L forge-deliveries.json ]]; then
+            paths+=(forge-deliveries.json)
+        fi
+        jq -cn --args '$ARGS.positional|sort' "${paths[@]}"
+    ) || return 1
+    jq -se --argjson members "$members" --rawfile files "$dir/SHA256SUMS" --rawfile sql "$dir/direct/SHA256SUMS" '
+        def matches($raw):
+            all(.[]; type=="string" and test("^[0-9a-f]{64}$")) and
+            ((to_entries|map(.value+"  "+.key)|sort)==($raw|split("\n")|map(select(length>0))|sort));
+        select(length==1) | .[0].exchange as $e |
+        ($e.checkpoint.sha256 | keys==$members and has("./ce.tar") and has("./forge.tar") and has("./ce-registry.tar")
+            and has("fence/queues") and has("fence/watermark") and matches($files)) and
+        ({"ce.sql":$e.ce_to_forge.direct.source_sha256,
+          "forge.sql":$e.forge_to_ce.direct.source_sha256} | matches($sql))' "$2" >/dev/null || {
+        echo 'Checkpoint manifests differ from round A.' >&2
+        return 1
+    }
+    (cd "$dir" && sha256sum --strict --quiet -c SHA256SUMS && cd direct && sha256sum --strict --quiet -c SHA256SUMS)
+}
+
 e8_snapshot() {
     local dir=$E8_CHECKPOINT
     bash tools/e8/fence.sh --stop-synthetic "$dir/fence"
@@ -463,7 +559,7 @@ e8_snapshot() {
     tar -C "$E7_RUN/forge" -cf "$dir/forge.tar" repos registry/blobs registry/issuer.key
     tar -C "$E7_RUN/ce" -cf "$dir/ce-registry.tar" registry/blobs
     chmod 400 "$dir"/*.tar
-    (cd "$dir" && sha256sum ./*.tar ce/* fence/{queues,watermark} > SHA256SUMS)
+    e8_hash_checkpoint
     e8_fenced=$(e8_clock_ms)
 }
 

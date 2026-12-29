@@ -154,6 +154,10 @@ pub(super) struct Input {
     lfs_enabled: Option<bool>,
     #[serde(default, deserialize_with = "super::optional_boolean")]
     shared_runners_enabled: Option<bool>,
+    #[serde(default, deserialize_with = "super::optional_boolean")]
+    remove_source_branch_after_merge: Option<bool>,
+    #[serde(default, deserialize_with = "super::optional_boolean")]
+    request_access_enabled: Option<bool>,
     packages_enabled: Option<bool>,
     #[serde(default, deserialize_with = "super::present")]
     public_jobs: Option<Option<Value>>,
@@ -335,6 +339,8 @@ pub(super) async fn create(
         .unwrap_or_default(),
         lfs_enabled: input.lfs_enabled,
         shared_runners_enabled: input.shared_runners_enabled,
+        remove_source_branch_after_merge: input.remove_source_branch_after_merge.unwrap_or(true),
+        request_access_enabled: input.request_access_enabled.unwrap_or(true),
         packages_enabled: input.packages_enabled.unwrap_or(true),
         package_registry_level,
         path,
@@ -432,6 +438,10 @@ pub(super) struct MergeSettings {
     lfs_enabled: Option<bool>,
     #[serde(default, deserialize_with = "super::optional_boolean")]
     shared_runners_enabled: Option<bool>,
+    #[serde(default, deserialize_with = "super::optional_boolean")]
+    remove_source_branch_after_merge: Option<bool>,
+    #[serde(default, deserialize_with = "super::optional_boolean")]
+    request_access_enabled: Option<bool>,
     packages_enabled: Option<bool>,
     #[serde(default, deserialize_with = "super::present")]
     public_jobs: Option<Option<Value>>,
@@ -461,6 +471,8 @@ pub(super) struct MergeSettings {
     ci_separated_caches: Option<bool>,
     #[serde(default, deserialize_with = "super::optional_boolean")]
     keep_latest_artifact: Option<bool>,
+    skip_branch_pipelines_for_mrs: Option<bool>,
+    group_runners_enabled: Option<bool>,
     squash_option: Option<crate::squash::Policy>,
     only_allow_merge_if_all_discussions_are_resolved: Option<bool>,
 }
@@ -479,7 +491,9 @@ pub(super) async fn change(
         .map(|value| project_visibility(value.as_ref().and_then(Value::as_str)))
         .transpose()?;
     let changing_ci_visibility = input.public_jobs.is_some() || input.builds_access_level.is_some();
-    let changing_keep_latest = input.keep_latest_artifact.is_some();
+    let changing_ci_settings = input.keep_latest_artifact.is_some()
+        || input.skip_branch_pipelines_for_mrs.is_some()
+        || input.group_runners_enabled.is_some();
     let changing_default = input.default_branch.is_some();
     let changing_identity = input.path.is_some() || input.name.is_some();
     let description_is_null = input.description.as_ref().map(Option::is_none);
@@ -501,12 +515,14 @@ pub(super) async fn change(
         Err(error)
             if (issues_level.is_some()
                 || input.shared_runners_enabled.is_some()
+                || input.remove_source_branch_after_merge.is_some()
+                || input.request_access_enabled.is_some()
                 || changing_ci_visibility
                 || changing_mr_access
                 || changing_repo_access
                 || changing_releases_access
                 || changing_registry
-                || changing_keep_latest
+                || changing_ci_settings
                 || changing_default
                 || changing_identity
                 || visibility.is_some())
@@ -596,6 +612,8 @@ pub(super) async fn change(
         && input.cicd_catalog_enabled.is_none()
         && input.lfs_enabled.is_none()
         && input.shared_runners_enabled.is_none()
+        && input.remove_source_branch_after_merge.is_none()
+        && input.request_access_enabled.is_none()
         && input.packages_enabled.is_none()
         && input.package_registry_access_level.is_none()
         && input.pages_access_level.is_none()
@@ -608,7 +626,7 @@ pub(super) async fn change(
         && input.merge_method.is_none()
         && input.build_timeout.is_none()
         && input.ci_separated_caches.is_none()
-        && !changing_keep_latest
+        && !changing_ci_settings
         && !changing_default
         && !changing_identity
         && description.is_none()
@@ -731,7 +749,11 @@ pub(super) async fn change(
         ci_forward_deployment_rollback_allowed=coalesce($25,ci_forward_deployment_rollback_allowed),
         description=coalesce($26,description),description_is_null=coalesce($27,description_is_null),pages_access_level=coalesce($28,pages_access_level),
         issues_access_level=coalesce($29,issues_access_level),lfs_enabled=coalesce($30,lfs_enabled),
-        shared_runners_enabled=coalesce($31,shared_runners_enabled)
+        shared_runners_enabled=coalesce($31,shared_runners_enabled),
+        remove_source_branch_after_merge=coalesce($32,remove_source_branch_after_merge),
+        skip_branch_pipelines_for_mrs=coalesce($33,skip_branch_pipelines_for_mrs),
+        group_runners_enabled=coalesce($34,group_runners_enabled),
+        request_access_enabled=coalesce($35,request_access_enabled)
         WHERE id=$1 AND EXISTS(
         SELECT FROM project_access a WHERE a.id=$1 AND a.actor=$4 AND a.role IN ('owner','maintainer')
         AND ($7 IS NULL OR $7=pipeline_variable_role OR a.role='owner' OR pipeline_variable_role IN ('developer','maintainer'))
@@ -745,6 +767,9 @@ pub(super) async fn change(
         .bind(branch_change.as_ref().map(|(branch, _, _)| branch))
         .bind(input.ci_forward_deployment_enabled).bind(input.ci_forward_deployment_rollback_allowed)
         .bind(description).bind(description_is_null).bind(input.pages_access_level).bind(issues_level).bind(input.lfs_enabled).bind(input.shared_runners_enabled)
+        .bind(input.remove_source_branch_after_merge)
+        .bind(input.skip_branch_pipelines_for_mrs).bind(input.group_runners_enabled)
+        .bind(input.request_access_enabled)
         .fetch_optional(&mut *tx).await.map_err(internal)?;
     let Some((description, repository, builds, merge_requests)) = updated else {
         return Err(super::issues::forbidden().into());

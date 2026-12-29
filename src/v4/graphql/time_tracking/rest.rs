@@ -252,18 +252,25 @@ async fn write(
         }
     }
     let update = match target {
+        // Issue timelogs touch their parent at most once a minute. An estimate
+        // is an edit to the parent itself and must be saved immediately.
+        Target::Issue(id) if matches!(change, Change::Spend | Change::ResetSpent) => sqlx::query(
+            "UPDATE issues SET updated_at=statement_timestamp()
+                         WHERE id=$1 AND updated_at<=statement_timestamp()-interval '1 minute'",
+        )
+        .bind(id),
         Target::Issue(id) => {
-            sqlx::query("UPDATE issues SET time_estimate=$2,updated_at=now() WHERE id=$1").bind(id)
+            sqlx::query("UPDATE issues SET time_estimate=$2,updated_at=now() WHERE id=$1")
+                .bind(id)
+                .bind(stats.time_estimate)
         }
         Target::Review(id) => {
-            sqlx::query("UPDATE reviews SET time_estimate=$2,updated_at=now() WHERE id=$1").bind(id)
+            sqlx::query("UPDATE reviews SET time_estimate=$2,updated_at=now() WHERE id=$1")
+                .bind(id)
+                .bind(stats.time_estimate)
         }
     };
-    update
-        .bind(stats.time_estimate)
-        .execute(&mut *tx)
-        .await
-        .map_err(internal)?;
+    update.execute(&mut *tx).await.map_err(internal)?;
     tx.commit().await.map_err(internal)?;
     Ok((status, stats.json()).into_response())
 }

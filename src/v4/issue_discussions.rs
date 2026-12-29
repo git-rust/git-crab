@@ -65,6 +65,7 @@ pub(super) struct DiscussionNote {
 
 #[derive(Clone, Copy)]
 pub(super) enum ReadScope {
+    RestComments,
     Comments,
     Activity,
     All,
@@ -75,7 +76,7 @@ impl ReadScope {
         let activity_key = "coalesce(n.discussion_id,n.id::text)";
         let individual = "NOT EXISTS (SELECT FROM issue_notes original WHERE original.id=n.id AND original.thread_id IS NOT NULL)";
         match self {
-            Self::Comments => (
+            Self::RestComments | Self::Comments => (
                 ISSUE_DISCUSSION,
                 "n.discussion_id",
                 "n.thread_id IS NULL",
@@ -99,7 +100,7 @@ async fn read_groups(
     // Only the work item timeline needs activity metadata. Its rows have already
     // passed the issue visibility check in this same read snapshot.
     let activity = match scope {
-        ReadScope::Comments => "NULL::jsonb",
+        ReadScope::RestComments | ReadScope::Comments => "NULL::jsonb",
         ReadScope::All | ReadScope::Activity => {
             "(SELECT jsonb_build_object('old_title',e.old_title,'new_title',e.new_title,
                 'mention',mr.id IS NOT NULL,
@@ -204,7 +205,7 @@ async fn list(
         i64::from(page.size),
         page.offset() as i64,
         false,
-        ReadScope::Comments,
+        ReadScope::RestComments,
     )
     .await?;
     page.response(&app.origin, &uri, groups, total)
@@ -224,7 +225,7 @@ pub(super) async fn read_page(
     let (thread, key, _, filter) = scope.query();
     // An issue reader need not have repository or merge request access.
     // Pick one source for counts, cursors and notes in the same snapshot.
-    let show_reviews = if matches!(scope, ReadScope::Comments) {
+    let show_reviews = if matches!(scope, ReadScope::RestComments | ReadScope::Comments) {
         false
     } else {
         let readable: bool = sqlx::query_scalar(
@@ -246,20 +247,31 @@ pub(super) async fn read_page(
         }
     };
     let from = thread.discussion_source(show_internal, show_reviews);
-    let total: i64 = sqlx::query_scalar(&format!("SELECT count(DISTINCT {key}) {from}{filter}"))
-        .bind(ctx.project.id)
-        .bind(iid)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(internal)?;
+    let (total, imported): (i64, bool) = sqlx::query_as(&format!(
+        "SELECT count(DISTINCT {key}), {} {from}{filter}",
+        if matches!(scope, ReadScope::RestComments) {
+            super::notes::IMPORTED_ISSUE
+        } else {
+            "false"
+        }
+    ))
+    .bind(ctx.project.id)
+    .bind(iid)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(internal)?;
     let direction = if descending { "DESC" } else { "ASC" };
     // A page can cut across a set of comments and state changes with the same
     // timestamp. Keep the whole boundary group until we compare the source IDs.
     // Restrict receipt lookups to the visible notes in this prefix.
-    let mixed = matches!(scope, ReadScope::All);
-    let (columns, window, source_note) = if mixed {
+    let use_receipts = imported || matches!(scope, ReadScope::All);
+    let (columns, window, source_note) = if use_receipts {
         (
-            ", min(n.issue_id) AS issue_id, array_agg(n.id) FILTER (WHERE NOT n.system) AS note_ids",
+            if imported {
+                ", min(n.issue_id) AS issue_id, array_agg(n.id) AS note_ids"
+            } else {
+                ", min(n.issue_id) AS issue_id, array_agg(n.id) FILTER (WHERE NOT n.system) AS note_ids"
+            },
             format!("ORDER BY started {direction} FETCH FIRST ($5) ROWS WITH TIES"),
             "ELSE (SELECT min(source_note) FROM (
                 SELECT min(r.source_note) AS source_note FROM gitlab_issue_note_imports r
@@ -290,7 +302,7 @@ pub(super) async fn read_page(
         .bind(iid)
         .bind(size)
         .bind(offset);
-    if mixed {
+    if use_receipts {
         page = page.bind(offset.saturating_add(size));
     }
     let ids: Vec<String> = page.fetch_all(&mut *tx).await.map_err(internal)?;

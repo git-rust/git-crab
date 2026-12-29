@@ -68,17 +68,23 @@ server="$PWD/target/debug/forge-server"
 [[ -x $server && $(realpath "$server") == "$server" ]]
 [[ $(sha256sum < "$server" | cut -d' ' -f1) == "${APPROVED_BINARY_SHA256:?}" ]]
 export FORGE_BIN="$server" E8_FORGE_SHA="$APPROVED_REVISION"
+export APPROVED_REVISION APPROVED_BINARY_SHA256
 ```
 
 ## Check the server before changing the lab
 
 Use the commit that built the selected server, including any `--access-log`
 override. The [reverse converter](reverse/README.md) accepts SQLx migrations
-284 through 311 or 315 through 320. From 302 onward, both migration state
+284 through 311, 315 through 320 and the pinned 387 tree. From 302 onward, both migration state
 tables must exist and be empty. The converter guide lists additional
 empty tables from 303, CI fields that must stay null from 315 and the
 wiki and star checks for 318–320.
-Builds at migrations 383 through 387 cannot complete the exchange.
+Versions 321 through 386 still fail the candidate check. The 387 check
+requires the exact migration tree and the restored database must match all
+336 recorded digests. A passing candidate check only admits the synthetic
+fixture to testing. It does not establish that either transfer works.
+The current build has 343 migrations through 395, with 393 absent.
+It cannot complete the exchange.
 
 The [original migration 320 build](https://github.com/git-rust/git-crab/commit/a71ff5052bbda0a63fd10941b22b51a9fdffa3ce)
 also fails the history check. It lacks migrations 311 and 315 through 319.
@@ -92,8 +98,19 @@ build revision. Verify the binary digest against the build record. Repeat
 this step if either value changes. Fetch the server revision in the driver
 checkout if needed. Keep the driver at its own commit.
 
+Export `APPROVED_REVISION` and `APPROVED_BINARY_SHA256` together from the
+verified build record. If either is set, the driver checks both before
+running the server CLI. A fresh `E8_CAPACITY=1` run requires both. An
+ordinary check or run can omit both. A checkpoint restart checks the
+server revision and digest saved in round A even without the pair.
+
+With `E8_CAPACITY=1`, the check also reads the host cgroup limits and the
+counters required by the sampler. Run `python3 -B tools/e8/capacity_sample.py --check-host`
+to check them independently. This produces no measurement.
+
 The check reads the migration tree and runs the server's
-`import-ci-history --help` without contacting CE. It cannot confirm the
+`import-ci-history --help` to check for `--preflight` and
+`--preserve-source-ids` without contacting CE. It cannot confirm the
 executable's provenance or exercise the direct probe. Stop on any error.
 
 ```bash
@@ -104,11 +121,30 @@ At startup and on `--from-checkpoint`, the driver checks the importer
 again. If its checkout lacks the server revision, it warns and defers
 only the schema check. To resume, use the driver commit recorded in
 round A. The driver checks this commit before contacting the lab on
-`--from-checkpoint` and again before round B. Keep the checkout clean
+`--from-checkpoint` and again before round B. A direct `resume.sh` also
+checks the server revision and executable digest against round A before
+checking clients. It rechecks the digest before starting the restored
+server and after the inherited reads. Keep the checkout clean
 because a commit ID cannot identify uncommitted changes.
 The restored checkpoint must always pass the full migration checksum and
 data inventory checks. Run `bash tools/e8/test-paired-schema.sh` to exercise
 both startup paths with synthetic migration histories.
+
+## Freeze the scope before round A
+
+Keep CE authoritative. After the candidate check, save the full
+[inventory and plan](#check-a-candidate-against-the-pinned-inventory)
+unchanged. For [each scope](#record-each-decision), record the required
+IDs, actors, routes, operations, volumes and exclusions. Retain the full
+denominators alongside any subset. Include the four-project workload and
+both rollback points. Leave `target_ms` null until the operator approves
+a downtime target.
+
+Record the clean server and driver commits, binary digest, CE revision and
+image digest, enabled services, topology, host limits and actual client
+versions. Save the SHA-256 of the frozen scope record with the run ID.
+Keep it separate from `candidate.fixtures_sha256`, which uses identities
+created in round A. A changed scope or build requires a new run.
 
 ## Configure the workload
 
@@ -437,6 +473,30 @@ Under load, both samplers must cover the timed work before the barrier. E8 sums 
 
 Coverage credits only the explicitly mapped operations. The inventory counts form a lower bound. Passing a single wiki transaction, for example, leaves the rest of the wiki surface untested. The `missing` list names areas where full coverage still needs work. An omitted test, an observed incompatibility and a skipped round have distinct outcomes. Never approve a switch on a partial report.
 
+## Record each decision
+
+Keep a versioned report per run and scope digest. Preserve earlier release
+reports. Give each row its own GO, NO-GO or blocked decision and link the
+first unresolved mismatch to its issue. A preflight stop leaves the
+affected phases unmeasured.
+
+| Scope | Evidence to review |
+| --- | --- |
+| Empty evaluation | Installation and client checks on a disposable instance with no imported data |
+| Selected migration | Every selected object, permission and external store after conversion, restart and both rollbacks |
+| Direct exchange | Native startup against independent copies in each direction without conversion |
+| Full replacement | All CE requirements, including [browser](https://github.com/git-rust/git-crab/issues/20) and [GraphQL](https://github.com/git-rust/git-crab/issues/42) gaps |
+
+Report passed, failed, skipped and missing counts against each phase's
+required total. Keep client parity separate from storage recovery. Include
+the observed downtime, objective status, acknowledged writes, first
+bottleneck and reasons for API or visual differences. Recompute the report
+from the same immutable evidence in a clean checkout. Missing mandatory
+evidence, lost writes, unauthorized access, duplicate effects, failed
+required samples and unexplained differences each block approval. Keep the
+[existing CE installation](../../docs/compatibility.md#6-migration-decision)
+authoritative regardless of the rehearsal result.
+
 ## Teardown
 
 The client driver revokes its temporary SSH keys and runners. The paired driver leaves the converted databases and private registries available for inspection. Stop the two standalone registries and the converted PostgreSQL cluster, then follow [the lab restoration steps](reverse/README.md) with the new CE target fenced. Keep the original stores offline until the target is fenced. Check the original database identities and storage hashes before reopening the lab. Revoke fixture credentials and dispose of the private test data when the investigation ends.
@@ -591,8 +651,13 @@ under each trial's `acknowledgments`. Record the hashes of each logical
 write in `accepted`, then reconstruct them independently in `recovered`
 and `rolled_back`. The first trial covers the frozen checkpoint. The second
 must include every earlier acknowledgment and at least one new verified
-write per direction. An operation missing from all three ledgers requires
-a separate check against the client's original log.
+write per direction.
+
+Check each trial and direction against the client's original log. Reject
+duplicate operation IDs even if the associated values differ. Recompute
+[the canonical digest](candidate.py) for each original entry and require an
+exact match with `accepted` before comparing the two independent readbacks.
+This catches a write missing from all three ledgers.
 
 Operation IDs must be unique within each direction. A ledger entry can
 include the direction, but the comparator uses the containing direction

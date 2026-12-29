@@ -1,4 +1,5 @@
 """Capture only a disposable CE fixture and replay it on a fresh native cluster."""
+from datetime import datetime
 from hashlib import file_digest
 import json
 import os
@@ -12,6 +13,7 @@ from urllib.parse import quote
 from ce_lab import VERSION, disposable, require, run
 from ce_review_history import capture as capture_review, check_denied, milliseconds
 import ce_review_control as control
+import ce_review_blockers as blockers
 
 ROOT = Path(__file__).resolve().parents[1]
 BINARY = ROOT / "target/debug/forge-server"
@@ -79,8 +81,10 @@ def issue_pair(rows, actor, admin, closing_commit):
                 and row["closed_by_id"] == closer and row["state"] == "closed")
         note, = row["notes"]
         event, = row["resource_state_events"]
-        require(note["author_id"] == actor and note["internal"] is True and note["system"] is False
+        require(note["author_id"] == closer and note["internal"] is True and note["system"] is False
                 and note["noteable_id"] == row["id"] and note["project_id"] == row["project_id"])
+        if origin is not None:
+            require(datetime.fromisoformat(note["created_at"]) == datetime.fromisoformat(event["created_at"]))
         require(event["user_id"] == closer and event["state"] == "closed" and event["issue_id"] == row["id"]
                 and event["source_commit"] == origin and event["source_merge_request_id"] is None
                 and event["close_after_error_tracking_resolve"] is False
@@ -164,6 +168,67 @@ def read_discussion(path, note, owner, peer):
     return address
 
 
+def check_note_pages(read, endpoint, expected, discussions=None):
+    observed = []
+    # Allow up to four unrelated system discussions before the required empty page.
+    for page in range(1, 9):
+        rows = read(f"{endpoint}per_page=1&page={page}")
+        if rows == []:
+            for item, original in zip(observed, expected, strict=True):
+                check_note(item, original)
+            return page
+        item, = rows
+        if discussions is not None:
+            note, = item["notes"]
+            if note["system"] is True:
+                continue
+            require(item["individual_note"] is True and re.fullmatch("[a-f0-9]{40}", item["id"]))
+            require(discussions.setdefault(note["id"], item["id"]) == item["id"])
+            item = note
+        observed.append(item)
+    raise ValueError("Missing end of CE note pages")
+
+
+def check_note_order(owner, peer, project, actor, admin):
+    """Match the backdated beta case in internal_issue_notes before the local comment."""
+    scope = f"/projects/{project}/issues"
+    issue = peer(scope, "POST", {"title": "Note order"}, 201)
+    require(issue["project_id"] == project and issue["author"]["id"] == actor and issue["iid"] > 0)
+    path = scope + f"/{issue['iid']}"
+    notes = path + "/notes"
+    stamp = issue["created_at"]
+    before = peer(notes, "POST", {"body": "Before"}, 201)
+    internal = owner(notes, "POST", {"body": "Internal", "internal": True, "created_at": stamp}, 201)
+    after = owner(notes, "POST", {"body": "After", "created_at": stamp}, 201)
+    require(0 < before["id"] < internal["id"] < after["id"])
+    for item, author, body, hidden in ((before, actor, "Before", False), (internal, admin, "Internal", True),
+                                       (after, admin, "After", False)):
+        require(item["project_id"] == project and item["noteable_type"] == "Issue"
+                and item["noteable_id"] == issue["id"] and item["noteable_iid"] == issue["iid"]
+                and item["author"]["id"] == author and item["body"] == body
+                and item["internal"] is hidden and item["system"] is False)
+    for field in ("created_at", "updated_at"):
+        require(milliseconds(internal[field]) == milliseconds(after[field]) == milliseconds(stamp)
+                < milliseconds(before[field]))
+
+    # CE replaces created_at with the note ID. Edits and discussions use the ID only for ties.
+    by_id = (before, internal, after)
+    by_time = (internal, after, before)
+    pages = 0
+    discussions = {}
+    comments = notes + "?activity_filter=only_comments&"
+    for read in (owner, peer):
+        for query, expected in (("", by_id[::-1]), ("sort=asc&", by_id),
+                                ("order_by=created_at&sort=asc&", by_id),
+                                ("order_by=created_at&sort=desc&", by_id[::-1]),
+                                ("order_by=updated_at&sort=asc&", by_time),
+                                ("order_by=updated_at&sort=desc&", by_time[::-1])):
+            pages += check_note_pages(read, comments + query, expected)
+        pages += check_note_pages(read, path + "/discussions?", by_time, discussions)
+    require(len(set(discussions.values())) == 3)
+    return pages
+
+
 def close_by_commit(owner, issue, admin, wait_for):
     scope = f"/projects/{issue['project_id']}"
     project = owner(scope)
@@ -199,13 +264,34 @@ def close_by_commit(owner, issue, admin, wait_for):
     return wait_for(recorded, "CE commit closure event")
 
 
-def check_outsider(base, owner, admin, actor, paths):
+def note_at_close(sql, owner, peer, path, events, body):
+    """Use the owner's note timestamp permission. Never modify the closure event."""
+    event, = events
+    stamp = json.loads(run(*sql, "-v", f"issue={event['resource_id']}", "-v", f"event={event['id']}", data=b"""
+BEGIN READ ONLY;
+SET LOCAL TIME ZONE 'UTC';
+SELECT to_json(created_at::timestamptz) FROM resource_state_events
+WHERE issue_id=:'issue'::bigint AND id=:'event'::bigint AND state=2;
+COMMIT;
+"""))
+    require(milliseconds(stamp) == milliseconds(event["created_at"]))
+    note = owner(path + "/notes", "POST", {"internal": True, "body": body, "created_at": stamp}, 201)
+    require(datetime.fromisoformat(note["created_at"]) == datetime.fromisoformat(event["created_at"]))
+    for read in (owner, peer):
+        current, = read(path + "/resource_state_events")
+        require(current["id"] == event["id"] and current["created_at"] == event["created_at"]
+                and current["user"]["id"] == note["author"]["id"] and current["source_commit"] == event["source_commit"])
+    return note
+
+
+def check_outsider(base, owner, admin, actor, paths, *, tagged_only=False):
     """Use a separate read-only identity after the account snapshots are complete."""
     from ce_package_import import api, request
 
     require(re.fullmatch(r"http://127\.0\.0\.1:[0-9]+", base))
     # Three endpoints per issue, six per unretained MR and ten on the tagged control.
-    require(len(paths) == len(set(paths)) == 28 and all(p.startswith("/projects/") for p in paths))
+    require(len(paths) == len(set(paths)) == (10 if tagged_only else 28)
+            and all(p.startswith("/projects/") for p in paths))
     name = "reviewoutside"
     user = api(base, owner, "/api/v4/users", "POST", {
         "username": name, "name": "Review outsider", "email": name + "@example.invalid",
@@ -276,12 +362,14 @@ def capture(directory, private, cid):
             "labels": tag["name"], "milestone_id": milestone["id"],
         }, 201)
         path = scope + f"/issues/{issue['iid']}"
-        note = peer(path + "/notes", "POST", {"internal": True, "body": "Private " + label}, 201)
         if label == "first":
+            note = peer(path + "/notes", "POST", {"internal": True, "body": "Private " + label}, 201)
             peer(path, "PUT", {"state_event": "close"})
             saved, events = owner(path), owner(path + "/resource_state_events")
         else:
-            saved, events, closing_commit = close_by_commit(owner, issue, admin, wait_for)
+            _, events, closing_commit = close_by_commit(owner, issue, admin, wait_for)
+            note = note_at_close(sql, owner, peer, path, events, "Private " + label)
+            saved = owner(path)
         detail = path + f"/notes/{note['id']}"
         internal = read_note(detail, note, owner, peer)
         require(saved["id"] == issue["id"])
@@ -309,6 +397,7 @@ def capture(directory, private, cid):
     owner(f"/projects/{tagged}/members", "POST", {"user_id": actor, "access_level": 30}, 201)
     tagged_id, _, tagged_paths = capture_review(directory, private, owner, peer, sql, tagged, actor, admin, retained=True)
     require(tagged_id not in (local_id, fork_id))
+    stage("ce.note_order_pages", check_note_order(owner, peer, tagged, actor, admin))
     for paths in (local_paths, fork_paths, tagged_paths):
         check_denied(paths, lambda path: smoke.api(base, "/api/v4" + path)[0])
     require(smoke.api(base, f"/api/v4/users/{actor}/block", "Bearer " + private["QA_TOKEN"], "POST")[0]
@@ -321,8 +410,7 @@ def capture(directory, private, cid):
         check_denied(paths, lambda path: smoke.api(base, "/api/v4" + path, "Bearer " + private["QA_PEER_TOKEN"])[0])
     stage("ce.tagged_review", 1)
     # Neither rewritten head survives in the first two projects or their fork.
-    # Keep these checks out of the GitCrab checkpoints and target input files.
-    print(json.dumps({"stage": "ce.review_source_only", "versions": 4, "force_pushes": 2, "forks": 1,
+    print(json.dumps({"stage": "ce.review_unretained", "versions": 4, "force_pushes": 2, "forks": 1,
                       "manual_closures": 2, "deleted_branches": 2, "resolved_diff_threads": 2, "diff_notes": 4,
                       "denied_reads": 2 * (len(local_paths) + len(fork_paths)),
                       "not_imported": {"closed_mr_inline_history": 2, "resolved_diff_threads": 2, "diff_notes": 4}}), flush=True)
@@ -357,26 +445,37 @@ def evidence(output):
             "active_restored": "active-restored" in markers}
 
 
+TAGGED = {"projects": 1, "closed_reviews": 1, "retained_tags": 2, "versions": 2, "resolved_diff_threads": 1,
+          "diff_notes": 2, "historical_approvals": 1, "replays": 2, "restored_before_replay_verified": True,
+          "manual_closure_events": 1, "missing_version_rejected": True, "changed_older_patch_rejected": True,
+          "ambiguous_closure_rejected": True, "unmapped_actor_rejected": True}
+
+
 def check_report(result, denied):
-    """Only the completed issue rehearsal and the retained review count toward the target."""
+    """Require the issue rehearsal, two restored versions and four classified blockers."""
     require(type(denied) is int and denied == 28)
-    require(isinstance(result, dict) and "tagged_control" in result)
-    totals = {key: value for key, value in result.items() if key != "tagged_control"}
+    require(isinstance(result, dict) and {"tagged_control", "blocked_control"} <= result.keys())
+    totals = {key: value for key, value in result.items() if key not in ("tagged_control", "blocked_control")}
     expected = {"confirmed": 10, "expected": 10, "skipped": 0, "active_restored": True}
-    tagged = {"projects": 1, "closed_reviews": 1, "retained_tags": 2, "versions": 2, "resolved_diff_threads": 1,
-              "diff_notes": 2, "historical_approvals": 1, "replays": 2, "restored_before_replay_verified": True,
-              "manual_closure_events": 1, "missing_version_rejected": True}
-    for actual, required in ((totals, expected), (result["tagged_control"], tagged)):
+    blocked = {"local_missing_heads": 2, "fork_missing_heads": 2, "rejected_previews": 4,
+               "rejected_writes": 4, "failed_strict_audits": 4}
+    for actual, required in ((totals, expected), (result["tagged_control"], TAGGED),
+                             (result["blocked_control"], blocked)):
         # Python considers True, 1 and 1.0 equal. Keep counters and flags distinct.
         require(actual == required and all(type(actual[k]) is type(v) for k, v in required.items()))
 
 
-def target(directory, private):
+def target_env(directory, private):
     keys = ("PATH", "USER", "HOME", "LANG", "CARGO_HOME", "RUSTUP_HOME", "CARGO_PROFILE_DEV_DEBUG",
             "CARGO_TARGET_DIR", "CARGO_INCREMENTAL")
     env = {key: private[key] for key in keys if key in private}
     env.update(FORGE_BIN=str(BINARY), NO_PROXY="*", no_proxy="*", TMPDIR=str(directory),
                GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0")
+    return env
+
+
+def target(directory, private):
+    env = target_env(directory, private)
     result = run(sys.executable, "-B", "tests/import_accounts.py", "--ce-snapshot", directory / "active.ndjson",
                  env=env, timeout=300)
     require(result.strip() in ACCOUNT_PASS)
@@ -386,6 +485,7 @@ def target(directory, private):
                  "--", "--ignored", "--exact", CASE, "--nocapture", env=env, timeout=600)
     report = evidence(result)
     report["tagged_control"] = control.target(directory, env, BINARY)
+    report["blocked_control"] = blockers.target(directory, env, BINARY)
     return report
 
 
@@ -395,14 +495,18 @@ def digest():
         return file_digest(binary, "sha256").hexdigest()
 
 
-def exercise():
+def candidate():
     os.chdir(ROOT)
     revision = run("git", "rev-parse", "HEAD").strip()
     require(__debug__ and os.environ.get("GITHUB_REF") == "refs/heads/main"
             and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
             and os.environ.get("GITHUB_SHA") == revision and re.fullmatch("[a-f0-9]{40}", revision)
             and Path(os.environ["GITHUB_WORKSPACE"]).resolve() == ROOT and not run("git", "status", "--porcelain"))
-    binary = digest()
+    return revision, digest()
+
+
+def exercise():
+    revision, binary = candidate()
     with tempfile.TemporaryDirectory(prefix="ci-", dir="/tmp") as work:
         directory = Path(work)
         with disposable(peer=True, with_container=True) as (private, cid):
@@ -413,14 +517,16 @@ def exercise():
     check_report(result, denied)
     print(json.dumps(dict(result, candidate=revision, binary_sha256=binary, ce=VERSION[0], revision=VERSION[1],
                           ce_outsider_denied_reads=denied,
-                          projects=2, issues=2, internal_notes=2, manual_closures=1, commit_closures=1,
+                          review_versions={"total": 6, "restored": 2, "blocked": 4, "source_only": 0},
+                          projects=2, issues=2, internal_notes=2, tied_issue_notes=1, manual_closures=1, commit_closures=1,
                           issue_discussions=2, issue_label_links=2, issue_milestone_links=2, generic_files=1)))
 
 
 def failure_sites(error):
     """Keep one call site per driver, without paths, source text or exception data."""
     drivers = {str(ROOT / "deploy" / name): name
-               for name in ("ce_import.py", "ce_review_history.py", "ce_review_control.py")}
+               for name in ("ce_import.py", "ce_review_history.py", "ce_review_control.py", "ce_review_blockers.py",
+                            "ce_external_review.py")}
     sites = {}
     for frame, line in traceback.walk_tb(error.__traceback__):
         name = drivers.get(frame.f_code.co_filename)

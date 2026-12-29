@@ -9,34 +9,60 @@ export E8_LAB=$root/lab
 mkdir -p "$root/driver" "$E8_LAB/a/results" "$E8_LAB/checkpoint"
 cd "$root/driver"
 mkdir -p tools/e8/reverse migrations
-cp "$driver/reverse/schema.sh" tools/e8/reverse/
+cp "$driver"/reverse/{schema,early-state,late-state}.sh tools/e8/reverse/
 cp "$driver/exchange.sh" tools/e8/
 echo 'exit 42' > tools/e8/require-ce.sh
 
 # 312 through 314 have no SQLx files. The next unsupported migration adds daily fetch counts.
 source tools/e8/reverse/schema.sh
-for version in 312 313 314 321 383 384 385 386 387; do
+for version in 312 313 314 321 {383..386} {388..395}; do
     if check_schema_version "$version" 2>error; then exit 1; fi
     grep -Fxq "Unsupported SQLx migration $version" error
     grep -Fq '284-311 or 315-320' error
 done
 # The driver and the restored ledger can lose the same file. Check the
 # known migration sequence separately from the supported replay boundary.
-printf '%s\n' "$driver"/../../migrations/*.sql | awk -F/ '$NF+0<=387 {print $NF+0}' >complete
-check_sqlx_prefix 387 <complete
-for change in '/^321$/d' '/^363$/d' 's/^328$/329/' 's/^374$/375/' 's/^386$/385/' '/^387$/d'; do
+printf '%s\n' "$driver"/../../migrations/*.sql | awk -F/ '{print $NF+0}' >complete
+[[ $(wc -l <complete) == 343 ]]
+check_sqlx_prefix 395 <complete
+for change in '/^321$/d' '/^363$/d' 's/^328$/329/' 's/^374$/375/' 's/^386$/385/' '/^387$/d' \
+    '/^388$/d' '/^392$/d' 's/^394$/393/' '/^394$/d' '/^395$/d'; do
     sed "$change" complete >incomplete
-    if check_sqlx_prefix 387 <incomplete 2>error; then
+    if check_sqlx_prefix 395 <incomplete 2>error; then
         echo "Accepted an incomplete or substituted SQLx history ($change)" >&2
         exit 1
     fi
 done
+# Keep every migration and both subsequences in order but move 315 before 311.
+awk '$1==311 {next} {print} $1==315 {print 311}' complete >reordered
+if check_sqlx_prefix "$(tail -n1 complete)" <reordered 2>error; then
+    echo 'Accepted SQLx migration 315 before 311' >&2
+    exit 1
+fi
+grep -Fxq 'Expected 285 migrations through 311, found 284.' error
 if check_schema_version '' 2>error; then exit 1; fi
 grep -Fxq 'No valid SQLx migration version found.' error
 
 # Use tree IDs for candidate histories and a separate commit for the driver.
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR
 git init -q --object-format=sha1
+for file in "$driver"/../../migrations/*.sql; do
+    name=${file##*/}
+    if (( 10#${name%%_*} <= 387 )); then cp "$file" migrations/; fi
+done
+git add migrations
+pinned=$(git write-tree)
+check_candidate_schema "$pinned" --require-local
+printf '\n' >>migrations/0387_project_shared_runners.sql
+git add migrations
+if check_candidate_schema "$(git write-tree)" --require-local 2>error; then exit 1; fi
+grep -Fxq 'Unexpected SQLx 387 migration tree' error
+touch migrations/0388_future.sql
+git add migrations
+if check_candidate_schema "$(git write-tree)" --require-local 2>error; then exit 1; fi
+grep -Fxq 'Unsupported SQLx migration 388' error
+git rm -q -rf -- migrations
+mkdir migrations
 # Mirror the real filenames up to 320, initially omitting just 315.
 for file in "$driver"/../../migrations/[0-9][0-9][0-9][0-9]_*.sql; do
     name=${file##*/}
@@ -68,19 +94,33 @@ git restore --source="$older" --staged --worktree -- migrations
 touch migrations/0321_later.sql
 git add migrations
 newer=$(git write-tree)
+# Exercise the current full prefix, including the gap at 393, in both modes.
+git restore --source="$pinned" --staged --worktree -- migrations
+cp "$driver"/../../migrations/*.sql migrations/
+git add migrations
+current=$(git write-tree)
 git -c user.name=Fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -qm driver
 saved=$E8_LAB/a/results/input.json
-printf '{"environment":{"driver_revision":"%s"}}\n' "$(git rev-parse HEAD)" > "$saved"
 
 # A fresh lab requires a known build and a CI importer with read-only preflight.
+unset APPROVED_REVISION APPROVED_BINARY_SHA256 E8_CAPACITY
 export FORGE_BIN=$root/server
 cat >"$FORGE_BIN" <<'SH'
 #!/usr/bin/env bash
 [[ $# == 2 && $1 == import-ci-history && $2 == --help ]] || exit 2
+echo probe > invoked
 echo "  ${FLAG:---preflight}"
+echo "  ${PRESERVE:---preserve-source-ids}"
+if [[ ${REBUILD:-} == 1 ]]; then echo '# rebuilt' >> "$0"; fi
 exit "${HELP_STATUS:-0}"
 SH
 chmod 700 "$FORGE_BIN"
+digest=$(sha256sum < "$FORGE_BIN" | cut -d' ' -f1)
+record_server() {
+    jq -n --arg driver "$(git rev-parse HEAD)" --arg revision "$1" --arg digest "$2" \
+        '{environment:{driver_revision:$driver,forge:{revision:$revision,sha256:$digest}}}' > "$saved"
+}
+record_server "$older" "$digest"
 
 for mode in '' --from-checkpoint; do
     args=()
@@ -99,6 +139,10 @@ for mode in '' --from-checkpoint; do
         echo "Expected schema 321 to stop before lab setup (status $status)" >&2
         exit 1
     fi
+    status=0
+    E8_FORGE_SHA=$current bash "$driver/paired.sh" "${args[@]}" 2>error || status=$?
+    [[ $status == 1 ]]
+    grep -Fxq 'Unsupported SQLx migration 395' error
 done
 status=0
 E8_FORGE_SHA=0000000000000000000000000000000000000000 bash "$driver/paired.sh" 2>error || status=$?
@@ -107,6 +151,41 @@ grep -q 'Schema check deferred' error
 
 export E8_FORGE_SHA=$older
 bash "$driver/paired.sh" --check-candidate
+cat > tools/e8/capacity_sample.py <<'PYTHON'
+import sys
+assert sys.argv[1:] == ['--check-host']
+sys.exit(43)
+PYTHON
+for mode in --check-candidate fresh --from-checkpoint; do
+    args=()
+    if [[ $mode != fresh ]]; then args+=("$mode"); fi
+    status=0
+    if [[ $mode == fresh ]]; then
+        APPROVED_REVISION=$older APPROVED_BINARY_SHA256=$digest E8_CAPACITY=1 bash "$driver/paired.sh" || status=$?
+    else
+        E8_CAPACITY=1 bash "$driver/paired.sh" "${args[@]}" || status=$?
+    fi
+    [[ $status == 43 ]]
+done
+reject_before_cli() {
+    local status=0
+    : > invoked
+    bash "$driver/paired.sh" "$@" 2>error || status=$?
+    [[ $status == 1 && ! -s invoked ]]
+    grep -Fq 'server build' error
+}
+E8_CAPACITY=1 reject_before_cli
+APPROVED_REVISION=$older reject_before_cli --check-candidate
+APPROVED_BINARY_SHA256=$digest reject_before_cli
+APPROVED_REVISION=$pinned APPROVED_BINARY_SHA256=$digest reject_before_cli --check-candidate
+APPROVED_REVISION=$older APPROVED_BINARY_SHA256='' reject_before_cli --from-checkpoint
+E8_FORGE_SHA=$pinned reject_before_cli --from-checkpoint
+cp "$FORGE_BIN" original-server
+echo '# replaced' >> "$FORGE_BIN"
+APPROVED_REVISION=$older APPROVED_BINARY_SHA256=$digest reject_before_cli --check-candidate
+APPROVED_REVISION=$older APPROVED_BINARY_SHA256=$digest reject_before_cli
+reject_before_cli --from-checkpoint
+cp original-server "$FORGE_BIN"
 reject_candidate() {
     local status=0
     bash "$driver/paired.sh" --check-candidate 2>error || status=$?
@@ -114,9 +193,14 @@ reject_candidate() {
 }
 FLAG=--preflight-other reject_candidate
 FLAG=--dry-run reject_candidate
+PRESERVE=--preserve-source-ids-other reject_candidate
 HELP_STATUS=1 reject_candidate
+REBUILD=1 reject_candidate
+grep -Fq 'server build' error
+cp original-server "$FORGE_BIN"
 E8_FORGE_SHA=$sparse reject_candidate
 E8_FORGE_SHA=$newer reject_candidate
+E8_FORGE_SHA=$current reject_candidate
 E8_FORGE_SHA=0000000000000000000000000000000000000000 reject_candidate
 grep -Fq 'Candidate migrations unavailable locally. Fetch the server revision' error
 
@@ -144,9 +228,63 @@ for input in "{\"environment\":{\"driver_revision\":\"$older\"}}" '{}' "$(cat or
 done
 mv original "$saved"
 
+# A direct resume must reject a different build before even checking clients.
+# The matching build reaches the UI client stub and stops there.
+check_resume_build() {
+    local expected=$1 status=0
+    E7_RUN=$E8_LAB/b E8_A=$saved E8_OUTPUT=$E8_LAB/converted FBASE=$E8_LAB/reverse \
+        bash "$driver/resume.sh" 2>error || status=$?
+    [[ $status == "$expected" && ! -e $E8_LAB/b ]]
+    if [[ $expected == 1 ]]; then grep -Fq 'server build' error; fi
+}
+check_resume_build 42
+E8_FORGE_SHA=$current check_resume_build 1
+echo '# replaced before resume' >> "$FORGE_BIN"
+check_resume_build 1
+cp original-server "$FORGE_BIN"
+
+# A stale receipt must stop the run before round A or a checkpoint conversion.
+cp "$driver/reverse/slot.sh" tools/e8/reverse/
+: > tools/e8/require-ce.sh
+(
+    export E7_CE_CONTAINER=model E8_DISPOSABLE_CE_ID
+    E8_DISPOSABLE_CE_ID=$(printf '%064d' 1)
+    export E7_CE_CREDS=model E8_CI_EXE=$FORGE_BIN E8_EXE=$FORGE_BIN E7_EXE=$FORGE_BIN
+    export E8_FORGE_SHA=$pinned PGOPTIONS=unexpected
+    record_server "$pinned" "$digest"
+    unset E8_CHECKPOINT E8_LAB_SLOT
+    export PATH=$root:$PATH
+    cat > "$root/docker" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+    'inspect -f {{.Id}} model') echo "$E8_DISPOSABLE_CE_ID" ;;
+    "port $E8_DISPOSABLE_CE_ID 8080/tcp") echo 127.0.0.1:3457 ;;
+    *' cat /var/opt/gitlab/'*'/db.oid') printf 'gitlabhq_production|1\nregistry|2\n' ;;
+    *' test -f /var/opt/gitlab/'*'/db.oid') exit 0 ;;
+    *'SELECT count(*) FROM projects') echo 0 ;;
+    *' FROM pg_database'*)
+        [[ ! -v PGOPTIONS ]] || exit 1
+        printf 'gitlabhq_production|1\nregistry|%s\n' "${PARKED:-3}" ;;
+    *) exit 2 ;;
+esac
+STUB
+    chmod 700 "$root/docker"
+    if E8_LAB=$root/fresh E8_LAB_SLOT=e712345678 bash "$driver/paired.sh" 2>error; then exit 1; fi
+    [[ ! -e $root/fresh ]]
+    grep -Fxq 'Missing or mismatched parked CE databases.' error
+    if bash "$driver/paired.sh" --from-checkpoint 2>error; then exit 1; fi
+    grep -Fxq 'Missing or mismatched parked CE databases.' error
+    [[ ! -e $E8_LAB/reverse ]]
+    if E8_LAB=$root/fresh E8_LAB_SLOT=e712345678 PARKED=2 REBUILD=1 \
+        APPROVED_REVISION=$pinned APPROVED_BINARY_SHA256=$digest bash "$driver/paired.sh" 2>error; then exit 1; fi
+    grep -Fq 'server build' error
+    [[ ! -e $root/fresh ]]
+)
+
 # An in-place rebuild can replace the checked executable before launch.
 # Both entry points must refuse a server without CI preflight before lab setup.
 printf '%s\n' '#!/usr/bin/env bash' 'echo "  --dry-run"' > "$FORGE_BIN"
+record_server "$older" "$(sha256sum < "$FORGE_BIN" | cut -d' ' -f1)"
 for mode in '' --from-checkpoint; do
     args=()
     if [[ -n $mode ]]; then args+=("$mode"); fi

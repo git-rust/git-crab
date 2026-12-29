@@ -69,6 +69,14 @@ The driver compares both versions before conversion and again before
 round B. Keep earlier reports as captured. A checkpoint without these
 versions needs a fresh round A with the current driver.
 
+The capacity evaluator also requires a matching 40-character driver revision
+in `environment.driver_revision` and `exchange.resume.driver_revision`.
+Both the JSON and Markdown summaries include that revision and the SHA-256
+of the full client inventory, using the same sorted, compact JSON encoding
+as the candidate check. Raw client strings stay in the private input.
+Keep older reports as historical evidence. Re-run the workload if either
+driver revision or transport client version is missing.
+
 Before starting, select the maximum acceptable time in milliseconds from
 the fence until the first verified write. Leave `target_ms` null if there
 is no approved objective. Create a fresh record with restricted permissions.
@@ -87,10 +95,14 @@ E8 lab. It reads the shared host cgroup and compares the limits inside the
 pinned CE container and on the host before and after each window. It needs
 readable cgroup v2 pressure counters, the local Docker socket at
 `/var/run/docker.sock` and working PostgreSQL statistics on both sides.
+Set the revision and binary SHA-256 from the independently verified build
+record before launching a fresh pair. A restart can use the values saved in A.
 
 ```sh
+export E8_CAPACITY=1
+export APPROVED_REVISION APPROVED_BINARY_SHA256
 bash tools/e8/paired.sh --check-candidate &&
-  E8_CAPACITY=1 bash tools/e8/paired.sh
+  bash tools/e8/paired.sh
 ```
 
 The observer opens one read-only psql session per instance before the E7

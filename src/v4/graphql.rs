@@ -65,6 +65,7 @@ mod release_create;
 mod release_update;
 mod releases;
 mod repository;
+mod tags;
 pub(super) use repository::blob_language;
 mod schedule_table;
 mod sidebar;
@@ -224,9 +225,44 @@ pub(super) fn graphql_error(error: WebError) -> Error {
     }
 }
 
+#[derive(Clone, Copy)]
+struct IssueId(i64);
+
+#[Scalar(name = "IssueID")]
+impl ScalarType for IssueId {
+    fn parse(value: Value) -> InputValueResult<Self> {
+        let Value::String(value) = value else {
+            return Err(InputValueError::expected_type(value));
+        };
+        value
+            .strip_prefix("gid://gitlab/Issue/")
+            .and_then(|id| id.parse().ok())
+            .filter(|id| *id > 0)
+            .map(Self)
+            .ok_or_else(|| InputValueError::custom("Invalid issue ID"))
+    }
+
+    fn to_value(&self) -> Value {
+        Value::String(format!("gid://gitlab/Issue/{}", self.0))
+    }
+}
+
 #[derive(SimpleObject)]
 struct GroupConnection {
     count: i64,
+}
+
+#[derive(SimpleObject)]
+struct UserCoreConnection {
+    nodes: Vec<ScheduleOwner>,
+}
+
+pub(super) fn page_size(first: Option<i32>, default: i32) -> Result<i32> {
+    let n = first.unwrap_or(default);
+    if n < 0 {
+        return Err(Error::new("first must be non-negative"));
+    }
+    Ok(n.min(100))
 }
 
 // CE Issuables::RootArguments inspects top-level filters, including false.
@@ -324,11 +360,12 @@ impl Query {
         &self,
         ctx: &Context<'_>,
         search: Option<String>,
+        first: Option<i32>,
         #[graphql(name = "organizationId")] _organization_id: Option<
             project_topics::OrganizationId,
         >,
     ) -> Result<project_topics::Topics> {
-        project_topics::search(ctx.data::<ApiRequest>()?, search).await
+        project_topics::search(ctx.data::<ApiRequest>()?, search, page_size(first, 20)?).await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -613,8 +650,9 @@ impl Query {
         ctx: &Context<'_>,
         ids: Option<Vec<snippet_content::SnippetId>>,
         project_id: Option<project_id::ProjectId>,
+        first: Option<i32>,
     ) -> Result<snippet_content::SnippetConnection> {
-        snippet_content::content(ctx, ids, project_id).await
+        snippet_content::content(ctx, ids, project_id, page_size(first, 20)?).await
     }
 
     async fn gitpod_enabled(&self) -> Option<bool> {
@@ -625,15 +663,56 @@ impl Query {
         &self,
         ctx: &Context<'_>,
         usernames: Option<Vec<String>>,
-    ) -> Result<super::admin_accounts::browser::Memberships> {
+        first: Option<i32>,
+    ) -> Result<UserCoreConnection> {
         let request = ctx.data::<ApiRequest>()?;
-        super::admin_accounts::browser::membership_counts(
-            &request.app,
-            &request.headers,
-            usernames.unwrap_or_default(),
+        if request.actor.is_empty() {
+            return Err(Error::new(DENIED));
+        }
+        let limit = page_size(first, 100)?;
+        let usernames = usernames.unwrap_or_default();
+        if usernames.len() > 100 {
+            return Err(Error::new("Too many users"));
+        }
+        let nodes = ctx.look_ahead().field("nodes");
+        if nodes.field("groupCount").exists() || nodes.field("projectCount").exists() {
+            let counts = super::admin_accounts::browser::membership_counts(
+                &request.app,
+                &request.headers,
+                usernames,
+                limit,
+            )
+            .await
+            .map_err(graphql_error)?;
+            return Ok(UserCoreConnection {
+                nodes: counts
+                    .into_iter()
+                    .map(|(id, username, name, groups, projects)| {
+                        let mut user = ScheduleOwner::account(&request.app, id, username, name);
+                        user.group_count = Some(groups);
+                        user.project_count = Some(projects);
+                        user
+                    })
+                    .collect(),
+            });
+        }
+        let rows: Vec<(i64, String, String)> = sqlx::query_as(
+            "SELECT api_id, username, coalesce(display_name,username) FROM accounts
+             WHERE username=ANY($1) AND NOT resource_bot ORDER BY api_id LIMIT $2",
         )
+        .bind(usernames)
+        .bind(limit)
+        .fetch_all(&request.app.db)
         .await
-        .map_err(graphql_error)
+        .map_err(|e| graphql_error(internal(e)))?;
+        Ok(UserCoreConnection {
+            nodes: rows
+                .into_iter()
+                .map(|(id, username, name)| {
+                    ScheduleOwner::account(&request.app, id, username, name)
+                })
+                .collect(),
+        })
     }
 
     async fn current_user(&self, ctx: &Context<'_>) -> Result<Option<autocomplete::CurrentUser>> {
@@ -670,6 +749,8 @@ impl Query {
         all_available: Option<bool>,
         active: Option<bool>,
         search: Option<String>,
+        // This connection exposes only count, which is independent of ordering.
+        #[graphql(name = "sort")] _sort: Option<String>,
     ) -> Result<GroupConnection> {
         let request = ctx.data::<ApiRequest>()?;
         let count = sqlx::query_scalar(
@@ -694,6 +775,14 @@ impl Query {
         full_path: ID,
     ) -> Result<Option<sidebar::Namespace>> {
         sidebar::project(ctx, &full_path).await
+    }
+
+    async fn issue(
+        &self,
+        ctx: &Context<'_>,
+        id: IssueId,
+    ) -> Result<Option<boards::label_lists::cards::Card>> {
+        boards::label_lists::cards::by_id(ctx, id.0).await
     }
 
     async fn work_item(
@@ -839,6 +928,8 @@ impl ProjectObject {
 
 #[derive(SimpleObject)]
 struct ProjectPermissions {
+    read_project: bool,
+    admin_project: bool,
     create_snippet: bool,
     create_issue: bool,
     push_code: bool,
@@ -1570,6 +1661,9 @@ impl ProjectObject {
             false
         };
         Ok(ProjectPermissions {
+            read_project: true,
+            admin_project: writable
+                && level.is_some_and(|level| level >= i32::from(Permission::Maintain.level())),
             create_snippet,
             create_issue,
             push_code: writable
@@ -2673,6 +2767,8 @@ pub(super) struct ScheduleOwner {
     merge_request_interaction: Option<mr_list::item::UserMergeRequestInteraction>,
     #[graphql(skip)]
     status_cache: Option<pipeline_header::UserStatus>,
+    group_count: Option<i32>,
+    project_count: Option<i32>,
 }
 
 #[derive(SimpleObject)]
@@ -2756,6 +2852,8 @@ impl ScheduleOwner {
             username,
             avatar_url: Some(format!("/api/v4/users/{id}/avatar")),
             status_cache: None,
+            group_count: None,
+            project_count: None,
             email: None,
             composite_identity_enforced: false,
             user_type: pipeline_header::UserType::Human,
@@ -3060,6 +3158,22 @@ struct Mutation;
 
 #[Object]
 impl Mutation {
+    async fn tag_create(
+        &self,
+        ctx: &Context<'_>,
+        input: tags::TagCreateInput,
+    ) -> Result<tags::TagCreatePayload> {
+        tags::create(ctx, input).await
+    }
+
+    async fn tag_delete(
+        &self,
+        ctx: &Context<'_>,
+        input: tags::TagDeleteInput,
+    ) -> Result<tags::TagDeletePayload> {
+        tags::delete(ctx, input).await
+    }
+
     async fn destroy_packages(
         &self,
         ctx: &Context<'_>,
@@ -3671,15 +3785,23 @@ impl Mutation {
         &self,
         ctx: &Context<'_>,
         input: release_create::ReleaseAssetLinkCreateInput,
-    ) -> Option<release_create::ReleaseAssetLinkPayload> {
+    ) -> Option<release_create::ReleaseAssetLinkCreatePayload> {
         mutation_payload(ctx, release_create::create_link(ctx, input).await)
+    }
+
+    async fn release_asset_link_update(
+        &self,
+        ctx: &Context<'_>,
+        input: release_create::ReleaseAssetLinkUpdateInput,
+    ) -> Option<release_create::ReleaseAssetLinkUpdatePayload> {
+        mutation_payload(ctx, release_create::update_link(ctx, input).await)
     }
 
     async fn release_asset_link_delete(
         &self,
         ctx: &Context<'_>,
         input: release_create::ReleaseAssetLinkDeleteInput,
-    ) -> Option<release_create::ReleaseAssetLinkPayload> {
+    ) -> Option<release_create::ReleaseAssetLinkDeletePayload> {
         mutation_payload(ctx, release_create::delete_link(ctx, input).await)
     }
 
@@ -3687,7 +3809,7 @@ impl Mutation {
         &self,
         ctx: &Context<'_>,
         input: release_update::ReleaseDeleteInput,
-    ) -> Option<release_update::ReleaseUpdatePayload> {
+    ) -> Option<release_update::ReleaseDeletePayload> {
         mutation_payload(ctx, release_update::delete(ctx, input).await)
     }
 

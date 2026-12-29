@@ -7,6 +7,12 @@ use serde_json::{Value, json};
 use tempfile::NamedTempFile;
 
 fn fixture(check: impl FnOnce(&str, &str, &str, &NamedTempFile, &NamedTempFile)) {
+    fixture_with_db(|_, base, scope, sha, owner, other| check(base, scope, sha, owner, other));
+}
+
+fn fixture_with_db(
+    check: impl FnOnce(&Postgres, &str, &str, &str, &NamedTempFile, &NamedTempFile),
+) {
     let dir = tempfile::tempdir().unwrap();
     let db = Postgres::start(dir.path());
     let owner = auth_for(&db, "owner");
@@ -28,6 +34,7 @@ fn fixture(check: impl FnOnce(&str, &str, &str, &NamedTempFile, &NamedTempFile))
         }),
     );
     check(
+        &db,
         &base,
         &scope,
         change["id"].as_str().unwrap(),
@@ -453,5 +460,350 @@ fn merged_request_offers_a_cherry_pick_of_the_recorded_result_to_writers() {
         assert_eq!(head("development"), result);
         api(base, &format!("{scope}/archive"), owner, "POST", None, 201);
         assert!(!widget(owner));
+    });
+}
+
+fn get_error(base: &str, path: &str, auth: &NamedTempFile, expected: u16) -> Value {
+    let (status, body) =
+        super::request(base, path, &["-H", &format!("@{}", auth.path().display())]);
+    assert_eq!(status, expected);
+    serde_json::from_str(&body).expect("JSON API error")
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn invalid_commit_filters_report_parameter_errors() {
+    fixture(|base, scope, sha, owner, _| {
+        let path = format!("{scope}/repository/commits?ref_name=feature");
+        for (invalid, message) in [
+            ("since=invalid-date", "since is invalid"),
+            ("until=invalid-date", "until is invalid"),
+            ("order=created_at", "order does not have a valid value"),
+        ] {
+            assert_eq!(
+                get_error(base, &format!("{path}&{invalid}"), owner, 400),
+                json!({"error":message})
+            );
+            let commits = api(
+                base,
+                &format!("{path}&order=topo&since=2000-01-01T00:00:00Z"),
+                owner,
+                "GET",
+                None,
+                200,
+            );
+            assert_eq!(commits[0]["id"], sha);
+            assert_eq!(commits.as_array().map(Vec::len), Some(2));
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn unsigned_object_signatures_report_a_specific_missing_signature() {
+    fixture(|base, scope, sha, owner, other| {
+        let commit = format!("{scope}/repository/commits/{sha}");
+        let tags = format!("{scope}/repository/tags");
+        let tag = format!("{tags}/qa-0138");
+        api(
+            base,
+            &tags,
+            owner,
+            "POST",
+            Some(json!({"tag_name":"qa-0138","ref":sha,"message":"Unsigned tag"})),
+            201,
+        );
+        for _ in 0..2 {
+            assert_eq!(api(base, &commit, owner, "GET", None, 200)["id"], sha);
+            assert_eq!(
+                get_error(base, &format!("{commit}/signature"), owner, 404),
+                json!({"message":"404 Signature Not Found"})
+            );
+            assert_eq!(
+                api(base, &tag, owner, "GET", None, 200)["commit"]["id"],
+                sha
+            );
+            assert_eq!(
+                get_error(base, &format!("{tag}/signature"), owner, 404),
+                json!({"message":"404 Signature Not Found"})
+            );
+        }
+        for path in [commit, tag] {
+            assert_ne!(
+                get_error(base, &format!("{path}/signature"), other, 404)["message"],
+                "404 Signature Not Found"
+            );
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn protected_tag_access_levels_keep_ids_across_reads() {
+    fixture(|base, scope, _, owner, _| {
+        let path = format!("{scope}/protected_tags");
+        let detail = format!("{path}/v%2A");
+        let get = |url: &str| api(base, url, owner, "GET", None, 200);
+        let create = |name: &str| api(base, &path, owner, "POST", Some(json!({"name":name})), 201);
+        assert_eq!(get(&path), json!([]));
+        let rule = create("v*");
+        let access = &rule["create_access_levels"][0];
+        assert!(access["id"].as_u64().is_some_and(|id| id > 0));
+        assert_eq!(access["access_level"], 40);
+        assert_eq!(access["access_level_description"], "Maintainers");
+        assert_eq!(access.get("deploy_key_id"), Some(&Value::Null));
+        assert_eq!(get(&detail), rule);
+        assert_eq!(get(&path)[0], rule);
+        let other = create("alpha*");
+        assert_ne!(other["create_access_levels"][0]["id"], access["id"]);
+        assert_eq!(get(&detail), rule);
+        api(
+            base,
+            &format!("{path}/alpha%2A"),
+            owner,
+            "DELETE",
+            None,
+            204,
+        );
+        api(base, &detail, owner, "DELETE", None, 204);
+        assert_eq!(get(&path), json!([]));
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn tag_creation_returns_a_string_message_and_null_creation_time() {
+    fixture(|base, scope, sha, owner, _| {
+        let path = format!("{scope}/repository/tags");
+        api(
+            base,
+            &format!("{scope}/protected_tags"),
+            owner,
+            "POST",
+            Some(json!({"name":"v*"})),
+            201,
+        );
+        for (name, message) in [("v1.1", None), ("v1.2", Some("QA release"))] {
+            let mut input = json!({"tag_name":name,"ref":sha});
+            if let Some(text) = message {
+                input["message"] = json!(text);
+            }
+            let created = api(base, &path, owner, "POST", Some(input), 201);
+            assert_eq!(created.get("created_at"), Some(&Value::Null));
+            let detail = api(base, &format!("{path}/{name}"), owner, "GET", None, 200);
+            assert_eq!(detail["created_at"].is_string(), message.is_some());
+            for tag in [created, detail] {
+                assert_eq!(tag["message"], message.unwrap_or_default());
+                assert_eq!(tag["protected"], true);
+                assert_eq!(tag["commit"]["id"], sha);
+            }
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn branch_list_reports_invalid_per_page_by_id_and_path() {
+    fixture(|base, scope, sha, owner, _| {
+        for project in [scope, "/api/v4/projects/owner%2Fhistory"] {
+            let path = format!("{project}/repository/branches");
+            assert_eq!(
+                get_error(base, &format!("{path}?per_page=a"), owner, 400),
+                json!({"error":"per_page is invalid"})
+            );
+            let list = api(
+                base,
+                &format!("{path}?per_page=1&search=feature"),
+                owner,
+                "GET",
+                None,
+                200,
+            );
+            assert_eq!(list.as_array().map(Vec::len), Some(1));
+            assert_eq!(list[0]["commit"]["id"], sha);
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn private_branch_list_hides_the_project_from_anonymous_readers() {
+    fixture(|base, scope, _, owner, _| {
+        for project in [scope, "/api/v4/projects/owner%2Fhistory"] {
+            let path = format!("{project}/repository/branches");
+            let list = api(base, &path, owner, "GET", None, 200);
+            assert_eq!(list.as_array().map(Vec::len), Some(2));
+            let (status, body) = super::request(base, &path, &[]);
+            assert_eq!(status, 404);
+            assert_eq!(
+                serde_json::from_str::<Value>(&body).expect("JSON API error"),
+                json!({"message":"404 Project Not Found"})
+            );
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn commit_history_links_full_final_and_empty_offset_pages() {
+    fixture(|base, scope, sha, owner, reader| {
+        let user = api(base, "/api/v4/user", reader, "GET", None, 200);
+        api(
+            base,
+            &format!("{scope}/members"),
+            owner,
+            "POST",
+            Some(json!({"user_id":user["id"],"access_level":20})),
+            201,
+        );
+        let commits = format!("{scope}/repository/commits");
+        let updated = api(
+            base,
+            &commits,
+            owner,
+            "POST",
+            Some(json!({
+                "branch":"topic/part#1","start_branch":"feature","commit_message":"Edit guide",
+                "actions":[{"action":"update","file_path":"docs/qa scenario.txt","content":"two\n"}]
+            })),
+            201,
+        );
+        let path =
+            format!("{commits}?ref_name=topic%2Fpart%231&path=docs%2Fqa+scenario.txt&per_page=1");
+        let file = NamedTempFile::new().expect("headers");
+        for user in [owner, reader] {
+            for (page, prev, next, expected) in [
+                (1, "", "2", Some(updated["id"].as_str().expect("tip"))),
+                (2, "1", "3", Some(sha)),
+                (3, "2", "", None),
+            ] {
+                let (status, headers, body) = super::request_with_headers(
+                    base,
+                    &format!("{path}&page={page}"),
+                    &["-H", &format!("@{}", user.path().display())],
+                    file.path(),
+                );
+                assert_eq!(status, 200);
+                let items: Vec<Value> = serde_json::from_str(&body).expect("commit page");
+                assert_eq!(items.len(), usize::from(expected.is_some()));
+                assert_eq!(items.first().and_then(|item| item["id"].as_str()), expected);
+                assert_eq!(super::header_value(&headers, "X-Next-Page"), Some(next));
+                assert_eq!(super::header_value(&headers, "X-Prev-Page"), Some(prev));
+                assert!(super::header_value(&headers, "X-Total").is_none());
+                assert!(super::header_value(&headers, "X-Total-Pages").is_none());
+                let links = super::header_value(&headers, "Link").expect("pagination links");
+                assert!(!links.contains("rel=\"last\""));
+                for (relation, number) in [("prev", prev), ("next", next)] {
+                    let rel = format!("rel=\"{relation}\"");
+                    if number.is_empty() {
+                        assert!(!links.contains(&rel));
+                    } else {
+                        assert!(links.contains(&format!("{path}&page={number}>; {rel}")));
+                    }
+                }
+            }
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn repository_health_requires_push_access_and_caches_a_rate_limited_report() {
+    fixture_with_db(|db, base, scope, _, owner, other| {
+        let path = format!("{scope}/repository/health");
+        let generate = format!("{path}?generate=true");
+        let read =
+            |path: &str, user: &NamedTempFile, status| api(base, path, user, "GET", None, status);
+        read(&path, owner, 404);
+        read(&generate, other, 404);
+        let id = read("/api/v4/user", other, 200)["id"].clone();
+        let members = format!("{scope}/members");
+        api(
+            base,
+            &members,
+            owner,
+            "POST",
+            Some(json!({"user_id":id,"access_level":20})),
+            201,
+        );
+        read(&generate, other, 403);
+        read(&path, owner, 404);
+        let report = read(&generate, owner, 200);
+        assert!(report["size"].as_u64().is_some_and(|size| size > 0));
+        assert!(
+            report["objects"]["size"]
+                .as_u64()
+                .is_some_and(|size| size > 0)
+        );
+        assert!(report["references"]["loose_count"].is_u64());
+        assert_eq!(
+            report["references"]["reference_backend"],
+            "REFERENCE_BACKEND_FILES"
+        );
+        assert_eq!(report["references"].get("packed_size"), Some(&Value::Null));
+        assert_eq!(report.get("is_object_pool"), Some(&Value::Null));
+        for field in [
+            "packfile_count",
+            "reverse_index_count",
+            "cruft_count",
+            "keep_count",
+        ] {
+            assert_eq!(report["objects"].get(field), Some(&Value::Null), "{field}");
+        }
+        assert_eq!(report["objects"]["recent_size"], report["objects"]["size"]);
+        let repacked = report["last_full_repack"]["seconds"]
+            .as_i64()
+            .expect("repack timestamp");
+        assert!(repacked > 0);
+        chrono::DateTime::parse_from_rfc3339(
+            report["updated_at"].as_str().expect("report timestamp"),
+        )
+        .expect("RFC 3339");
+        read(&path, other, 403);
+        assert_eq!(read(&path, owner, 200), report);
+        api(
+            base,
+            &format!("{members}/{id}"),
+            owner,
+            "PUT",
+            Some(json!({"access_level":30})),
+            200,
+        );
+        assert_eq!(read(&path, other, 200), report);
+        assert_eq!(read(&generate, other, 200), report);
+
+        // A hit counts against the generation quota but must not extend the TTL.
+        let age_report = |minutes: u32| {
+            super::checked(std::process::Command::new("psql").args([
+                "-Xq",
+                "-v",
+                "ON_ERROR_STOP=1",
+                db.dsn.as_str(),
+                "-c",
+                &format!(
+                    "UPDATE project_repository_health SET report=jsonb_set(report,'{{updated_at}}',
+                    to_jsonb(clock_timestamp()-interval '{minutes} minutes'))"
+                ),
+            ]));
+        };
+        age_report(479);
+        let fresh = read(&path, owner, 200);
+        assert_ne!(fresh["updated_at"], report["updated_at"]);
+        assert_eq!(read(&generate, other, 200), fresh);
+        age_report(481);
+        read(&path, owner, 404);
+        let cached = read(&generate, owner, 200);
+        assert_ne!(cached["updated_at"], fresh["updated_at"]);
+        assert_eq!(cached["last_full_repack"], report["last_full_repack"]);
+        assert_eq!(
+            cached["objects"]["recent_size"],
+            report["objects"]["recent_size"]
+        );
+        assert_eq!(read(&generate, other, 200), cached);
+        assert_eq!(
+            get_error(base, &generate, owner, 429),
+            json!({"error":"Repository health has been requested too many times. Try again later."})
+        );
+        assert_eq!(read(&path, owner, 200), cached);
     });
 }

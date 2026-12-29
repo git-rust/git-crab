@@ -281,6 +281,7 @@ pub(crate) struct Revision<'a> {
 }
 
 pub(crate) struct MergeRequestPipeline {
+    pub automatic: bool,
     pub id: Uuid,
     pub reference: String,
     pub variables: BTreeMap<&'static str, String>,
@@ -431,6 +432,16 @@ pub(crate) async fn on_push(
     } else {
         None
     };
+    if open_merge_requests.is_some()
+        && sqlx::query_scalar::<_, bool>(
+            "SELECT skip_branch_pipelines_for_mrs FROM projects WHERE id=$1",
+        )
+        .bind(repo.id)
+        .fetch_one(&mut *db)
+        .await?
+    {
+        return Ok(());
+    }
     let revision = Revision {
         open_merge_requests: open_merge_requests.as_deref(),
         ..revision
@@ -617,8 +628,15 @@ async fn submit(
         }
     }
     Ok(match (source, config) {
-        (_, config @ Configuration::Ready(_))
-        | (PipelineSource::Schedule, config @ Configuration::Invalid(_)) => {
+        (_, config @ Configuration::Ready(_)) => {
+            TriggerResult::Started(insert(db, repo, &revision, config, source, None).await?)
+        }
+        // Automatic requests have no API caller to receive a validation error.
+        // Persist it as the failed pipeline shown on the merge request.
+        (_, config @ Configuration::Invalid(_))
+            if source == PipelineSource::Schedule
+                || merge_request.is_some_and(|mr| mr.automatic) =>
+        {
             TriggerResult::Started(insert(db, repo, &revision, config, source, None).await?)
         }
         (
@@ -767,10 +785,10 @@ async fn insert(
                 artifact_paths,dependencies,yaml_variables,manual_job,allow_failure,image,needs,environment,bridge_includes,bridge_strategy,
                 bridge_forward_yaml,bridge_forward_pipeline,cross_pipeline_needs,artifact_expire_in,artifact_access,
                 environment_id,environment_auto_stop_seconds,failure_reason,finished_at,timeout_seconds,node_index,node_total,delayed_seconds,
-                artifact_dotenv_paths,allow_failure_exit_codes,run_when,job_input_spec,artifact_junit_paths,artifact_when,cache,artifact_codequality_paths,artifact_coverage_format,artifact_coverage_path,artifact_annotations_paths,pages_publish,resource_group_id)
+                artifact_dotenv_paths,allow_failure_exit_codes,run_when,job_input_spec,artifact_junit_paths,artifact_when,cache,artifact_codequality_paths,artifact_coverage_format,artifact_coverage_path,artifact_annotations_paths,pages_publish,resource_group_id,services,retry_remaining)
                 VALUES($1,$2,$3,$4,$5,$6,$7,CASE WHEN $25 THEN 'failed' ELSE 'created' END,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,
                        CASE WHEN $25 THEN 'rules_parse_failure' END,CASE WHEN $25 THEN clock_timestamp() END,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41,
-                       (SELECT id FROM ci_resource_groups WHERE project_id=$42 AND key=$43))")
+                       (SELECT id FROM ci_resource_groups WHERE project_id=$42 AND key=$43),$44,$45)")
                 .bind(id).bind(j.name).bind(j.stage).bind(j.index).bind(j.script).bind(j.after).bind(j.tags)
                 .bind(j.artifact_paths).bind(j.dependencies).bind(sqlx::types::Json(j.variables))
                 .bind(j.manual).bind(j.allow_failure).bind(j.image.map(sqlx::types::Json)).bind(j.needs)
@@ -796,7 +814,7 @@ async fn insert(
                 .bind(j.artifact_coverage_report.map(|report| report.path))
                 .bind(j.artifact_annotations_paths)
                 .bind(j.pages_publish)
-                .bind(repo.id).bind(j.resource_group)
+                .bind(repo.id).bind(j.resource_group).bind(sqlx::types::Json(j.services)).bind(i16::from(j.retry))
                 .execute(&mut *db).await?;
         }
         advance(db, id).await?;

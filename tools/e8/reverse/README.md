@@ -2,7 +2,7 @@
 
 [Initialize the CE helpers](../../../tests/compat/README.md#set-up-the-ce-helpers) before preparing the destination. Use this converter only for the synthetic [E8 exchange](../exchange.md).
 Version 1 accepts the round A shape in [shape.v1](shape.v1), SQLx migration
-284 through 311 or 315 through 320, the private E7 projects and the loopback
+284 through 311, 315 through 320 or the pinned 387 tree, the private E7 projects and the loopback
 integration. Supply the
 Forge SQL dump and matching archive from the same fenced run. It reads no
 request log. Production data and other source shapes remain unsupported.
@@ -13,18 +13,23 @@ with the corresponding file in this checkout. Matching version numbers alone
 cannot identify a schema.
 Run `FORGE_BIN=/absolute/path/to/forge-server bash tools/e8/test-schema.sh`
 against a build of this revision. It creates an isolated database, checks all
-336 SQLx rows through 387 and rejects conversion. It restores a synthetic
-GitCrab dump and compares four project identities, their runner settings,
-daily fetch counts and a pipeline's trigger link. It verifies the default
-runner flags on the restored namespace. It rejects conversion for the
-335-row prefix through 386, the 334-row prefix through 385, the 333-row
-prefix through 384 and the 332-row prefix through 383.
-It also rejects failed migrations 387, 386 and 385, a wrong checksum for 384
-and a missing 363, including when both the dump and the checkout omit it.
-The ordered list of migration numbers accounts for historical gaps through
-387. A successful integrity check leaves the replay boundary at 320.
-This checks GitCrab dump recovery only. CE replay remains unsupported
-for these schemas.
+343 SQLx rows through 395 and rejects conversion. Migration 393 is absent.
+The test verifies each existing prefix from 383 through 395 and rejects
+failed migrations, incorrect checksums and a missing 363, even when both
+the dump and the checkout omit it. The 387 preflight checks the tree ID
+and a digest over the version and SHA-384 checksum of every applied file.
+Among these prefixes, only the exact 387 tree can enter the rehearsal.
+The test applies the 336 migrations through 387 to an empty database.
+It checks that `membership_requests` and `ci_jobs.retry_remaining` are
+absent before testing the checkpoint.
+
+The synthetic GitCrab dump exercises four project identities, their runner
+and merge settings, daily fetch counts, a membership request, an account
+timestamp and a repository health report. The test compares these after
+restore along with CI job services, retry counts and the pipeline trigger
+link. It also checks the namespace runner defaults. These checks cover
+GitCrab dump recovery. An actual CE restart and a second workload round
+remain necessary to measure compatibility.
 
 Migration 302 adds resumable migration state. With PostgreSQL 17 and Python 3 on PATH,
 run `bash tools/e8/test-schema.sh --fixture-302` from the repository root.
@@ -51,8 +56,48 @@ From 319 onward it checks that the sole live `Guide.md` edit belongs to the
 Git project and matches the wiki's `main` commit. Both the Git blob and the
 Markdown row must contain the exact round A text before replay. The Reporter must read the same
 `Guide` slug on CE. At 320, reject any project stars, including those
-without a known date. Migration 321 adds daily fetch counts and remains
-unsupported.
+without a known date. On 387, check daily fetch counts across all dates, including
+projects with no rows. Refuse values outside the positive CE integer range.
+The reverse procedure verifies the project and namespace mapping before
+writing counts and checks them again after restart.
+
+Run `bash tools/e8/test-early-state.sh` for the individual 321–341 boundaries.
+
+For SQLx 323 and 327, point `psql` at a disposable PostgreSQL 17 database.
+From the repository root, run [the note ID checks](../test-reverse-note-ids.sh)
+and [the list checks](../test-reverse-list-iids.sh) with Bash. Both use temporary
+tables. Run `bash tools/e8/test-reverse-ci-385-387.sh` to compare synthetic
+trigger histories and inherited runner settings across a restore and restart.
+It starts its own PostgreSQL 17 cluster on a private socket.
+
+After checking the SQLx ledger, connect to each frozen GitCrab copy using
+an account with read access to the relevant tables and sequences. Keep writers
+stopped because sequences can advance outside a transaction snapshot. Use the
+same revision of each query on both copies. The following example assumes
+SQLx 387 and runs from the repository root.
+
+```bash
+psql -XqAt -v ON_ERROR_STOP=1 -f tools/e8/reverse/source-note-ids.sql || exit 1
+psql -XqAt -v ON_ERROR_STOP=1 -f tools/e8/reverse/source-list-iids.sql || exit 1
+psql -XqAt -1 -v ON_ERROR_STOP=1 \
+    -c 'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY' \
+    -f tools/e8/reverse/source-ci-385-387.sql || exit 1
+```
+
+Compare the [note ID](source-note-ids.sql), [list](source-list-iids.sql)
+and [CI](source-ci-385-387.sql) results with their counterparts, including
+reserved IDs and digests. A missing row, a changed digest or a
+query error requires investigation before replay. These checks cover source
+snapshots. Verify the mapped values separately on CE after restart.
+
+The later checks require local histories, default runner policy and an exact
+receipt for the issue hook and the temporary push hook. Retain the private
+`forge-deliveries.json` generated by the paired driver with its checksums.
+A 387 dump made without these receipts cannot be replayed. A pending or uncertain claim, a changed
+payload, unmapped grants, discussion identities or trigger history stop the
+conversion. A null MR description must survive as null. The conversion never
+replays the delivered hook. Its CE history and the unsent mail are checked
+again after restart.
 
 Only complete migration histories are supported. Upgrade snapshots missing
 296–299 before recording a new checkpoint. The converter rejects issue start
@@ -82,7 +127,10 @@ with the original author and timestamp. Earlier Forge snapshots lack this
 history, so recovery keeps the final title without recreating a note.
 
 Recover each issue's creation and modification times in UTC with the state
-events. A retry verifies these timestamps. If the stored times differ or an
+events. A retry verifies these timestamps. After restart, compare all 44
+transitions with the isolated source in event ID order for each issue. Check
+the mapped issue and namespace, author, state and instant to the microsecond.
+CE allocates its own event IDs. If the stored times differ or an
 older relations receipt lacks modification times, start a fresh disposable
 target from the original checkpoint. The [SQL regression](../test-issue-times.sql)
 exercises recovery and retry on temporary tables.

@@ -11,7 +11,7 @@ use std::process::Stdio;
 
 use crate::{
     App,
-    access::{WebResult, internal},
+    access::{Permission, WebError, WebResult, authenticated_v4, internal},
     projects::git,
     repository::{LIST_LIMIT, Repo, clean_path},
     v4::{bad_request, compare::object_view, refs::write},
@@ -262,7 +262,17 @@ async fn publish(
     actions: Vec<Action>,
     expected_head: Option<&str>,
 ) -> WebResult<(Repo, String)> {
-    let (_, repo, token) = write::writable(app, headers, id).await?;
+    let (actor, token) = authenticated_v4(&app.db, headers).await?;
+    // Nonmembers can read public code. Resolve that visibility before reporting
+    // a denied push, without changing the write permission or receive hook.
+    let project = crate::v4::readable_project(app, &actor, id, false).await?;
+    let (_, repo) = crate::v4::open_repository(app, actor, project)?;
+    if repo.permission < Permission::Write {
+        return Err(WebError(
+            StatusCode::FORBIDDEN,
+            "403 Forbidden - You are not allowed to push into this branch",
+        ));
+    }
     validate_commit(
         &edit.commit_message,
         edit.author_name.as_deref(),

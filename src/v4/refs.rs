@@ -11,7 +11,7 @@ use crate::{
 use axum::{
     extract::{FromRequest, OriginalUri, Path, Query, Request, State},
     http::{HeaderMap, StatusCode},
-    response::Response,
+    response::{IntoResponse, Response},
 };
 use chrono::{DateTime, SecondsFormat};
 use regex::RegexBuilder;
@@ -400,8 +400,16 @@ pub(super) async fn branches(
     Path(id): Path<String>,
     Query(q): Query<RefQuery>,
 ) -> WebResult<Response> {
-    let (project, repo) = readable_repository(&app, &headers, &id).await?;
-    let page = q.pagination.validate()?;
+    let (project, repo) = readable_repository(&app, &headers, &id)
+        .await
+        .map_err(super::project_error)?;
+    let page = match q.pagination.validate() {
+        Ok(page) => page,
+        Err(crate::access::WebError(StatusCode::BAD_REQUEST, "Invalid per_page")) => {
+            return Ok(super::parameter_error("per_page is invalid").into_response());
+        }
+        Err(error) => return Err(error),
+    };
     let sort = branch_sort(q.sort.as_deref().unwrap_or("name_asc"))?;
     let items = references(&repo, "refs/heads/", sort, q.search.as_deref()).await?;
     let total = items.len() as u64;
@@ -639,8 +647,8 @@ fn git_tag_date(header: &[u8]) -> Option<String> {
 
 async fn read_tags(app: &App, repo: &Repo, items: Vec<Reference>) -> WebResult<Vec<Tag>> {
     let mut tags = tag_values(app, repo, items).await?;
-    // CE exposes an empty message for lightweight tag reads. Keep the absent
-    // annotation in the shared representation used by creation and web pages.
+    // CE exposes an empty message for lightweight tags. Keep the absent
+    // annotation in the shared representation used by web pages.
     for tag in &mut tags {
         tag.message.get_or_insert_default();
     }
@@ -685,4 +693,33 @@ pub(super) async fn tag(
     let (_, repo) = super::readable_repository_for_content(&app, &headers, &id).await?;
     let item = one(&repo, "refs/tags/", &name).await?;
     super::json::response(&read_tags(&app, &repo, vec![item]).await?.remove(0))
+}
+
+pub(super) async fn tag_signature(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path((id, name)): Path<(String, String)>,
+) -> WebResult<Response> {
+    let (_, repo) = super::readable_repository_for_content(&app, &headers, &id).await?;
+    let item = one(&repo, "refs/tags/", &name).await?;
+    if item.kind == "tag" {
+        let raw = repo
+            .read(&["cat-file", "tag", &item.oid], LIST_LIMIT)
+            .await?;
+        if raw.split(|b| *b == b'\n').any(|line| {
+            matches!(
+                line,
+                b"-----BEGIN SSH SIGNATURE-----"
+                    | b"-----BEGIN PGP SIGNATURE-----"
+                    | b"-----BEGIN PGP MESSAGE-----"
+                    | b"-----BEGIN SIGNED MESSAGE-----"
+            )
+        }) {
+            return Err(crate::access::WebError(
+                StatusCode::NOT_IMPLEMENTED,
+                "Tag signature verification is not supported",
+            ));
+        }
+    }
+    Err(super::commit_signature::signature_missing())
 }

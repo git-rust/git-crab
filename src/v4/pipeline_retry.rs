@@ -96,6 +96,7 @@ pub(super) async fn retry_job(
         locked.pipeline,
         &locked.actor,
         RetryOptions {
+            automatic: false,
             job: Some(id),
             variables,
             inputs,
@@ -242,6 +243,7 @@ struct Attempt {
 
 #[derive(Default)]
 struct RetryOptions {
+    automatic: bool,
     job: Option<i64>,
     variables: Vec<pipeline_variables::Input>,
     inputs: job_inputs::Overrides,
@@ -270,6 +272,44 @@ pub(super) async fn retry_stop_action(
     Ok(attempts.first().map(|attempt| attempt.id))
 }
 
+/// Called with the pipeline locked, before advancing past the failed attempt.
+/// Keep the original execution identity, including for previously played jobs.
+pub(super) async fn retry_failure(
+    app: &App,
+    db: &mut sqlx::PgConnection,
+    pipeline: i64,
+    id: i64,
+) -> WebResult<bool> {
+    let source: Option<(uuid::Uuid, String)> = sqlx::query_as(
+        "SELECT c.project_id,coalesce(j.retry_actor,c.actor)
+         FROM ci_jobs j JOIN ci_pipelines c ON c.id=j.pipeline_id
+         WHERE c.id=$1 AND j.id=$2 AND j.status='failed' AND NOT j.retried
+         AND j.retry_remaining>0 AND c.status NOT IN ('canceled','canceling')",
+    )
+    .bind(pipeline)
+    .bind(id)
+    .fetch_optional(&mut *db)
+    .await
+    .map_err(internal)?;
+    let Some((project, actor)) = source else {
+        return Ok(false);
+    };
+    let attempts = retry(
+        app,
+        db,
+        project,
+        pipeline,
+        &actor,
+        RetryOptions {
+            automatic: true,
+            job: Some(id),
+            ..RetryOptions::default()
+        },
+    )
+    .await?;
+    Ok(!attempts.is_empty())
+}
+
 async fn retry(
     app: &App,
     db: &mut sqlx::PgConnection,
@@ -279,6 +319,7 @@ async fn retry(
     options: RetryOptions,
 ) -> Result<Vec<Attempt>, job_inputs::SetError> {
     let RetryOptions {
+        automatic,
         job,
         variables,
         inputs,
@@ -286,6 +327,8 @@ async fn retry(
     // Old attempts retain immutable traces, credentials and artifacts. New rows start with fresh execution state.
     // A canceled manual gate without a pending timestamp has never been played.
     // Leave its actor unset on a pipeline retry so both schedulers await an explicit play.
+    // Every replacement counts toward the job's retry limit. Only automatic retries
+    // require a positive balance, so manual retries can continue at zero.
     let attempts:Vec<Attempt>=sqlx::query_as("WITH old AS (
         UPDATE ci_jobs SET retried=true WHERE pipeline_id=$1 AND NOT retried
         AND failure_reason IS DISTINCT FROM 'rules_parse_failure'
@@ -296,11 +339,11 @@ async fn retry(
         AND ($2::bigint IS NULL OR id=$2) AND (status IN ('failed','canceled','canceling') OR ($2 IS NOT NULL AND status='success'))
         RETURNING *), new AS (
         INSERT INTO ci_jobs(pipeline_id,name,stage,stage_index,script,after_script,tags,status,artifact_paths,dependencies,yaml_variables,retry_actor,manual_job,allow_failure,image,needs,environment,bridge_includes,bridge_strategy,bridge_forward_yaml,bridge_forward_pipeline,cross_pipeline_needs,artifact_expire_in,artifact_access,environment_id,environment_auto_stop_seconds,timeout_seconds,node_index,node_total,delayed_seconds,artifact_dotenv_paths,allow_failure_exit_codes,run_when,job_input_spec,debug_trace_enabled,
-            artifact_junit_paths,artifact_when,cache,artifact_codequality_paths,artifact_coverage_format,artifact_coverage_path,artifact_annotations_paths,pages_publish,resource_group_id)
+            artifact_junit_paths,artifact_when,cache,artifact_codequality_paths,artifact_coverage_format,artifact_coverage_path,artifact_annotations_paths,pages_publish,resource_group_id,services,retry_remaining)
         SELECT pipeline_id,name,stage,stage_index,script,after_script,tags,'created',artifact_paths,dependencies,yaml_variables,
             CASE WHEN $2 IS NULL AND manual_job AND status='canceled' AND pending_at IS NULL THEN NULL ELSE $3 END,manual_job,
             allow_failure AND allow_failure_exit_codes IS NULL,image,needs,environment,bridge_includes,bridge_strategy,bridge_forward_yaml,bridge_forward_pipeline,cross_pipeline_needs,artifact_expire_in,artifact_access,environment_id,environment_auto_stop_seconds,timeout_seconds,node_index,node_total,delayed_seconds,artifact_dotenv_paths,allow_failure_exit_codes,run_when,job_input_spec,debug_trace_enabled,
-            artifact_junit_paths,artifact_when,cache,artifact_codequality_paths,artifact_coverage_format,artifact_coverage_path,artifact_annotations_paths,pages_publish,resource_group_id
+            artifact_junit_paths,artifact_when,cache,artifact_codequality_paths,artifact_coverage_format,artifact_coverage_path,artifact_annotations_paths,pages_publish,resource_group_id,services,GREATEST(retry_remaining - 1, 0)
         FROM old ORDER BY stage_index,id RETURNING id,stage_index,name)
         SELECT new.id,new.stage_index AS stage,old.id AS source,
           old.manual_job AND old.bridge_includes IS NULL AS manual
@@ -339,7 +382,9 @@ async fn retry(
             .await?;
         }
     }
-    reset_skipped(db, pipeline, first).await?;
+    if !automatic {
+        reset_skipped(db, pipeline, first).await?;
+    }
     // A single retry can be queued even when a peer in the same stage is still failed.
     let ids: Vec<i64> = attempts
         .iter()

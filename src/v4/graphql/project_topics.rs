@@ -22,7 +22,6 @@ impl ScalarType for OrganizationId {
 }
 
 #[derive(SimpleObject)]
-#[graphql(name = "ProjectsTopic")]
 struct Topic {
     id: ID,
     name: String,
@@ -31,19 +30,24 @@ struct Topic {
 }
 
 #[derive(SimpleObject)]
-#[graphql(name = "ProjectsTopicConnection")]
+#[graphql(name = "TopicConnection")]
 pub(super) struct Topics {
     nodes: Vec<Topic>,
 }
 
-pub(super) async fn search(request: &ApiRequest, term: Option<String>) -> Result<Topics> {
+pub(super) async fn search(
+    request: &ApiRequest,
+    term: Option<String>,
+    limit: i32,
+) -> Result<Topics> {
     let topics: Vec<String> = sqlx::query_scalar(
         "SELECT DISTINCT t.name FROM forge_visible_projects($1) v
          JOIN projects p ON p.id=v.id CROSS JOIN LATERAL unnest(p.topics) t(name)
-         WHERE strpos(lower(t.name),lower($2))>0 ORDER BY t.name LIMIT 20",
+         WHERE strpos(lower(t.name),lower($2))>0 ORDER BY t.name LIMIT $3",
     )
     .bind(&request.actor)
     .bind(term.unwrap_or_default().trim())
+    .bind(limit)
     .fetch_all(&request.app.db)
     .await
     .map_err(|e| graphql_error(internal(e)))?;

@@ -113,6 +113,29 @@ pub(super) fn rendered(page: &Page, base: &str) -> String {
         format!("<pre>{}</pre>", escape(body(page)))
     }
 }
+
+pub(super) async fn rendered_article(
+    app: &App,
+    project: &Project,
+    actor: &str,
+    page: &Page,
+    base: &str,
+) -> WebResult<String> {
+    if page.format != "markdown" {
+        return Ok(rendered(page, base));
+    }
+    let tracker = crate::v4::integrations::tracker::load(app, project).await?;
+    markdown::render_gfm_with_uploads(
+        app,
+        actor,
+        Some(project),
+        body(page),
+        tracker.as_ref(),
+        Some(markdown::Uploads::Wiki(base)),
+    )
+    .await
+}
+
 fn title(page: &Page) -> &str {
     page.front_matter["title"]
         .as_str()
@@ -235,6 +258,25 @@ pub(in crate::v4) async fn shortcut(
     Ok(None)
 }
 
+/// A rename preserves the metadata ID. Reusing the destination slug after
+/// deleting the article must never redirect an old bookmark to a different page.
+async fn moved_page<'a>(
+    db: &mut sqlx::PgConnection,
+    project: Uuid,
+    slug: &str,
+    rows: &'a [Page],
+) -> WebResult<Option<&'a Page>> {
+    let latest: Option<(i64, bool)> = sqlx::query_as(
+        "SELECT page_id,removed FROM wiki_edits WHERE project_id=$1 AND slug=$2 ORDER BY seq DESC LIMIT 1"
+    ).bind(project).bind(slug).fetch_optional(db).await.map_err(internal)?;
+    Ok(match latest {
+        Some((id, true)) => rows
+            .iter()
+            .find(|row| row.page_id == id && row.slug != slug),
+        _ => None,
+    })
+}
+
 pub(crate) async fn show(
     app: &App,
     headers: &HeaderMap,
@@ -330,6 +372,7 @@ pub(crate) async fn show(
     let mut page_kind = "projects:wikis:show";
     let mut entry = "pages.projects.wikis.show";
     let mut extra_styles = "";
+    let mut missing_article = false;
     let content = match slug {
         None => {
             let (title, usage) = if can_write {
@@ -414,7 +457,7 @@ pub(crate) async fn show(
                 .await?
             }
         }
-        Some(slug) => {
+        Some(slug) => 'article: {
             let revision =
                 history::Revision::load(&mut db, repo.id, slug, selected.as_deref()).await?;
             let historical = revision.as_ref().is_some_and(history::Revision::historical);
@@ -425,20 +468,36 @@ pub(crate) async fn show(
                 ));
             }
             if has("render_html", "true") {
-                return Ok(Json(
-                    json!({"content":row.map(|page| rendered(page, &base)).unwrap_or_default()}),
-                )
-                .into_response());
+                drop(db);
+                let content = match row {
+                    Some(page) => rendered_article(app, &p, &repo.actor, page, &base).await?,
+                    None => String::new(),
+                };
+                return Ok(Json(json!({"content":content})).into_response());
             }
             if row.is_none() && !has("view", "create") && !has("edit", "") {
-                if !can_write {
-                    return Err(missing());
+                if let Some(target) = moved_page(&mut db, repo.id, slug, &rows).await? {
+                    let path = article_path(app, owner, name, &target.slug)?;
+                    let query = url::form_urlencoded::Serializer::new(String::new())
+                        .append_pair("redirected_from", slug)
+                        .finish();
+                    return Ok((
+                        StatusCode::FOUND,
+                        [(axum::http::header::LOCATION, format!("{path}?{query}"))],
+                    )
+                        .into_response());
                 }
-                return Ok(Redirect::temporary(&format!(
-                    "{}?view=create",
-                    article_path(app, owner, name, slug)?
-                ))
-                .into_response());
+                let create = format!("{}?view=create", article_path(app, owner, name, slug)?);
+                if rows.is_empty() && can_write {
+                    return Ok(Redirect::temporary(&create).into_response());
+                }
+                missing_article = true;
+                heading = "Wiki page not found".into();
+                break 'article empty_state(
+                    &heading,
+                    "The wiki page you requested does not exist.",
+                    can_write.then_some(("Create page", create.as_str())),
+                );
             }
             let persisted = row.is_some();
             let sha = revision.as_ref().map(|r| r.latest.as_str());
@@ -531,7 +590,20 @@ pub(crate) async fn show(
                 .iter()
                 .map(|(k, v)| attr(k, v))
                 .collect::<String>();
-            format!(r#"<div id="js-vue-wiki-app" data-testid="wiki-app"{attrs}></div>"#)
+            let notice = if let Some(page) = row
+                && let Some((_, from)) = query.clone().find(|(k, _)| k == "redirected_from")
+                && moved_page(&mut db, repo.id, &from, &rows)
+                    .await?
+                    .is_some_and(|target| target.page_id == page.page_id)
+            {
+                format!(
+                    r#"<p class="gl-alert gl-alert-info" role="status">This page was moved from {}.</p>"#,
+                    escape(&from)
+                )
+            } else {
+                String::new()
+            };
+            format!(r#"{notice}<div id="js-vue-wiki-app" data-testid="wiki-app"{attrs}></div>"#)
         }
     };
     let body = if slug.is_some() {
@@ -559,7 +631,7 @@ pub(crate) async fn show(
         stock_shell::scripts(&["pages.projects.wikis", entry])
     );
     let wikis = format!("/{owner}/{name}/-/autocomplete_sources/wikis");
-    stock_shell::render(
+    let mut response = stock_shell::render(
         app,
         &p,
         &repo.actor,
@@ -575,7 +647,14 @@ pub(crate) async fn show(
             globals: Some(json!({"GfmAutoComplete":{"dataSources":{"wikis":wikis}}})),
         },
     )
-    .await
+    .await?;
+    if missing_article {
+        *response.status_mut() = StatusCode::NOT_FOUND;
+        response
+            .extensions_mut()
+            .insert(crate::web::RenderedNotFound);
+    }
+    Ok(response)
 }
 
 #[derive(Deserialize)]

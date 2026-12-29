@@ -53,6 +53,10 @@ pub(crate) fn auxiliary_page(
     .into_response()
 }
 
+/// A route has already rendered its own 404 after checking read access.
+#[derive(Clone, Copy)]
+pub(crate) struct RenderedNotFound;
+
 pub(crate) async fn layout(
     State(app): State<App>,
     OriginalUri(uri): OriginalUri,
@@ -60,7 +64,10 @@ pub(crate) async fn layout(
     headers: HeaderMap,
     mut response: Response,
 ) -> Response {
-    if response.status() == StatusCode::NOT_FOUND && method == Method::GET {
+    if response.status() == StatusCode::NOT_FOUND
+        && method == Method::GET
+        && response.extensions().get::<RenderedNotFound>().is_none()
+    {
         errors::render_not_found(&headers, uri.path(), &mut response);
         return response;
     }

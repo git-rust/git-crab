@@ -151,18 +151,18 @@ fn granular_repository_tags_preserve_the_selected_project_on_rotation() {
         format!("{:x}", Sha256::digest(serde_json::to_vec(rows).unwrap())),
         "f1c241c20d86991340dc3912e4484bdb5a1ab4e2715f693316e5534a2c3d62bf"
     );
-    let issue = |permission: &str| {
+    let issue = |name: &str, permission: &str| {
         graphql(
             "mutation create($input: PersonalAccessTokenCreateInput!) {
                 personalAccessTokenCreate(input:$input) { token errors }
             }",
-            json!({"input":{"name":"tags","granularScopes":[{
+            json!({"input":{"name":name,"granularScopes":[{
                 "access":"SELECTED_MEMBERSHIPS","resourceIds":[format!("gid://gitlab/Project/{selected}")],
                 "permissions":[permission]
             }]}}),
         )["personalAccessTokenCreate"].take()
     };
-    let invalid = issue("read_tag");
+    let invalid = issue("tags", "read_tag");
     assert!(invalid["token"].is_null());
     assert_eq!(
         invalid["errors"],
@@ -186,8 +186,10 @@ fn granular_repository_tags_preserve_the_selected_project_on_rotation() {
         api(&base, &format!("{tags}/v1"), auth, "DELETE", None, 403);
         assert_eq!(get(&format!("{tags}/v1"), 200)["name"], "v1");
     };
-    let token = credential(issue("read_repository_tag"));
+    let token = credential(issue("tags", "read_repository_tag"));
     check(&token);
+    let report = format!("{repo}/health?generate=true");
+    api(&base, &report, &token, "GET", None, 403);
     // Simulate a grant persisted before the permission was renamed.
     let sql = |statement: &str| {
         checked(Command::new("psql").args([
@@ -231,6 +233,18 @@ fn granular_repository_tags_preserve_the_selected_project_on_rotation() {
              WHERE username='owner' AND name='tags' AND revoked_at IS NULL"
         ),
         b"read_repository_tag\n"
+    );
+
+    let health = credential(issue("health", "read_repository_health"));
+    api(&base, &tags, &health, "GET", None, 403);
+    api(&base, &report, &health, "GET", None, 200);
+    api(
+        &base,
+        &format!("/api/v4/projects/{other}/repository/health"),
+        &health,
+        "GET",
+        None,
+        403,
     );
 }
 
@@ -769,4 +783,46 @@ fn profile_tokens_filter_count_and_paginate() {
             ])
         );
     }
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables and curl"]
+fn self_inspection_distinguishes_revoked_and_unknown_personal_tokens() {
+    let root = tempfile::tempdir().expect("temporary root");
+    let db = Postgres::start(root.path());
+    let (_app, base) = serve(db.forge(), root.path());
+    let admin = super::GitAccount::create(&db, root.path(), &base, "admin");
+    let user = super::GitAccount::create(&db, root.path(), &base, "member");
+    checked(db.forge().args(["grant-instance-admin", "admin"]));
+    let id = super::Api::new(&base, &user).get("/api/v4/user")["id"].clone();
+    let token = super::Api::new(&base, &admin).post(
+        &format!("/api/v4/users/{id}/personal_access_tokens"),
+        json!({"name":"revoke-self","scopes":["api"]}),
+    );
+    let secret = token["token"].as_str().expect("created token");
+    let path = "/api/v4/personal_access_tokens/self";
+    let header = format!("PRIVATE-TOKEN: {secret}");
+    let read = |auth: &str, status| {
+        let (actual, body) = request(&base, path, &["--header", auth]);
+        assert_eq!(actual, status);
+        serde_json::from_str::<Value>(&body).expect("token response")
+    };
+    assert_eq!(read(&header, 200)["id"], token["id"]);
+    assert_eq!(
+        request(&base, path, &["--header", &header, "-X", "DELETE"]).0,
+        204
+    );
+    let revoked = json!({
+        "error":"invalid_token",
+        "error_description":"Token was revoked. You have to re-authorize from the user."
+    });
+    assert_eq!(read(&header, 401), revoked);
+    assert_eq!(
+        read(&format!("Authorization: Bearer {secret}"), 401),
+        revoked
+    );
+    assert_eq!(
+        read("PRIVATE-TOKEN: unknown-synthetic-token", 401),
+        json!({"message":"Invalid access token"})
+    );
 }

@@ -82,6 +82,8 @@ struct Check {
     partition_jobs: BTreeSet<(i64, i64)>,
     #[serde(skip)]
     staged_logs: BTreeSet<i64>,
+    #[serde(skip)]
+    inventory: inventory::SourceRows,
 }
 
 // A null stage or malformed artifact can hide an otherwise readable job.
@@ -760,7 +762,16 @@ impl Check {
                 self.block("duplicate_variable_snapshot", id);
             }
             match batch.identities.get(&identity) {
-                None => self.block("variable_pipeline_missing", id),
+                None => match self.inventory.identities.get(&identity) {
+                    None => self.block("variable_pipeline_missing", id),
+                    Some((owner, commit))
+                        if project.is_some_and(|v| v != *owner)
+                            || sha.is_some_and(|v| v != commit) =>
+                    {
+                        self.block("variable_pipeline_mismatch", id)
+                    }
+                    _ => (),
+                },
                 Some(key)
                     if batch.pipelines.get(key).is_some_and(|source| {
                         project.is_some_and(|v| v != source.project_id)
@@ -1007,6 +1018,9 @@ pub(super) async fn inspect(pool: &PgPool, options: &CiHistoryOptions) -> Result
     }
     import_export::read_rows(&options.target.source, |line, _| {
         check.count("pipelines");
+        if options.project_inventory.is_some() {
+            check.inventory.observe(line);
+        }
         let Ok(pipeline) = serde_json::from_slice::<Pipeline>(line) else {
             check.malformed(
                 line,

@@ -61,23 +61,22 @@ pub struct Comment {
 pub struct NewReview {
     squash: Option<bool>,
     target_project_id: Option<i64>,
-    #[serde(default)]
-    remove_source_branch: bool,
+    #[serde(default, deserialize_with = "provided")]
+    remove_source_branch: Option<bool>,
     draft: Option<bool>,
     #[serde(flatten)]
     metadata: crate::v4::metadata::ReviewMetadata,
     milestone_id: Option<i64>,
     title: String,
-    #[serde(default, deserialize_with = "provided_description")]
+    #[serde(default, deserialize_with = "provided")]
     description: Option<String>,
     source_branch: String,
     target_branch: String,
 }
-// Preserve the existing string validation when the key is supplied.
-fn provided_description<'de, D: serde::Deserializer<'de>>(
+fn provided<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     d: D,
-) -> Result<Option<String>, D::Error> {
-    String::deserialize(d).map(Some)
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
 }
 
 // Only v4 JSON accepts an explicit null during creation. Keep the existing
@@ -459,7 +458,7 @@ pub(crate) async fn submit(
             "Choose a target in the same fork network",
         ));
     }
-    if q.remove_source_branch {
+    if q.remove_source_branch == Some(true) {
         return Err(WebError(
             StatusCode::BAD_REQUEST,
             "Automatic deletion of a fork branch is unavailable",
@@ -624,6 +623,16 @@ async fn insert_record(
     let squash = crate::squash::Policy::load(conn, repo.id)
         .await?
         .initial(q.squash);
+    let remove_source = match q.remove_source_branch {
+        Some(choice) => choice,
+        None => {
+            sqlx::query_scalar("SELECT remove_source_branch_after_merge FROM projects WHERE id=$1")
+                .bind(source_project)
+                .fetch_one(&mut *conn)
+                .await
+                .map_err(internal)?
+        }
+    };
     let title = title_for(conn, &q.title, q.draft).await?;
     q.metadata.lock_labels(conn, repo.id).await?;
     if source_project == repo.id {
@@ -644,7 +653,7 @@ async fn insert_record(
        .bind(repo.id).fetch_one(&mut *conn).await.map_err(internal)?;
     let review: Review=sqlx::query_as("INSERT INTO reviews(id,project_id,title,author,source_branch,target_branch,iid,description,milestone_id,remove_source_branch,squash,description_is_null) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id,imported_state,iid,description,title,author,source_branch,target_branch,remove_source_branch,squash,forge_ready_title(title)<>title AS draft")
         .bind(id).bind(repo.id).bind(title).bind(&repo.actor).bind(q.source_branch).bind(q.target_branch)
-        .bind(iid).bind(q.description.as_deref().unwrap_or_default()).bind(milestone).bind(q.remove_source_branch).bind(squash).bind(q.description.is_none()).fetch_one(&mut *conn).await.map_err(internal)?;
+        .bind(iid).bind(q.description.as_deref().unwrap_or_default()).bind(milestone).bind(remove_source).bind(squash).bind(q.description.is_none()).fetch_one(&mut *conn).await.map_err(internal)?;
     sqlx::query("INSERT INTO review_activity(review_id,action,actor) VALUES($1,'opened',$2)")
         .bind(id)
         .bind(&repo.actor)
@@ -1160,11 +1169,12 @@ pub async fn merge_for(
         ));
     }
     let foreign = review_sources::lookup(db, id).await?;
+    // A fork's saved preference cannot authorize deletion in the source project.
+    let remove_source = expected
+        .should_remove_source_branch
+        .unwrap_or(foreign.is_none() && review.remove_source_branch);
     let source_ref = if let Some(source) = &foreign {
-        if expected
-            .should_remove_source_branch
-            .unwrap_or(review.remove_source_branch)
-        {
+        if remove_source {
             return Err(WebError(
                 StatusCode::BAD_REQUEST,
                 "Automatic deletion of a fork branch is unavailable",
@@ -1265,10 +1275,7 @@ pub async fn merge_for(
     };
     let policy = crate::lfs::locks::guard_merge(repo, base, &result).await?;
     require_merge(repo, &review.target_branch, repo.permission)?;
-    let (source_op, source_receipt) = if expected
-        .should_remove_source_branch
-        .unwrap_or(review.remove_source_branch)
-    {
+    let (source_op, source_receipt) = if remove_source {
         let removable = crate::protection::may_remove_source(&repo.path, &review.source_branch)
             .map_err(internal)?;
         let marker = if removable {

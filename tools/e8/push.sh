@@ -28,6 +28,7 @@ done
 jq -e --arg ref "refs/heads/$branch" --arg sha "$head" --argjson project "$project" \
     'length==1 and .[0].response_status=="200" and (.[0].request_data |
      .object_kind=="push" and .ref==$ref and .after==$sha and .project.id==$project)' "$response" >/dev/null
+e8_record_delivery push "$project"
 tail -1 "$dir/push-events" >> "$witness"
 e8_api 204 owner DELETE "$project/hooks/$hook"
 for _ in {1..120}; do

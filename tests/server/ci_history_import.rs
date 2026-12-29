@@ -1077,6 +1077,45 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
         preview(&mut strict(), true)["counts"]["variable_snapshots"],
         2
     );
+    let mut pending = child.clone();
+    pending["status"] = json!("pending");
+    pending["finished_at"] = Value::Null;
+    pending["jobs"][0]["status"] = json!("pending");
+    pending["jobs"][0]["finished_at"] = Value::Null;
+    fs::write(&topology, format!("{pending}\n{parent}\n")).expect("write pending CI export");
+    let report = preview(&mut strict(), false);
+    assert_eq!(report["blockers"]["unsupported_job_state"], 1);
+    assert_eq!(report["blockers"]["nonterminal_pipeline"], 1);
+    for reason in [
+        "pipeline_inventory_mismatch",
+        "build_inventory_mismatch",
+        "bridge_inventory_mismatch",
+        "artifact_inventory_mismatch",
+        "variable_pipeline_missing",
+    ] {
+        assert!(report["blockers"].get(reason).is_none(), "{reason}");
+    }
+    refused(&mut strict());
+    write_variables(&json!([snapshot[1]]));
+    assert_eq!(
+        preview(&mut strict(), false)["blockers"]["missing_variable_snapshot"],
+        1
+    );
+    let mut wrong_sha = explicit_empty.clone();
+    wrong_sha[0]["sha"] = json!("a".repeat(40));
+    assert_ne!(wrong_sha[0]["sha"], child["sha"]);
+    write_variables(&wrong_sha);
+    assert_eq!(
+        preview(&mut strict(), false)["blockers"]["variable_pipeline_mismatch"],
+        1
+    );
+    write_variables(&explicit_empty);
+    export_inventory("UPDATE p_ci_job_artifacts SET job_id=18 WHERE id=40;");
+    assert_eq!(
+        preview(&mut strict(), false)["blockers"]["artifact_inventory_mismatch"],
+        1
+    );
+    fs::write(&topology, format!("{child}\n{parent}\n")).expect("restore completed CI export");
     for (change, reason) in [
         (
             "UPDATE p_ci_pipelines SET id=12 WHERE id=11;",
