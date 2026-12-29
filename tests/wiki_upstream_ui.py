@@ -111,6 +111,16 @@ def headings(page, base, wiki, api, auth):
     assert smoke.api(base, api, auth, "POST", article)[0] == 201
     page.goto(wiki + "/Handbook")
     entries = page.locator(".js-wiki-toc a")
+
+    def check_heading():
+        expect(heading).to_be_in_viewport()
+        bounds = heading.evaluate("""async heading => {
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          const {top, bottom} = heading.getBoundingClientRect();
+          return {top, bottom, height: innerHeight};
+        }""")
+        assert 0 <= bounds["top"] < bounds["bottom"] <= bounds["height"], bounds
+
     for _ in range(2):
         expect(entries).to_have_text(["Handbook", "Setup", "Linked", "\U0001f680", "Setup"])
         assert entries.evaluate_all("(links) => links.map(link => link.getAttribute('href'))") == [
@@ -119,7 +129,7 @@ def headings(page, base, wiki, api, auth):
         entries.filter(has_text="Linked").click()
         expect(page).to_have_url(wiki + "/Handbook#linked")
         heading = page.get_by_test_id("wiki-page-content").locator("#user-content-linked")
-        expect(heading).to_be_in_viewport(ratio=1)
+        check_heading()
         expect(heading.get_by_role("link", name="Linked", exact=True)).to_have_attribute("href", "home")
         page.reload()
     # The sidebar list and the article load separately, and either of them can answer last.
@@ -141,7 +151,7 @@ def headings(page, base, wiki, api, auth):
     entries.filter(has_text="Linked").click()
     expect(page).to_have_url(wiki + "/Handbook#linked")
     expect(page.locator(".wiki-sidebar")).to_have_class(re.compile("sidebar-collapsed"))
-    expect(heading).to_be_in_viewport(ratio=1)
+    check_heading()
     page.set_viewport_size(desktop)
     assert smoke.api(base, api + "/Handbook", auth, "DELETE")[0] == 204
 
