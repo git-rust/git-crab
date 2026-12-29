@@ -57,6 +57,12 @@ For serial reports append all six arguments to the same command.
 2. Run the existing R01 rebuild, including F01 reconciliation, F05 policy
    evaluation and F06 scoring. Verify every output byte against its own
    supplied report, including Markdown and any serial CSV.
+   Independently derive the [diagnostic rows](reproduce_details.md) from
+   the sealed event index and F05 outcomes. Require both the CSV and the
+   HTML fields and titles to agree before comparing the two runs. A
+   repeatable error in the exporter can otherwise pass a byte comparison.
+   Exit 2 with `first.diagnostics` or `second.diagnostics` identifies the
+   affected run without printing private values.
 3. Match records by case, leg, attempt, step and side. Preserve step order
    within attempts. Apply F05 projections independently on each side so
    that bound IDs can change without hiding changed references, types,

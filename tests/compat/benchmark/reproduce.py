@@ -1,6 +1,7 @@
 """R03. Compare two independently pinned R01 HTTP exports without granting acceptance."""
 
 import argparse
+import csv
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -10,10 +11,11 @@ import ingest
 import ledger
 import oracle
 import publication
+import reproduce_details
 import scoring
 import serial_report
 
-FAILURES = (OSError, KeyError, TypeError, ValueError, IndexError, AttributeError,
+FAILURES = (csv.Error, OSError, KeyError, TypeError, ValueError, IndexError, AttributeError,
             ArithmeticError, RecursionError, oracle.Failure)
 GATES = ("R00", "independent_operators", "B", "C", "converted_forward", "converted_reverse",
          "rollback", "integrity", "capacity", "performance", "negative_controls", "R02")
@@ -68,6 +70,8 @@ def inspect(spec, scope, rules, label):
         publication.check(spec.report, files)
         summary = ledger.decode(files["summary.json"])
         ledger.require(summary["execution"]["expected"] == expected, "wrong execution count")
+        stage = "diagnostics"
+        reproduce_details.verify(files, run, cases, rules, index, batches)
         return run, batches, summary, files
     except FAILURES:
         raise Rejected(label + "." + stage) from None
