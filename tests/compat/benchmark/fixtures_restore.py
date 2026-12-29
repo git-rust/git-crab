@@ -163,7 +163,40 @@ def compare(before, after, seed_value, profile):
     return differences
 
 
+def memberships(tenant):
+    """Resolve both member lists against the original per-installation actor IDs."""
+    users = tenant.ids["users"]
+    aliases = {uid: role for role, uid in users.items()}
+    ledger.require(len(aliases) == len(users) and users.keys() == tenant.graph["users"].keys(),
+                   "ambiguous checkpoint actors")
+    views = {}
+    for key, path in (("direct", "/members"), ("effective", "/members/all")):
+        rows = tenant.request("owner", "GET", tenant.project + path, shape=list)
+        levels = {}
+        for row in rows:
+            ledger.require(isinstance(row, dict) and fixtures.positive(row.get("id")) and row["id"] in aliases,
+                           "unknown checkpoint member")
+            role = aliases[row["id"]]
+            ledger.require(role not in levels and row.get("username") == tenant.graph["users"][role]
+                           and fixtures.positive(row.get("access_level")) and row.get("expires_at", False) is None,
+                           "invalid checkpoint membership")
+            levels[role] = row["access_level"]
+        views[key] = levels
+    return views
+
+
+def expected_memberships(reporter, developer):
+    direct = {role: fixtures.LEVELS[role] for role in ("guest", "maintainer")}
+    if reporter:
+        direct["reporter"] = fixtures.LEVELS["reporter"]
+    effective = dict(direct, owner=fixtures.LEVELS["owner"])
+    if developer:
+        effective["developer"] = fixtures.LEVELS["developer"]
+    return dict(direct=direct, effective=effective)
+
+
 def change(tenant, name):
+    ledger.require(memberships(tenant) == expected_memberships(True, True), "wrong grants before marker write")
     issue = tenant.request("owner", "POST", tenant.project+"/issues", dict(title=name), status=201)
     ledger.require(fixtures.positive(issue.get("iid")) and issue.get("title") == name, "missing mutation")
     path = tenant.project+"/repository/branches"
@@ -179,7 +212,7 @@ def missing(tenant, iid):
 
 
 def grant_path(tenant, role):
-    root = tenant.project if role == "reporter" else f"/groups/{tenant.ids['groups']['team']}"
+    root = f"/groups/{tenant.ids['groups']['team']}" if role == "developer" else tenant.project
     return root + f"/members/{tenant.ids['users'][role]}"
 
 
@@ -227,7 +260,8 @@ def observe(tenant, iid, name):
     other = RESTORED if name == BRANCH else BRANCH
     code, _ = access_read(tenant, "owner", tenant.project+"/repository/branches/"+other)
     ledger.require(code == 404, "branch crossed restore boundary")
-    return dict(system=repeat.database(tenant.origin), marker=name,
+    return dict(system=repeat.database(tenant.origin), marker=name, memberships=memberships(tenant),
+                maintainer=role_access(tenant, "maintainer", iid, name),
                 reporter=role_access(tenant, "reporter", iid, name),
                 developer=role_access(tenant, "developer", iid, name))
 
@@ -237,10 +271,11 @@ def transitions(source, restored):
         code = 200 if active else 404
         level = fixtures.LEVELS[role] if active else None
         return dict(grant=dict(status=code, level=level), effective=dict(status=code, level=level),
-                    issue=code, branch=code, can_push=role == "developer" if active else None)
+                    issue=code, branch=code, can_push=role in ("developer", "maintainer") if active else None)
 
     def phase(copy, direct, inherited):
         return dict(system=restored if copy else source, marker=RESTORED if copy else BRANCH,
+                    memberships=expected_memberships(direct, inherited), maintainer=expected("maintainer", True),
                     reporter=expected("reporter", direct), developer=expected("developer", inherited))
 
     return dict(written=phase(False, True, True), direct_removed=phase(False, False, True),
@@ -250,11 +285,15 @@ def transitions(source, restored):
 
 def exercise(binary, seed_value, profile, binary_sha256, *, git_cycle=False):
     observations = {}
+    restored_system = None
     measurements = {} if git_cycle else None
     histories = {BRANCH: {}, RESTORED: {}}
 
     def record(phase, tenant, iid, marker):
         observations[phase] = observe(tenant, iid, marker)
+        expected = transitions(before[TARGET]["system"], restored_system)[phase]
+        ledger.require(ledger.encode(observations[phase]) == ledger.encode(expected),
+                       "unexpected checkpoint access before Git cycle")
         if measurements is not None:
             measurements[phase] = cycle.probe(tenant, phase, marker, histories[marker])
 
@@ -287,8 +326,8 @@ def exercise(binary, seed_value, profile, binary_sha256, *, git_cycle=False):
                        "switched source after mutation")
         ledger.require(tree(root/"repos") != receipt["layers"]["repositories"], "Git mutation absent")
         with local.cluster() as (fresh, destination):
-            system = load(fresh, destination, archive, receipt, before[TARGET],
-                          {r["system"] for r in before.values()})
+            restored_system = load(fresh, destination, archive, receipt, before[TARGET],
+                                   {r["system"] for r in before.values()})
             restored_storage = storage(fresh, destination)
             with local.application(fresh, destination, binary, admin) as restored:
                 tenants[TARGET] = copy(original)
@@ -296,7 +335,7 @@ def exercise(binary, seed_value, profile, binary_sha256, *, git_cycle=False):
                 independent(tenants)
                 missing(tenants[TARGET], iid)
                 after = {k: sample(t) for k, t in tenants.items()}
-                ledger.require(after[TARGET]["system"] == system, "wrong restored database")
+                ledger.require(after[TARGET]["system"] == restored_system, "wrong restored database")
                 compare(before, after, seed_value, profile)
                 restored_iid = change(tenants[TARGET], RESTORED)
                 record("restored", tenants[TARGET], restored_iid, RESTORED)
@@ -304,7 +343,7 @@ def exercise(binary, seed_value, profile, binary_sha256, *, git_cycle=False):
                 tenants[TARGET].origin = restarted
                 independent(tenants)
                 record("restored_restart", tenants[TARGET], restored_iid, RESTORED)
-            ledger.require(check_origin(restarted, fresh, destination, system) == restored_storage,
+            ledger.require(check_origin(restarted, fresh, destination, restored_system) == restored_storage,
                            "restored volume changed")
         ledger.require(storage(root, env) == receipt["volume"], "source replaced during recovery")
         with local.application(root, env, binary, admin) as prior:
@@ -329,7 +368,7 @@ def report(seed_value, profile, binary_sha256, checkpoint, before, after, observ
         ledger.require(ledger.encode(git_cycle) == ledger.encode(planned), "unexpected checkpoint Git transition")
         extra["git_cycle"] = git_cycle
     return dict(engine="gitcrab", seed=seed_value, profile=profile, checkpoint=checkpoint,
-                format_version=3 if extra else 2, binary_sha256=binary_sha256, transitions=observations,
+                format_version=5 if extra else 4, binary_sha256=binary_sha256, transitions=observations,
                 before=before, after=after, differences=differences, paired=False, behavioral_passes=0,
                 outcome="difference" if differences else "local_match", **extra)
 

@@ -169,13 +169,79 @@ class Restore(unittest.TestCase):
     def test_drift_at_any_phase_blocks_replay(self):
         expected = self.result()
         for phase in expected["transitions"]:
-            for role in ("reporter", "developer"):
+            for role in ("reporter", "developer", "maintainer"):
                 for key, value in (("can_push", 0), ("issue", 403), ("branch", 200.0),
-                                   ("grant", None), ("effective", {"status": 200, "level": 40})):
+                                   ("grant", None),
+                                   ("effective", {"status": 200, "level": 10 if role == "maintainer" else 40})):
                     current = deepcopy(expected)
                     current["transitions"][phase][role][key] = value
                     with self.subTest(phase=phase, role=role, key=key), self.assertRaises(ValueError):
                         restore.replay(current, 35, "small", "b"*64)
+
+    def test_full_membership_matrix_tracks_each_revocation_and_restart(self):
+        result = self.result()
+        self.assertEqual(result["format_version"], 4)
+        for phase, row in result["transitions"].items():
+            direct = {"guest": 10, "maintainer": 40}
+            if phase in ("written", "restored", "restored_restart"):
+                direct["reporter"] = 20
+            effective = direct | {"owner": 50}
+            if phase not in ("both_removed", "source_restart"):
+                effective["developer"] = 30
+            self.assertEqual(row["memberships"], dict(direct=direct, effective=effective))
+            self.assertEqual(row["maintainer"]["grant"], {"status": 200, "level": 40})
+            self.assertIs(row["maintainer"]["can_push"], True)
+
+    def test_a_consistent_downgrade_after_restore_still_blocks_replay(self):
+        result = self.result()
+        row = result["transitions"]["restored_restart"]
+        for key in ("grant", "effective"):
+            row["maintainer"][key]["level"] = 20
+        row["maintainer"]["can_push"] = False
+        for grants in row["memberships"].values():
+            grants["maintainer"] = 20
+        with self.assertRaises(ValueError):
+            restore.replay(result, 35, "small", "b"*64)
+
+    def test_missing_extra_or_retyped_grants_cannot_survive_rehashing(self):
+        for view in ("direct", "effective"):
+            for edit in ("missing", "extra", "type"):
+                result = self.result()
+                rows = result["transitions"]["source_restart"]["memberships"][view]
+                if edit == "missing":
+                    del rows["guest"]
+                elif edit == "extra":
+                    rows["outsider"] = 10
+                else:
+                    rows["guest"] = 10.0
+                with self.subTest(view=view, edit=edit), self.assertRaises(ValueError):
+                    restore.replay(result, 35, "small", "b"*64)
+
+    def test_member_lists_bind_numeric_ids_to_usernames_and_keep_only_aliases(self):
+        tenant = Mock(project="/projects/9", ids={"users": {"guest": 3, "maintainer": 4}},
+                      graph={"users": {"guest": "visitor", "maintainer": "manager"}})
+        guest = dict(id=3, username="visitor", access_level=10, expires_at=None)
+        manager = dict(id=4, username="manager", access_level=40, expires_at=None)
+        tenant.request.side_effect = [[guest], [manager, guest]]
+        self.assertEqual(restore.memberships(tenant),
+                         dict(direct={"guest": 10}, effective={"guest": 10, "maintainer": 40}))
+        self.assertEqual([call.args for call in tenant.request.call_args_list], [
+            ("owner", "GET", "/projects/9/members"), ("owner", "GET", "/projects/9/members/all")])
+        for row in (guest, dict(manager, username="visitor"), dict(manager, id=6), dict(manager, id=True),
+                    dict(manager, access_level=True), dict(manager, expires_at="2030-01-01")):
+            tenant.request.side_effect = [[guest], [guest, row]]
+            with self.subTest(row=row), self.assertRaises(ValueError):
+                restore.memberships(tenant)
+
+    def test_missing_grant_stops_the_first_marker_write(self):
+        tenant = Mock()
+        for marker in (restore.BRANCH, restore.RESTORED):
+            stale = restore.expected_memberships(True, True)
+            del stale["direct"]["guest"]
+            with (patch.object(restore, "memberships", return_value=stale),
+                  self.subTest(marker=marker), self.assertRaisesRegex(ValueError, "before marker write")):
+                restore.change(tenant, marker)
+        tenant.request.assert_not_called()
 
     def test_restored_restart_cannot_reuse_source_evidence(self):
         for field in ("system", "marker", "developer", "reporter"):
@@ -186,14 +252,14 @@ class Restore(unittest.TestCase):
                 restore.replay(raw, 35, "small", "b"*64)
 
     def test_no_missing_phase_or_extra_identity_field(self):
-        for operation in ("missing", "private", "legacy"):
+        for operation in ("missing", "private", 1, 2):
             raw = self.result()
             if operation == "missing":
                 del raw["transitions"]["source_restart"]
             elif operation == "private":
                 raw["transitions"]["written"]["user_id"] = 45
             else:
-                raw["format_version"] = 1
+                raw["format_version"] = operation
             with self.subTest(operation=operation), self.assertRaises(ValueError):
                 restore.replay(raw, 35, "small", "b"*64)
 
