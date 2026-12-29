@@ -402,7 +402,7 @@ compat.benchmark.test_users	tests/compat/benchmark/test_users.py	pr	11	benchmark
 compat.benchmark.admin_local	tests/compat/benchmark/admin_local.py	manual	1	benchmark-admin	temp	local,ce-source,git,postgres,python	-	--binary <forge-server> --binary-sha256 <digest> --source-sha <commit> --ce-source <checkout> --out <new-file>
 compat.benchmark.test_admin_local	tests/compat/benchmark/test_admin_local.py	pr	15	benchmark-admin	fixture	python	-	-
 compat.benchmark.test_oracle	tests/compat/benchmark/test_oracle.py	pr	13	benchmark-oracle	fixture	python	-	-
-compat.benchmark.test_samples	tests/compat/benchmark/test_samples.py	pr	13	benchmark-samples	fixture	python	-	-
+compat.benchmark.test_samples	tests/compat/benchmark/test_samples.py	pr	15	benchmark-samples	fixture	python	-	-
 compat.benchmark.memory_trace	tests/compat/benchmark/memory_trace.py	manual	1	benchmark-samples	temp	local,git,python	-	--out <new-file>
 compat.benchmark.test_memory_trace	tests/compat/benchmark/test_memory_trace.py	pr	13	benchmark-samples	fixture	python	-	-
 compat.benchmark.stack_linux	tests/compat/benchmark/stack_linux.py	helper	0	benchmark-samples	fixture	python	compat.benchmark.stack_trace	-
@@ -531,7 +531,7 @@ compat.benchmark.test_rollback_budgets	tests/compat/benchmark/test_rollback_budg
 compat.benchmark.snapshot	tests/compat/benchmark/snapshot.py	manual	1	database-exchange	fixture	git,postgres,python	-	--synthetic
 compat.benchmark.test_snapshot	tests/compat/benchmark/test_snapshot.py	pr	7	database-exchange	fixture	python	-	-
 compat.benchmark.test_snapshot_pg	tests/compat/benchmark/test_snapshot_pg.py	manual	3	database-exchange	fixture	git,postgres,python	-	-
-compat.benchmark.test_lab_driver	tests/compat/benchmark/test_lab_driver.py	pr	60	database-exchange	fixture	python	-	-
+compat.benchmark.test_lab_driver	tests/compat/benchmark/test_lab_driver.py	pr	61	database-exchange	fixture	python	-	-
 compat.benchmark.lab_isolation	tests/compat/benchmark/lab_isolation.py	manual	1	database-exchange	files	python	-	--help
 compat.benchmark.lab_build	tests/compat/benchmark/lab_build.py	manual	1	database-exchange	files	python	-	--help
 compat.benchmark.test_lab_interruption	tests/compat/benchmark/test_lab_interruption.py	pr	3	database-exchange	fixture	python	-	-

@@ -14,6 +14,8 @@ from unittest.mock import patch
 import lab_driver as driver
 import compare
 import lab
+import samples
+import test_samples
 from test_compare import copy_witness
 from test_runtime_probe import receipt, worker_receipt
 
@@ -111,6 +113,11 @@ class Laboratory(unittest.TestCase):
                         runs[name]["runtime"] = dict(receipt(name), workers=worker_receipt(name))
                     if phase == "replay":
                         runs[name]["witness"] = copy_witness(name)
+                    runs[name].update(target=name, performance=test_samples.Series().trial(n=100, target=name),
+                                      latency_ms=[1.0]*100)
+                    runs[name]["cases"]["perf.success"] = dict(kind="check", ok=True)
+                    runs[name]["metrics"].update(rps=1000.0, p50_ms=1.0, p95_ms=1.0, p99_ms=1.0,
+                                                 scope=samples.PSS_SCOPE, mean_mib=64, peak_mib=114)
             runs["C"]["probes"] = dict(read=["transaction completed"], write=["transaction completed"])
             raw = dict(gitcrab=REV, binary_sha256=self.args[self.args.index("--binary-sha256")+1],
                        origin_label=self.lab.label, ce=lab.PIN, image=lab.IMAGE, version="19.6.2",
@@ -372,6 +379,36 @@ class Fixture(Laboratory):
 
             with self.subTest(edit=edit), patch.object(driver, "supervise", side_effect=edited):
                 self.out = self.root / edit
+                code, status = self.cli()
+                self.assertEqual(code, 2)
+                self.assertIn("incomplete_evidence", status["blockers"])
+
+    def test_regenerated_report_cannot_hide_missing_or_failed_measurements(self):
+        for change in ("absent", "swapped", "short", "semantic", "rate_despite_failed_b"):
+            def edit(*args):
+                self.child(*args)
+                out = self.out / "db_swap"
+                path = out / "results.json"
+                raw = json.loads(path.read_bytes())
+                leg = raw["runs"]["C"]
+                trial = leg["performance"]
+                if change == "absent":
+                    del leg["performance"]
+                elif change == "swapped":
+                    leg["performance"] = raw["runs"]["B"]["performance"]
+                elif change == "short":
+                    trial["raw"]["requests"].pop()
+                elif change == "semantic":
+                    trial["raw"]["requests"][-1]["semantic_ok"] = False
+                    trial["summary"] = samples.summarize(trial["raw"], target="C", count=100)
+                else:
+                    raw["runs"]["B"] = dict(phase="replay", started=False, errors=["startup failed"])
+                    leg["metrics"]["rps"] *= 7
+                path.write_text(json.dumps(raw))
+                return driver.Supervision(int(not compare.report(raw, out)["passed"]))
+
+            with self.subTest(change=change), patch.object(driver, "supervise", side_effect=edit):
+                self.out = self.root / change
                 code, status = self.cli()
                 self.assertEqual(code, 2)
                 self.assertIn("incomplete_evidence", status["blockers"])

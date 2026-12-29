@@ -24,7 +24,7 @@ PAYLOADS = (
 
 
 class Series(unittest.TestCase):
-    def trial(self, n=8, *, faults=None, costs=None):
+    def trial(self, n=8, *, faults=None, costs=None, target="ce"):
         calls = 0
         now = 0
 
@@ -45,7 +45,7 @@ class Series(unittest.TestCase):
             now += 1_000_000
             return 10 + calls
 
-        return samples.collect("ce", n, fetch, pss, clock=lambda: now)
+        return samples.collect(target, n, fetch, pss, clock=lambda: now)
 
     def test_exact_wall_denominator_and_bounded_pss(self):
         run = self.trial()
@@ -151,7 +151,7 @@ class Series(unittest.TestCase):
             samples.verify(run, target="ce", count=8)
 
     def test_real_client_records_wire_bytes_and_keeps_old_totals(self):
-        target = dict(phase="replay", target="B", cases={}, errors=[])
+        target = dict(phase="replay", target="B", cases={}, errors=[], started=True)
         session = client.Client("http://127.0.0.1:1", dict(owner="secret", reader="r", temporary="t"), 22, target)
         bodies = [json.dumps(p, indent=3).encode() + b"\n" for p in PAYLOADS]
         with patch("client.http.client.HTTPConnection") as connector:
@@ -175,6 +175,7 @@ class Series(unittest.TestCase):
         ms = [(row["end_ns"] - row["start_ns"]) / 1e6 for row in rows]
         self.assertEqual(target["latency_ms"], [round(value, 4) for value in ms])
         self.assertEqual(target["metrics"]["rps"], round(4000/sum(ms), 2))
+        self.assertTrue(samples.verify_run(target, target="B", count=4)["all_successful"])
 
     def test_standalone_does_not_claim_a_paired_trial(self):
         target = dict(phase="seed", cases={}, errors=[])
@@ -185,7 +186,7 @@ class Series(unittest.TestCase):
         self.assertEqual(target["metrics"]["samples"], 4)
 
     def test_no_credit_for_invalid_response_or_missing_probe(self):
-        target = dict(phase="seed", target="rust", cases={}, errors=[])
+        target = dict(phase="seed", target="rust", cases={}, errors=[], started=True)
         session = client.Client("http://127.0.0.1:1", dict(owner="a", reader="r", temporary="t"), 22, target)
         with patch("client.http.client.HTTPConnection") as connector:
             response = connector.return_value.getresponse.return_value
@@ -199,6 +200,35 @@ class Series(unittest.TestCase):
         self.assertEqual(summary["all"]["semantic_errors"], 4)
         self.assertEqual(summary["all"]["successful_rps"], 0)
         self.assertFalse(summary["pss"]["complete"])
+        self.assertEqual(samples.verify_run(target, target="rust", count=4), summary)
+
+    def test_reconstruct_both_rates_and_mixed_metrics_from_one_trial(self):
+        trial = self.trial()
+        run = dict(target="ce", phase="seed", started=True, performance=trial, latency_ms=[1.0]*8,
+                   metrics=dict(samples=8, failures=0, rps=1000.0, p50_ms=1.0, p95_ms=1.0, p99_ms=1.0,
+                                scope=samples.PSS_SCOPE, mean_mib=18, peak_mib=22),
+                   cases={"perf.success": dict(kind="check", ok=True)})
+        result = samples.verify_run(run, target="ce", count=8)
+        self.assertAlmostEqual(result["all"]["successful_rps"], 8/.012)
+        for field in run["metrics"]:
+            changed = run["metrics"] | {field: "wrong" if field == "scope" else run["metrics"][field]+1}
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                samples.verify_run(dict(run, metrics=changed), target="ce", count=8)
+        for change in (dict(latency_ms=[1.0]*7), dict(latency_ms=[True]*8), dict(target="rust"),
+                       dict(started=False), dict(phase="replay"), dict(cases={}),
+                       dict(cases={"perf.success": dict(kind="check", ok=1)})):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                samples.verify_run(run | change, target="ce", count=8)
+
+    def test_unmeasured_legs_cannot_supply_a_series_or_claim_success(self):
+        record = dict(started=False, phase="replay", metrics={}, cases={})
+        self.assertIsNone(samples.verify_run(record, target="B", count=8))
+        record.update(started=True, cases={"perf.success": dict(kind="skip", ok=False, reason="no fixture")})
+        self.assertIsNone(samples.verify_run(record, target="B", count=8))
+        for change in (dict(metrics={"samples": 8}), dict(latency_ms=[]),
+                       dict(cases={"perf.success": dict(kind="check", ok=True)})):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                samples.verify_run(record | change, target="B", count=8)
 
     def test_mismatched_target_fails_before_request(self):
         record = dict(phase="seed", target="B", cases={}, errors=[])

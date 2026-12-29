@@ -243,8 +243,10 @@ GITCRAB_SCHEMA_TEST=1 python3 -B tests/compat/benchmark/test_schema_pg.py
 * `db_swap/` holds private raw evidence, the diff and `compat_report.md`. The driver regenerates
   both reports in scratch space and checks them against the captured files before accepting a result.
   JSON object order and whitespace may vary. Duplicate keys, non-finite numbers and changes in
-  the types of totals or verdicts invalidate evidence. A successful profile requires integer
-  sample and failure counts for each run, with exactly the planned sample count and zero failures.
+  the types of totals or verdicts invalidate evidence. The driver also [replays the raw
+  samples](samples.md#recompute-privately) behind each measured leg, even when a different
+  leg failed to start. A passing run requires the planned count, successful warm-up
+  and timed requests, and all five PSS readings on each target.
   An ambiguous journal entry leaves container cleanup unverified.
 
 Exit 0 indicates a successful preflight or a passing direct profile, depending on the command.
