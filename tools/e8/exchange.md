@@ -68,17 +68,21 @@ server="$PWD/target/debug/forge-server"
 [[ -x $server && $(realpath "$server") == "$server" ]]
 [[ $(sha256sum < "$server" | cut -d' ' -f1) == "${APPROVED_BINARY_SHA256:?}" ]]
 export FORGE_BIN="$server" E8_FORGE_SHA="$APPROVED_REVISION"
+export APPROVED_REVISION APPROVED_BINARY_SHA256
 ```
 
 ## Check the server before changing the lab
 
 Use the commit that built the selected server, including any `--access-log`
 override. The [reverse converter](reverse/README.md) accepts SQLx migrations
-284 through 311 or 315 through 320. From 302 onward, both migration state
+284 through 311, 315 through 320 and the pinned 387 tree. From 302 onward, both migration state
 tables must exist and be empty. The converter guide lists additional
 empty tables from 303, CI fields that must stay null from 315 and the
 wiki and star checks for 318–320.
-Builds at migrations 383 through 387 cannot complete the exchange.
+Versions 321 through 386 still fail the candidate check. The 387 check
+requires the exact migration tree and the restored database must match all
+336 recorded digests. A passing candidate check only admits the synthetic
+fixture to testing. It does not establish that either transfer works.
 
 The [original migration 320 build](https://github.com/git-rust/git-crab/commit/a71ff5052bbda0a63fd10941b22b51a9fdffa3ce)
 also fails the history check. It lacks migrations 311 and 315 through 319.
@@ -92,8 +96,19 @@ build revision. Verify the binary digest against the build record. Repeat
 this step if either value changes. Fetch the server revision in the driver
 checkout if needed. Keep the driver at its own commit.
 
+Export `APPROVED_REVISION` and `APPROVED_BINARY_SHA256` together from the
+verified build record. If either is set, the driver checks both before
+running the server CLI. A fresh `E8_CAPACITY=1` run requires both. An
+ordinary check or run can omit both. A checkpoint restart checks the
+server revision and digest saved in round A even without the pair.
+
+With `E8_CAPACITY=1`, the check also reads the host cgroup limits and the
+counters required by the sampler. Run `python3 -B tools/e8/capacity_sample.py --check-host`
+to check them independently. This produces no measurement.
+
 The check reads the migration tree and runs the server's
-`import-ci-history --help` without contacting CE. It cannot confirm the
+`import-ci-history --help` to check for `--preflight` and
+`--preserve-source-ids` without contacting CE. It cannot confirm the
 executable's provenance or exercise the direct probe. Stop on any error.
 
 ```bash

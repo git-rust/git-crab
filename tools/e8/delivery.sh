@@ -29,4 +29,5 @@ for _ in {1..60}; do
     sleep 0.25
 done
 jq -e --argjson iid "$iid" 'length==1 and .[0].response_status=="200" and .[0].request_data.object_attributes.iid==$iid' "$E7_ROOT/response"
+e8_record_delivery issue "$project"
 tail -1 "$E7_ROOT/poll" >> "$E7_ROOT/statuses"
