@@ -22,6 +22,12 @@ POINTER = (
 IMAGE = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII="
 )
+SOURCE_PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
+)
+FORK_PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+)
 FILES = {
     "proof.txt": PROOF,
     "proof.bin": POINTER,
@@ -31,6 +37,10 @@ FILES = {
 PROJECTS = "spec/requests/api/projects_spec.rb"
 GIT_HTTP = "spec/requests/git_http_spec.rb"
 RULES = {
+    "wiki_attachment": ("spec/requests/api/wikis_spec.rb", 752, "url: file_path"),
+    "wiki_access": ("app/controllers/concerns/wiki_actions.rb", 30, "before_action :authorize_read_wiki!"),
+    "wiki_blob": ("app/controllers/concerns/wiki_actions.rb", 459, "wiki.repository.blob_at(wiki.default_branch"),
+    "wiki_alias": ("app/controllers/concerns/routable_actions.rb", 55, "status: :moved_permanently"),
     "pipeline_api": ("lib/api/ci/pipelines.rb", 129, ".execute(:api, ignore_skip_ci: true"),
     "pipeline_lookup": ("lib/api/ci/pipelines.rb", 507, "user_project.all_pipelines.find(params[:pipeline_id])"),
     "pipeline_jobs": ("lib/api/ci/pipelines.rb", 221, "user_project.all_pipelines.find(params[:pipeline_id])"),
@@ -84,7 +94,7 @@ def ordered(rows, pid):
     )
 
 
-def edges(g):
+def edges(g, *, fork_wiki=False):
     """Check joins independently after each component has been observed."""
     required = {
         "project",
@@ -117,7 +127,7 @@ def edges(g):
             "W03.clone": matches(
                 g["file"], dict(commit_id=head, content_sha256=g["clone"]["content_sha256"])
             ),
-            "W06.wiki": matches(g["image"], dict(sha256=ledger.digest(IMAGE)))
+            "W06.wiki": matches(g["image"], dict(sha256=ledger.digest(SOURCE_PNG if fork_wiki else IMAGE)))
             and upload_path(g["image"]["path"])
             and f"![image]({g['image']['path']})" in g["wiki"]["content"],
         }

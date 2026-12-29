@@ -11,11 +11,11 @@ import rest_client as client
 import rest_local as local
 
 
-def attachment():
+def attachment(image=d.IMAGE):
     return (
         b'--R00BOUND\r\nContent-Disposition: form-data; name="file"; filename="image.png"\r\n'
         b"Content-Type: image/png\r\n\r\n"
-        + d.IMAGE
+        + image
         + b'\r\n--R00BOUND\r\nContent-Disposition: form-data; name="branch"\r\n\r\nmain\r\n--R00BOUND--\r\n'
     )
 

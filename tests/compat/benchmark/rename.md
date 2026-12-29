@@ -227,3 +227,49 @@ after restart. Both requests return HTTP 200. Require
 failure invalidates the control with exit 2. Compare unrelated differences
 and the unobserved transfer in both reports. These checks do not register
 a Runner, execute CI jobs or award component or CE votes.
+
+## Follow Wiki images through the namespace change
+
+Add `--fork-wiki` to the local handoff. The source and personal fork each
+have a Home page that embeds an upload named `image.png`. Each upload has
+its own path. Both PNGs are 68 bytes long. The source has a white pixel,
+the fork a black one. The offline test verifies the chunk CRCs and the
+two decompressed scanlines. The default run keeps the original binary
+fixture, whose IDAT CRC is invalid. Its byte comparison cannot establish
+that an image decoder accepted it.
+
+```sh
+run_wiki() {
+  python3 -B tests/compat/benchmark/rename_local.py \
+    --scope "$SCOPE" --ce-source "$CE" --binary "$FORGE_BIN" \
+    --binary-sha256 "$DIGEST" --source-sha "$SOURCE" \
+    --pending-ci --disconnect-transfer --event-pages --fork-issues \
+    --git-access --lfs --fork-wiki --fault "$1" --out "$OUT_DIR/wiki-$1.json"
+}
+run_wiki none
+run_wiki wrong-fork-image
+python3 -B scripts/compat.py run compat.benchmark.test_rename_wiki --timeout 90
+```
+
+Use fresh output paths. The 54 extra W06 observations include three setup
+requests, four page reads, four fresh Wiki clones and 43 HTTP image reads.
+The fork's page ID and Markdown must survive transfer, rename and process
+restart. Match its upload path and exact image bytes over Git and HTTP.
+The Reporter can read the original project only before transfer, the
+Maintainer only after transfer. Only the owner can read the private fork.
+A readable old URL must return 301 pointing directly to the current
+attachment on the same origin. Inspect the Location without following it.
+Require 404 without a Location or image bytes for the denied roles,
+including the outsider. These checks cover destination identity. The
+separate W02 checks retain the exact REST redirect requirements.
+
+CE anchors include `spec/requests/api/wikis_spec.rb:744-754`,
+`app/controllers/concerns/wiki_actions.rb:30,457-459` and
+`app/controllers/concerns/routable_actions.rb:6-9,45-55`. In the control,
+the owner's final fork HTTP request reads the renamed source upload.
+Require HTTP 200 with its exact PNG bytes, `fork_wiki_control_matched=true`,
+and one new `bytes` difference at `restart.verify.fork_wiki.fork.owner`.
+Expect exit 1. A missing read or another Wiki failure invalidates the
+control with exit 2. Compare unrelated differences and the unobserved
+transfer across both reports. This single-engine run does not exercise a
+browser or establish CE parity.
