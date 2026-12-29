@@ -83,25 +83,20 @@ def resolver(body):
 
 def declarations(repo, sources, entry):
     files = {ROOT: entry, **sources}
-    paths = sorted(files)
     found, resolvers = {}, {}
     mounted = None
-    for start in range(0, len(paths), 16):
-        group = {p: files[p] for p in paths[start:start+16]}
-        blobs = ce_sources.blobs(repo, {k: row["ce_blob"] for k, row in group.items()})
-        trees = ruby_sources.parse(group, blobs, ".rb")
-        for path, tree in trees.items():
-            if path == ROOT:
-                mounted = mounts(tree)
-                continue
-            declared = list(ruby_sources.classes(tree[1]))
-            if len(declared) == 1:
-                owner, _, body = declared[0]
-                name = literal_name(body)
-                if name and owner.startswith("Mutations::"):
-                    found[path] = (owner, *name)
-                    if line := resolver(body):
-                        resolvers[path] = line
+    for path, tree in ruby_sources.trees(repo, files):
+        if path == ROOT:
+            mounted = mounts(tree)
+            continue
+        declared = list(ruby_sources.classes(tree[1]))
+        if len(declared) == 1:
+            owner, _, body = declared[0]
+            name = literal_name(body)
+            if name and owner.startswith("Mutations::"):
+                found[path] = (owner, *name)
+                if line := resolver(body):
+                    resolvers[path] = line
     ledger.require(mounted, "no direct mounts")
     return found, mounted, resolvers
 
