@@ -27,6 +27,11 @@ SELECT id*2-n AS id,partition_id,project_id,id AS commit_id,user_id,status,tag,p
        CASE WHEN n=1 THEN 'producer' ELSE 'consumer' END AS name,'Ci::Build' AS type,
        false AS allow_failure,false AS retried,'on_success' AS "when"
 FROM p_ci_pipelines,generate_series(0,1)n;
+CREATE TABLE p_ci_build_sources AS
+SELECT j.id AS build_id,j.partition_id,j.project_id,p.source
+FROM p_ci_builds j JOIN p_ci_pipelines p ON p.id=j.commit_id;
+CREATE TABLE p_ci_build_names AS
+SELECT id AS build_id,partition_id,project_id,name FROM p_ci_builds;
 SQL
 jq -cn '{
     map:{projects:{project:{id:41}},users:{owner:17,reporter:76}},
@@ -54,6 +59,14 @@ for change in \
     "UPDATE p_ci_builds SET user_id=76 WHERE id=1;" \
     "UPDATE p_ci_builds SET commit_id=3 WHERE id=1;" \
     "UPDATE p_ci_builds SET tag=true WHERE id=4;" \
+    "UPDATE p_ci_build_sources SET source=5 WHERE build_id=3;" \
+    "UPDATE p_ci_build_sources SET project_id=42 WHERE build_id=1;" \
+    "DELETE FROM p_ci_build_sources WHERE build_id=2;" \
+    "UPDATE p_ci_build_names SET name='consumer' WHERE build_id=3;" \
+    "UPDATE p_ci_build_names SET partition_id=101 WHERE build_id=1;" \
+    "DELETE FROM p_ci_build_names WHERE build_id=4;" \
+    "INSERT INTO p_ci_build_sources(build_id,partition_id,project_id,source) VALUES(45,100,41,5);" \
+    "INSERT INTO p_ci_build_names(build_id,partition_id,project_id,name) VALUES(45,100,41,'extra');" \
     "INSERT INTO p_ci_builds SELECT * FROM p_ci_builds WHERE id=4;"; do
     if verify_recovered_ci "$root/input" 2>"$root/error"; then echo "Accepted $change" >&2; exit 1; fi
     grep -Fq 'Recovered CE pipeline or job differs' "$root/error"
