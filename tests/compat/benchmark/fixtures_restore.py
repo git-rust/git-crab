@@ -20,6 +20,7 @@ import snapshot
 
 TARGET = "0.candidate"
 BRANCH = "fixture-after-checkpoint"
+RESTORED = "fixture-on-restored-copy"
 
 
 def tree(path):
@@ -161,22 +162,89 @@ def compare(before, after, seed_value, profile):
     return differences
 
 
-def change(tenant):
-    issue = tenant.request("owner", "POST", tenant.project+"/issues", dict(title=BRANCH), status=201)
-    ledger.require(fixtures.positive(issue.get("iid")) and issue.get("title") == BRANCH, "missing mutation")
+def change(tenant, name):
+    issue = tenant.request("owner", "POST", tenant.project+"/issues", dict(title=name), status=201)
+    ledger.require(fixtures.positive(issue.get("iid")) and issue.get("title") == name, "missing mutation")
     path = tenant.project+"/repository/branches"
-    tenant.request("owner", "POST", path, dict(branch=BRANCH, ref="main"), status=201)
-    verify_change(tenant, issue["iid"], True)
+    tenant.request("owner", "POST", path, dict(branch=name, ref="main"), status=201)
     return issue["iid"]
 
 
-def verify_change(tenant, iid, present):
-    expected = 200 if present else 404
-    issue = tenant.request("reporter", "GET", tenant.project+f"/issues/{iid}", status=expected)
-    branch = tenant.request("reporter", "GET", tenant.project+"/repository/branches/"+BRANCH, status=expected)
-    if present:
-        ledger.require(issue.get("title") == BRANCH and branch.get("name") == BRANCH
-                       and branch.get("commit", {}).get("id") == tenant.commits[-1], "mutation not visible")
+def missing(tenant, iid):
+    for role in ("owner", "reporter", "developer"):
+        for path in (f"/issues/{iid}", "/repository/branches/"+BRANCH):
+            code, _ = access_read(tenant, role, tenant.project + path)
+            ledger.require(code == 404, "post-checkpoint object survived")
+
+
+def grant_path(tenant, role):
+    root = tenant.project if role == "reporter" else f"/groups/{tenant.ids['groups']['team']}"
+    return root + f"/members/{tenant.ids['users'][role]}"
+
+
+def access_read(tenant, role, path):
+    status, row = tenant._exchange(role, "GET", path)
+    if status == 404:
+        ledger.require(isinstance(row, dict) and row.keys() == {"message"}
+                       and isinstance(row["message"], str) and row["message"].strip(),
+                       "expected a hidden resource")
+    return status, row
+
+
+def role_access(tenant, role, iid, name):
+    uid = tenant.ids["users"][role]
+    result = {}
+    for key, path in (("grant", grant_path(tenant, role)), ("effective", tenant.project+f"/members/all/{uid}")):
+        code, member = access_read(tenant, "owner", path)
+        level = None
+        if code == 200:
+            ledger.require(isinstance(member, dict) and fixtures.positive(member.get("id"))
+                           and member["id"] == uid and member.get("username") == tenant.graph["users"][role]
+                           and fixtures.positive(member.get("access_level")), "wrong grant identity")
+            level = member["access_level"]
+        result[key] = dict(status=code, level=level)
+    issue_code, issue = access_read(tenant, role, tenant.project+f"/issues/{iid}")
+    branch_code, branch = access_read(tenant, role, tenant.project+"/repository/branches/"+name)
+    if issue_code == 200:
+        ledger.require(isinstance(issue, dict) and fixtures.positive(issue.get("iid")) and issue["iid"] == iid
+                       and issue.get("title") == name, "wrong issue on checkpoint branch")
+    push = None
+    if branch_code == 200:
+        ledger.require(isinstance(branch, dict) and branch.get("name") == name and isinstance(branch.get("commit"), dict)
+                       and branch["commit"].get("id") == tenant.commits[-1], "wrong branch on checkpoint")
+        push = branch.get("can_push")
+    return dict(result, issue=issue_code, branch=branch_code, can_push=push)
+
+
+def observe(tenant, iid, name):
+    account_check(tenant)
+    issue = tenant.request("owner", "GET", tenant.project+f"/issues/{iid}")
+    branch = tenant.request("owner", "GET", tenant.project+"/repository/branches/"+name)
+    ledger.require(issue.get("title") == name and fixtures.positive(issue.get("iid")) and issue["iid"] == iid
+                   and branch.get("name") == name and branch.get("commit", {}).get("id") == tenant.commits[-1],
+                   "missing owner witness")
+    other = RESTORED if name == BRANCH else BRANCH
+    code, _ = access_read(tenant, "owner", tenant.project+"/repository/branches/"+other)
+    ledger.require(code == 404, "branch crossed restore boundary")
+    return dict(system=repeat.database(tenant.origin), marker=name,
+                reporter=role_access(tenant, "reporter", iid, name),
+                developer=role_access(tenant, "developer", iid, name))
+
+
+def transitions(source, restored):
+    def expected(role, active):
+        code = 200 if active else 404
+        level = fixtures.LEVELS[role] if active else None
+        return dict(grant=dict(status=code, level=level), effective=dict(status=code, level=level),
+                    issue=code, branch=code, can_push=role == "developer" if active else None)
+
+    def phase(copy, direct, inherited):
+        return dict(system=restored if copy else source, marker=RESTORED if copy else BRANCH,
+                    reporter=expected("reporter", direct), developer=expected("developer", inherited))
+
+    return dict(written=phase(False, True, True), direct_removed=phase(False, False, True),
+                both_removed=phase(False, False, False), restored=phase(True, True, True),
+                restored_restart=phase(True, True, True), source_restart=phase(False, False, False))
 
 
 def exercise(binary, seed_value, profile, binary_sha256):
@@ -198,7 +266,11 @@ def exercise(binary, seed_value, profile, binary_sha256):
             changed.origin = changing
             ledger.require(storage(root, env) == receipt["volume"], "switched source before mutation")
             ledger.require(sample(changed) == before[TARGET], "wrong source before mutation")
-            iid = change(changed)
+            iid = change(changed, BRANCH)
+            observations = dict(written=observe(changed, iid, BRANCH))
+            for role, phase in (("reporter", "direct_removed"), ("developer", "both_removed")):
+                changed.request("owner", "DELETE", grant_path(changed, role), status=204, shape=None)
+                observations[phase] = observe(changed, iid, BRANCH)
             ledger.require(all(sample(t) == before[k] for k, t in tenants.items() if k != TARGET),
                            "mutation escaped its shard")
         ledger.require(check_origin(changing, root, env, before[TARGET]["system"]) == receipt["volume"],
@@ -207,28 +279,48 @@ def exercise(binary, seed_value, profile, binary_sha256):
         with local.cluster() as (fresh, destination):
             system = load(fresh, destination, archive, receipt, before[TARGET],
                           {r["system"] for r in before.values()})
+            restored_storage = storage(fresh, destination)
             with local.application(fresh, destination, binary, admin) as restored:
                 tenants[TARGET] = copy(original)
                 tenants[TARGET].origin = restored
                 independent(tenants)
-                verify_change(tenants[TARGET], iid, False)
+                missing(tenants[TARGET], iid)
                 after = {k: sample(t) for k, t in tenants.items()}
                 ledger.require(after[TARGET]["system"] == system, "wrong restored database")
-    return report(seed_value, profile, binary_sha256, fixtures.checksum(receipt), before, after)
+                compare(before, after, seed_value, profile)
+                restored_iid = change(tenants[TARGET], RESTORED)
+                observations["restored"] = observe(tenants[TARGET], restored_iid, RESTORED)
+            with local.application(fresh, destination, binary, admin) as restarted:
+                tenants[TARGET].origin = restarted
+                independent(tenants)
+                observations["restored_restart"] = observe(tenants[TARGET], restored_iid, RESTORED)
+            ledger.require(check_origin(restarted, fresh, destination, system) == restored_storage,
+                           "restored volume changed")
+        ledger.require(storage(root, env) == receipt["volume"], "source replaced during recovery")
+        with local.application(root, env, binary, admin) as prior:
+            changed.origin = prior
+            observations["source_restart"] = observe(changed, iid, BRANCH)
+            ledger.require(all(sample(t) == before[k] for k, t in tenants.items() if k != TARGET),
+                           "restore write escaped its shard")
+        ledger.require(layers(archive) == receipt["layers"], "checkpoint modified during verification")
+    return report(seed_value, profile, binary_sha256, fixtures.checksum(receipt), before, after, observations)
 
 
-def report(seed_value, profile, binary_sha256, checkpoint, before, after):
+def report(seed_value, profile, binary_sha256, checkpoint, before, after, observations):
     ledger.hexadecimal(checkpoint)
     ledger.hexadecimal(binary_sha256)
     differences = compare(before, after, seed_value, profile)
+    expected = transitions(before[TARGET]["system"], after[TARGET]["system"])
+    ledger.require(ledger.encode(observations) == ledger.encode(expected), "unexpected checkpoint access transition")
     return dict(engine="gitcrab", seed=seed_value, profile=profile, checkpoint=checkpoint,
-                format_version=1, binary_sha256=binary_sha256,
+                format_version=2, binary_sha256=binary_sha256, transitions=observations,
                 before=before, after=after, differences=differences, paired=False, behavioral_passes=0,
                 outcome="difference" if differences else "local_match")
 
 
 def replay(raw, seed_value, profile, binary_sha256):
-    result = report(seed_value, profile, binary_sha256, raw["checkpoint"], raw["before"], raw["after"])
+    result = report(seed_value, profile, binary_sha256, raw["checkpoint"], raw["before"], raw["after"],
+                    raw["transitions"])
     ledger.require(ledger.encode(result) == ledger.encode(raw), "changed restore decision")
     return result
 

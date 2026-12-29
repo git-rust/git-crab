@@ -436,14 +436,36 @@ cluster and repository identities and the absence of other database
 clients. It keeps a database dump and a separate copy of repository
 files under private temporary storage. The receipt stays in memory.
 
-After restart the owner adds an issue and a branch. A Reporter must read
-both. The other three graphs must still match. With that application
-stopped again, the driver checks the checkpoint and copies it into a
-fifth, empty installation. Neither new object may be visible there.
-Fresh API reads check users, issue pages, direct and inherited access,
-commit history, file bytes and the fork. Only the target database
-identifier may change. Temporary credentials belong to the restored
-synthetic tenant. All five installations are discarded after the run.
+After restart the owner creates an issue and a branch. Revoke the
+Reporter's direct project grant, then the Developer's inherited team
+grant. Read the original membership, effective project level, issue,
+branch tip and push permission after each change. Require owner reads
+to prove the objects still exist when access is denied. Check the
+other three graphs before proceeding.
+
+Stop the application and load the checkpoint into a fifth, empty
+installation. The owner, Reporter and Developer must all see the
+post-checkpoint objects as absent. Recheck users, issue pages, direct and
+inherited access, commit history, file bytes and the fork. Only the
+target database identifier may change.
+
+Write a different issue and branch in the restored installation. Restart
+it, then reopen the original separately. Each owner must see only its own
+branch and the expected issue title, even if both databases allocated the
+same issue IID. Recheck unaffected shards and the checkpoint bytes.
+The private version 2 report binds six observations to the two cluster
+identities. It stores no credentials, account IDs or raw responses.
+
+| Phase | Reporter | Developer |
+| --- | --- | --- |
+| Original write | Read | Read and push |
+| Direct grant removed | Hidden | Read and push |
+| Both grants removed | Hidden | Hidden |
+| Restored write and subsequent restart | Read | Read and push |
+| Original restart | Hidden | Hidden |
+
+Push permission is the branch API's `can_push` value. These checks do
+not issue a push. All five installations are discarded after the run.
 
 Keep the report checksum independently. To recheck comparisons and
 role differences offline, supply the same profile, seed and binary digest.
