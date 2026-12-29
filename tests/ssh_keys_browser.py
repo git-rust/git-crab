@@ -109,8 +109,11 @@ def exercise(root, env):
                             public_input.fill("Invalid test input")
                             page.get_by_test_id("key-title-field").fill(title)
                             page.get_by_test_id("add-key-button").click()
-                            expect(page.get_by_role("heading", name="Are you sure?")).to_be_visible()
-                            page.get_by_role("button", name="Yes, add it").click()
+                            warning = page.get_by_role("heading", name="Are you sure?")
+                            expect(warning).to_be_visible()
+                            with page.expect_navigation():
+                                page.get_by_role("button", name="Yes, add it").click()
+                            expect(warning).to_be_hidden()
                             expect(page.get_by_role("alert")).to_contain_text("Expected an OpenSSH public key")
                             expect(public_input).to_have_value("")
 
