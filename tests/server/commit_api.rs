@@ -698,3 +698,60 @@ fn commit_history_links_full_final_and_empty_offset_pages() {
         }
     });
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn repository_health_requires_push_access_and_caches_a_rate_limited_report() {
+    fixture(|base, scope, _, owner, other| {
+        let path = format!("{scope}/repository/health");
+        let generate = format!("{path}?generate=true");
+        let read =
+            |path: &str, user: &NamedTempFile, status| api(base, path, user, "GET", None, status);
+        read(&path, owner, 404);
+        read(&generate, other, 404);
+        let id = read("/api/v4/user", other, 200)["id"].clone();
+        let members = format!("{scope}/members");
+        api(
+            base,
+            &members,
+            owner,
+            "POST",
+            Some(json!({"user_id":id,"access_level":20})),
+            201,
+        );
+        read(&generate, other, 403);
+        read(&path, owner, 404);
+        let report = read(&generate, owner, 200);
+        assert!(report["size"].as_u64().is_some_and(|size| size > 0));
+        assert!(
+            report["objects"]["size"]
+                .as_u64()
+                .is_some_and(|size| size > 0)
+        );
+        assert!(report["references"]["loose_count"].is_u64());
+        chrono::DateTime::parse_from_rfc3339(
+            report["updated_at"].as_str().expect("report timestamp"),
+        )
+        .expect("RFC 3339");
+        read(&path, other, 403);
+        assert_eq!(read(&path, owner, 200), report);
+        api(
+            base,
+            &format!("{members}/{id}"),
+            owner,
+            "PUT",
+            Some(json!({"access_level":30})),
+            200,
+        );
+        assert_eq!(read(&path, other, 200), report);
+        for _ in 0..4 {
+            read(&generate, other, 200);
+        }
+        let cached = read(&path, owner, 200);
+        assert_eq!(
+            get_error(base, &generate, owner, 429),
+            json!({"error":"Repository health has been requested too many times. Try again later."})
+        );
+        assert_eq!(read(&path, owner, 200), cached);
+    });
+}

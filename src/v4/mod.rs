@@ -54,6 +54,7 @@ mod issue_links;
 pub(crate) mod issues;
 mod job_play;
 mod job_variables;
+mod repository_health;
 pub(crate) use job_play::{
     play_stage_web, play_web as play_job_web, unschedule_web as unschedule_job_web,
 };
@@ -596,6 +597,10 @@ pub fn routes(app: App) -> Router<App> {
             get(files::raw_blob),
         )
         .route("/projects/{id}/repository/tree", get(tree::tree))
+        .route(
+            "/projects/{id}/repository/health",
+            get(repository_health::get),
+        )
         .route(
             "/projects/{id}/repository/submodules/{path}",
             axum::routing::put(files::edit::submodule),

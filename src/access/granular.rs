@@ -116,6 +116,14 @@ pub(crate) const PERMISSIONS: &[Permission] = &[
         boundaries: &[Boundary::Project],
     },
     Permission {
+        name: "read_repository_health",
+        action: "read",
+        category: "repository",
+        resource: "repository_health",
+        description: "Grants the ability to read repository health",
+        boundaries: &[Boundary::Project],
+    },
+    Permission {
         name: "read_repository_tag",
         action: "read",
         category: "repository",
@@ -261,6 +269,9 @@ fn operation(method: &Method, uri: &axum::http::Uri) -> Option<Operation> {
             ("projects", [] | ["users"]) => ("read_project", Target::Project(key()?)),
             ("projects", ["repository", "branches"] | ["repository", "branches", _]) => {
                 ("read_branch", Target::Project(key()?))
+            }
+            ("projects", ["repository", "health"]) => {
+                ("read_repository_health", Target::Project(key()?))
             }
             ("projects", ["repository", "tags"] | ["repository", "tags", _]) => {
                 ("read_repository_tag", Target::Project(key()?))

@@ -188,6 +188,18 @@ fn granular_repository_tags_preserve_the_selected_project_on_rotation() {
     };
     let token = credential(issue("read_repository_tag"));
     check(&token);
+    let health = credential(issue("read_repository_health"));
+    let report = format!("{repo}/health?generate=true");
+    api(&base, &report, &token, "GET", None, 403);
+    api(&base, &report, &health, "GET", None, 200);
+    api(
+        &base,
+        &format!("/api/v4/projects/{other}/repository/health"),
+        &health,
+        "GET",
+        None,
+        403,
+    );
     // Simulate a grant persisted before the permission was renamed.
     let sql = |statement: &str| {
         checked(Command::new("psql").args([
