@@ -1260,3 +1260,71 @@ fn failing_runner_jobs_exhaust_retries_without_losing_services() {
         assert_eq!(jobs.as_array().expect("attempts").len(), 3);
     });
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn workflow_rules_replace_implicit_branch_filters_for_merge_requests() {
+    project("", |owner, _, p| {
+        let mr_rule = "    - if: $CI_MERGE_REQUEST_IID\n";
+        let branch_rule = "    - if: $CI_COMMIT_BRANCH\n";
+        for (branch, rules, eligible) in [
+            ("both", format!("{mr_rule}{branch_rule}"), true),
+            ("mr-only", mr_rule.into(), true),
+            ("branch-only", branch_rule.into(), false),
+            ("implicit", String::new(), false),
+        ] {
+            let workflow = if rules.is_empty() {
+                String::new()
+            } else {
+                format!("workflow:\n  rules:\n{rules}")
+            };
+            let config = format!(
+                r#"{workflow}test_job:
+  script: echo hello
+branch_job:
+  script: echo branch
+  only: [branches]
+excluded:
+  script: echo excluded
+  except: [merge_requests]
+"#
+            );
+            owner.post(
+                &format!("{p}/repository/commits"),
+                json!({
+                    "branch":branch, "start_branch":"main", "commit_message":"CI",
+                    "actions":[{"action":"create","file_path":".gitlab-ci.yml","content":config}]
+                }),
+            );
+            let mr = owner.post(
+                &format!("{p}/merge_requests"),
+                json!({
+                    "source_branch":branch, "target_branch":"main", "title":branch
+                }),
+            );
+            let list = format!("{p}/merge_requests/{}/pipelines", mr["iid"]);
+            if !eligible {
+                owner.expect("POST", &list, Some(json!({})), 400);
+                continue;
+            }
+            let commit = owner.post(
+                &format!("{p}/repository/commits"),
+                json!({
+                    "branch":branch,"commit_message":"Push",
+                    "actions":[{"action":"create","file_path":"sample","content":"updated"}]
+                }),
+            );
+            let pipeline = super::wait_for(15, "the push's merge request pipeline", || {
+                owner
+                    .get(&list)
+                    .as_array()?
+                    .iter()
+                    .find(|row| row["sha"] == commit["id"])
+                    .cloned()
+            });
+            let jobs = owner.get(&format!("{p}/pipelines/{}/jobs", pipeline["id"]));
+            assert_eq!(jobs.as_array().expect("jobs").len(), 1);
+            assert_eq!(jobs[0]["name"], "test_job");
+        }
+    });
+}

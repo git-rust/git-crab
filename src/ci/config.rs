@@ -671,7 +671,8 @@ pub(super) async fn compile(
         files: &ctx.files,
     });
     let mut caches = rules::Caches::default();
-    if let Some(workflow) = extract::<rules::Workflow>(&mut root, "workflow")? {
+    let workflow = extract::<rules::Workflow>(&mut root, "workflow")?;
+    if let Some(workflow) = &workflow {
         for rule in &workflow.rules {
             rule.delay("workflow:rules:rule", true)?;
         }
@@ -925,7 +926,7 @@ pub(super) async fn compile(
                 rule.is_some_and(|rule| rule.when != Some(rules::When::Never))
             } else {
                 job.only.as_ref().map_or_else(
-                    || !context.is_merge_request(),
+                    || workflow.is_some() || !context.is_merge_request(),
                     |refs| refs.iter().any(|item| item.matches(context)),
                 ) && !job
                     .except
