@@ -51,6 +51,7 @@ READS = {
 
 
 def core(data):
+    ledger.require("ci" not in data, "coordinator calls need a separate scope")
     # Reuse the driver's exact timeline, status, Git and restart checks on a copy.
     try:
         c.finish(data.copy())
@@ -238,11 +239,16 @@ OBSERVER = "f5ee3046c41676d64019afd5fe01bd9b2d1a3cb4"
 TAG_READBACK = "c2029a84f6a936c697e4c5acaf56c43c2ff0318d"
 BROWSER = "fead86634f0238120443c1376d352b56c2197446"
 UNIFORM_VIEWS = "505451859b3648675f8593c3798dcc458b3b4557"
+# The default and browser paths keep the same API builders. Neither
+# includes the opt-in publication and coordinator schedule.
+OPTIONAL_CI = "5101acd64ea4a673edf3c7cf50eab58cb8947f94"
 REVIEWED = {
     "contributor.py": {
+        "70eaa67bb69fccb57a78db3c3db24f2609bcc40255ecb7828287a16a94a013a9": OPTIONAL_CI,
         "fa42c161310aa7ef21a4b622b84867f25610cdc2a52d52abe26c048769276965": CORE,
     },
     "contributor_local.py": {
+        "0bc9289ce1411a71757b28b0ff003c3d0bfb973534670d80bd1ae4fea03891ac": OPTIONAL_CI,
         "41486b1d11100c914d367d2bb6ac74649db3865bac9f43c7ecc25c6965f0698a": CORE,
         "599d4ad1710484fd5ea4d0fd1f7218e70ef50bf4c3578e3f8375fabe855d4558": OBSERVER,
         "9e6bd89f8bd806b494b4aa978ed3a6198b3ae0fc48696f46df1cd5719a2c4c47": TAG_READBACK,
