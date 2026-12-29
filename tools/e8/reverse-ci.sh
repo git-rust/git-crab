@@ -55,6 +55,8 @@ id=$(jq -er '.map.projects[.history[0].project].id|tonumber' "$work/input")
     AND a.default_artifacts_expire_in = '30 days'
     FROM application_settings a CROSS JOIN project_ci_cd_settings c WHERE c.project_id = $id") == t ]]
 if [[ ${1:-} == verify ]]; then
+    source "$dir/reverse/ci.sh"
+    verify_recovered_ci "$work/input"
     check_downloads
     exit
 fi
