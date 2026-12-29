@@ -389,6 +389,42 @@ impl RepositoryObject {
     }
 
     #[graphql(complexity = "65 + child_complexity")]
+    async fn tree(
+        &self,
+        ctx: &Context<'_>,
+        path: Option<String>,
+        #[graphql(name = "ref")] reference: Option<String>,
+        ref_type: Option<RefType>,
+    ) -> Result<Option<sidebar::Tree>> {
+        let fields = ctx.look_ahead();
+        let tree = sidebar::lookup(
+            self,
+            path.as_deref().unwrap_or_default(),
+            reference.as_deref(),
+            ref_type,
+            None,
+            None,
+            sidebar::Fields {
+                entries: ["trees", "blobs", "submodules"]
+                    .iter()
+                    .any(|key| fields.field(key).exists()),
+                flat_path: fields
+                    .field("trees")
+                    .field("nodes")
+                    .field("flatPath")
+                    .exists(),
+                lfs_oid: fields
+                    .field("blobs")
+                    .field("nodes")
+                    .field("lfsOid")
+                    .exists(),
+            },
+        )
+        .await?;
+        Ok(tree.and_then(|mut connection| connection.nodes.pop()))
+    }
+
+    #[graphql(complexity = "65 + child_complexity")]
     async fn paginated_tree(
         &self,
         ctx: &Context<'_>,
@@ -400,6 +436,7 @@ impl RepositoryObject {
     ) -> Option<sidebar::TreeConnection> {
         let nodes = ctx.look_ahead().field("nodes");
         let fields = sidebar::Fields {
+            entries: true,
             flat_path: first != Some(0)
                 && nodes
                     .field("trees")

@@ -3,6 +3,10 @@
     "bytes": 417,
     "sha256": "29fc943a0002301b10d9af334d51ef1d99a77817eadb3c8d8461dfeb5348577d"
   },
+  "/assets/webpack/ci.bc95747b.json": {
+    "bytes": 129729,
+    "sha256": "ee4677b5c6f5e15e4379f206c06c8405be433d6297d36f45e13e7ea39583f524"
+  },
   "/assets/webpack/empty-devops-md.1ccb3d3d.svg": {
     "bytes": 1499,
     "sha256": "38178fd123b8e20f93f4e38a1eb9b03f401ff388e01a3dfa5267bc195d1c5a23"

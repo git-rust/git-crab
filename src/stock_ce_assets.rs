@@ -368,6 +368,7 @@ fn asset_type(path: &str) -> Option<&'static str> {
         "js" => Some("text/javascript; charset=utf-8"),
         "png" => Some("image/png"),
         "svg" => Some("image/svg+xml"),
+        "json" if relative == "webpack/ci.bc95747b.json" => Some("application/json"),
         "woff2" => Some("font/woff2"),
         "ttf" if relative.starts_with("webpack/") => Some("font/ttf"),
         _ => None,

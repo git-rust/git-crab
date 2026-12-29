@@ -110,11 +110,28 @@ struct Entries<T: async_graphql::OutputType> {
 }
 
 #[derive(Default, SimpleObject)]
-struct Tree {
+#[graphql(complex)]
+pub(super) struct Tree {
+    #[graphql(skip)]
+    source: Option<(std::sync::Arc<Repo>, String, String)>,
     trees: Entries<TreeEntry>,
     blobs: Entries<Blob>,
     submodules: Entries<Submodule>,
     permalink_path: Option<String>,
+}
+
+#[async_graphql::ComplexObject]
+impl Tree {
+    #[graphql(complexity = "20 + child_complexity")]
+    async fn last_commit(
+        &self,
+        ctx: &async_graphql::Context<'_>,
+    ) -> Result<Option<super::last_commit::Commit>> {
+        let Some((repo, sha, path)) = &self.source else {
+            return Ok(None);
+        };
+        super::last_commit::lookup(ctx, repo, Some(path), Some(sha), None).await
+    }
 }
 
 impl<T: async_graphql::OutputType> Default for Entries<T> {
@@ -126,7 +143,7 @@ impl<T: async_graphql::OutputType> Default for Entries<T> {
 #[derive(SimpleObject)]
 pub(super) struct TreeConnection {
     page_info: PageInfo,
-    nodes: Vec<Tree>,
+    pub(super) nodes: Vec<Tree>,
 }
 
 impl TreeConnection {
@@ -336,6 +353,7 @@ fn local_links(url: &url::Url, commit: &str) -> (Option<String>, Option<String>)
 }
 
 pub(super) struct Fields {
+    pub(super) entries: bool,
     pub(super) flat_path: bool,
     pub(super) lfs_oid: bool,
 }
@@ -375,6 +393,14 @@ pub(super) async fn lookup(
         Err(WebError(StatusCode::NOT_FOUND, _)) => return Ok(empty()),
         Err(error) => return Err(graphql_error(error)),
     };
+    let mut tree = Tree {
+        source: Some((repository.repo.clone(), commit.clone(), path.to_owned())),
+        permalink_path: Some(repository.blob_path("tree", &commit, None, path)?),
+        ..Tree::default()
+    };
+    if path.is_empty() && !fields.entries {
+        return Ok(Some(TreeConnection::page(tree, after, None, first)));
+    }
     let object = format!("{commit}:{path}");
     // Root uses the commit's tree explicitly. For a nonroot path, first resolve the
     // path to an object ID before testing that object as a tree.
@@ -425,10 +451,6 @@ pub(super) async fn lookup(
         links(repo, &commit).await?
     } else {
         BTreeMap::new()
-    };
-    let mut tree = Tree {
-        permalink_path: Some(repository.blob_path("tree", &commit, None, path)?),
-        ..Tree::default()
     };
     let mut flatten_budget = MAX_FLAT_PATH_LOOKUPS;
     let mut blobs = Vec::new();

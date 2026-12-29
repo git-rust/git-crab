@@ -268,6 +268,13 @@ struct Query;
 
 #[Object]
 impl Query {
+    async fn runners(
+        &self,
+        ctx: &Context<'_>,
+    ) -> Result<Option<pipeline_editor::CiRunnerConnection>> {
+        pipeline_editor::runners(ctx).await
+    }
+
     async fn design_management(&self) -> work_items::detail::designs::DesignManagement {
         work_items::detail::designs::DesignManagement
     }

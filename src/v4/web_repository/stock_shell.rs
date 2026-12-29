@@ -199,6 +199,7 @@ fn document(
     let globals = globals.to_string().replace('<', "\\u003c");
     let nonce = uuid::Uuid::new_v4().simple();
     // Monaco loads additional inline styles from the CE editor chunks.
+    let pipeline_styles;
     let editor_styles = match id {
         "projects:commit:show" => concat!(
             "'sha256-0HgRyXgd8PYkC6Vxi+vy0FUyCnC5Cg7ZvjtLN88hGUo=' ",
@@ -228,12 +229,18 @@ fn document(
             "'sha256-C6nMWer6eWIvbdDw8hlOIVPu9Uy6g5IMPQldDqFOIkw=' ",
             "'sha256-vX9m4ziKbnqMyhb7Md6qPBJjqrd6Zzltti1VxiC4Jp4='",
         ),
+        "projects:ci:pipeline_editor:show" => {
+            pipeline_styles = format!(
+                "{} 'sha256-6kf9nV5ZAifynJzdlb2kkdyFprEgF96sqE2d+4Bejg0='",
+                include_str!("stock_shell/editor_styles.txt").trim()
+            );
+            &pipeline_styles
+        }
         "snippets:new"
         | "snippets:edit"
         | "projects:snippets:new"
         | "projects:snippets:edit"
         | "projects:blob:new"
-        | "projects:ci:pipeline_editor:show"
         | "projects:blob:edit" => include_str!("stock_shell/editor_styles.txt").trim(),
         _ => "",
     };

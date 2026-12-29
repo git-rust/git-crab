@@ -4,6 +4,41 @@ use async_graphql::{Context, Enum, InputObject, Result, SimpleObject};
 use serde::Deserialize;
 
 #[derive(SimpleObject)]
+struct CiRunner {
+    id: async_graphql::ID,
+    tag_list: Vec<String>,
+}
+
+#[derive(SimpleObject)]
+pub(super) struct CiRunnerConnection {
+    nodes: Vec<CiRunner>,
+}
+
+pub(super) async fn runners(ctx: &Context<'_>) -> Result<Option<CiRunnerConnection>> {
+    let request = ctx.data::<ApiRequest>()?;
+    if request.actor.is_empty() {
+        return Ok(None);
+    }
+    let rows: Vec<(i64, Vec<String>)> = sqlx::query_as(
+        "SELECT r.id,r.tags FROM ci_project_runners r
+            JOIN project_access p ON p.id=r.project_id AND p.actor=$1
+            WHERE p.role IN ('owner','maintainer') ORDER BY r.id DESC LIMIT 100",
+    )
+    .bind(&request.actor)
+    .fetch_all(&request.app.db)
+    .await
+    .map_err(|error| graphql_error(internal(error)))?;
+    let nodes = rows
+        .into_iter()
+        .map(|(id, tag_list)| CiRunner {
+            id: async_graphql::ID(format!("gid://gitlab/Ci::Runner/{id}")),
+            tag_list,
+        })
+        .collect();
+    Ok(Some(CiRunnerConnection { nodes }))
+}
+
+#[derive(SimpleObject)]
 pub(super) struct CiTemplate {
     content: &'static str,
 }
@@ -65,6 +100,7 @@ struct CiConfigInclude {
 }
 
 #[derive(Deserialize, SimpleObject)]
+#[graphql(name = "CiConfigJobRestriction")]
 struct CiConfigRefs {
     refs: Vec<String>,
 }
@@ -75,6 +111,7 @@ struct CiConfigNeed {
 }
 
 #[derive(Deserialize, SimpleObject)]
+#[graphql(name = "CiConfigJobV2")]
 struct CiConfigJob {
     name: String,
     stage: String,
@@ -92,6 +129,7 @@ struct CiConfigJob {
 }
 
 #[derive(SimpleObject)]
+#[graphql(name = "CiConfigGroupV2")]
 struct CiConfigGroup {
     name: String,
     size: i32,
@@ -99,6 +137,7 @@ struct CiConfigGroup {
 }
 
 #[derive(SimpleObject)]
+#[graphql(name = "CiConfigStageV2")]
 struct CiConfigStage {
     name: String,
     groups: Vec<CiConfigGroup>,
@@ -121,6 +160,7 @@ struct Report {
 }
 
 #[derive(SimpleObject)]
+#[graphql(name = "CiConfigV2")]
 struct CiConfig {
     status: CiConfigStatus,
     errors: Vec<String>,
@@ -151,7 +191,8 @@ pub(super) async fn lint(ctx: &Context<'_>, input: CiLintInput) -> Result<CiLint
     let report: Report =
         serde_json::from_value(value).map_err(|error| graphql_error(internal(error)))?;
     let mut stages = Vec::<CiConfigStage>::new();
-    for job in report.jobs {
+    for mut job in report.jobs {
+        job.needs.get_or_insert_default();
         let stage = match stages.iter_mut().find(|stage| stage.name == job.stage) {
             Some(stage) => stage,
             None => stages.push_mut(CiConfigStage {

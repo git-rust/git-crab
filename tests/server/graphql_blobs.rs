@@ -40,6 +40,21 @@ fn pipeline_editor_respects_project_permissions_and_detects_stale_commits() {
         );
         serde_json::from_str::<Value>(&body).expect("GraphQL response")
     };
+    let tags = include_str!(
+        "../../frontend/vendor/gitlab/ci/pipeline_editor/graphql/queries/runner_tags.query.graphql"
+    );
+    owner.post(
+        "/api/v4/user/runners",
+        json!({"runner_type":"project_type","project_id":project["id"],"tag_list":["verification"]}),
+    );
+    assert_eq!(
+        graphql(owner, tags, json!({}))["data"]["runners"]["nodes"][0]["tagList"],
+        json!(["verification"])
+    );
+    assert_eq!(
+        graphql(reader, tags, json!({}))["data"]["runners"]["nodes"],
+        json!([])
+    );
     let content = "verify:\n  script: echo verified\n";
     let lint = |actor, yaml: &str, dry_run| {
         graphql(
@@ -87,10 +102,20 @@ fn pipeline_editor_respects_project_permissions_and_detects_stale_commits() {
             "message":"Configure pipeline","filePath":file,"lastCommitId":sha,"content":yaml}),
         )
     };
-    let original = head();
+    let latest_commit = include_str!(
+        "../../frontend/vendor/gitlab/ci/pipeline_editor/graphql/queries/latest_commit_sha.query.graphql"
+    );
+    let original = graphql(
+        owner,
+        latest_commit,
+        json!({"projectPath":"owner/build","ref":"main"}),
+    )["data"]["project"]["repository"]["tree"]["lastCommit"]["sha"]
+        .clone();
+    assert_eq!(original, head());
     let file = ".gitlab-ci.yml";
     for (actor, name) in [(reader, file), (owner, "other.yml")] {
         let denied = save(actor, "CREATE", &original, name, content, "main");
+        assert!(denied["errors"].is_array());
         assert!(denied["data"]["commitCreate"]["commit"].is_null());
         assert_eq!(head(), original);
     }
@@ -99,6 +124,7 @@ fn pipeline_editor_respects_project_permissions_and_detects_stale_commits() {
     assert_ne!(current, original);
     assert_eq!(created["data"]["commitCreate"]["commit"]["sha"], current);
     let stale = save(owner, "UPDATE", &original, file, "stale", "main");
+    assert!(stale["errors"].is_array());
     assert!(stale["data"]["commitCreate"]["commit"].is_null());
     assert_eq!(head(), current);
     let changed = save(
