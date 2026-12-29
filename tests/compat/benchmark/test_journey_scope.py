@@ -300,12 +300,22 @@ class JourneyScope(unittest.TestCase):
             body = ledger.read_file(Path(__file__).parent, name)
             digest = ledger.digest(body)
             for browser in (True, False):
-                self.assertEqual(scope.reviewed(name, digest, browser), scope.RETAINED)
+                anchor = scope.RETAINED if name == "contributor.py" else scope.COMMIT_READS
+                self.assertEqual(scope.reviewed(name, digest, browser), anchor)
                 with self.assertRaises(ValueError):
                     scope.reviewed(name, ledger.digest(body+b" "), browser)
         data = contributor()
         data["artifact_lifecycle"] = {}
         with self.assertRaisesRegex(ValueError, "incomplete or inconsistent"):
+            list(scope.core(data))
+
+    def test_commit_reads_stay_separate_even_without_the_ci_marker(self):
+        for browser in (True, False):
+            historical = "4f5059906e3695f02b2343c2a87802a41fb34f83bcb8830561d1bd6c0e47a1b6"
+            self.assertEqual(scope.reviewed("contributor_local.py", historical, browser), scope.RETAINED)
+        data = contributor()
+        data["commit_reads"] = {}
+        with self.assertRaisesRegex(ValueError, "separate scope"):
             list(scope.core(data))
 
     def test_historical_blob_must_match_retained_git_anchor(self):
