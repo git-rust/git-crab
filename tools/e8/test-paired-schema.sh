@@ -9,13 +9,13 @@ export E8_LAB=$root/lab
 mkdir -p "$root/driver" "$E8_LAB/a/results" "$E8_LAB/checkpoint"
 cd "$root/driver"
 mkdir -p tools/e8/reverse migrations
-cp "$driver/reverse/schema.sh" tools/e8/reverse/
+cp "$driver"/reverse/{schema,early-state,late-state}.sh tools/e8/reverse/
 cp "$driver/exchange.sh" tools/e8/
 echo 'exit 42' > tools/e8/require-ce.sh
 
 # 312 through 314 have no SQLx files. The next unsupported migration adds daily fetch counts.
 source tools/e8/reverse/schema.sh
-for version in 312 313 314 321 383 384 385 386 387; do
+for version in 312 313 314 321 383 384 385 386 388; do
     if check_schema_version "$version" 2>error; then exit 1; fi
     grep -Fxq "Unsupported SQLx migration $version" error
     grep -Fq '284-311 or 315-320' error
@@ -37,6 +37,20 @@ grep -Fxq 'No valid SQLx migration version found.' error
 # Use tree IDs for candidate histories and a separate commit for the driver.
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR
 git init -q --object-format=sha1
+cp "$driver"/../../migrations/*.sql migrations/
+git add migrations
+current=$(git write-tree)
+check_candidate_schema "$current" --require-local
+printf '\n' >>migrations/0387_project_shared_runners.sql
+git add migrations
+if check_candidate_schema "$(git write-tree)" --require-local 2>error; then exit 1; fi
+grep -Fxq 'Unexpected SQLx 387 migration tree' error
+touch migrations/0388_future.sql
+git add migrations
+if check_candidate_schema "$(git write-tree)" --require-local 2>error; then exit 1; fi
+grep -Fxq 'Unsupported SQLx migration 388' error
+git rm -q -rf -- migrations
+mkdir migrations
 # Mirror the real filenames up to 320, initially omitting just 315.
 for file in "$driver"/../../migrations/[0-9][0-9][0-9][0-9]_*.sql; do
     name=${file##*/}
@@ -107,6 +121,18 @@ grep -q 'Schema check deferred' error
 
 export E8_FORGE_SHA=$older
 bash "$driver/paired.sh" --check-candidate
+cat > tools/e8/capacity_sample.py <<'PYTHON'
+import sys
+assert sys.argv[1:] == ['--check-host']
+sys.exit(43)
+PYTHON
+for mode in --check-candidate fresh --from-checkpoint; do
+    args=()
+    if [[ $mode != fresh ]]; then args+=("$mode"); fi
+    status=0
+    E8_CAPACITY=1 bash "$driver/paired.sh" "${args[@]}" || status=$?
+    [[ $status == 43 ]]
+done
 reject_candidate() {
     local status=0
     bash "$driver/paired.sh" --check-candidate 2>error || status=$?

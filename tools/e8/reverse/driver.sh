@@ -24,6 +24,7 @@ case "${1:-}" in
         started=$(date +%s%3N)
         core
         bash "$base/relations.sh"
+        bash "$base/late-identity.sh" import
         bash "$base/fetches.sh" import
         bash tools/e8/reverse-ci.sh >"$FBASE/ci-import.json"
         bash "$registry" import >"$FBASE/pkg-import.json"

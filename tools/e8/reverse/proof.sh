@@ -86,6 +86,7 @@ cp queue-events observed.events
 bash "$base/compare.sh"
 bash "$base/negative.sh"
 bash "$base/fetches.sh" verify
+bash "$base/late-identity.sh" verify
 jq -e '.complete and .packages==102 and .manifests==102 and .configs==102 and .layers==102 and
        .reporter_publish=={generic:403,oci:401} and .outsider_read=={generic:404,oci:401}' pkg-read.json >/dev/null
 jq -e '.traces==44 and .archives==22 and .entries==22 and .denied==2' ci-read.json >/dev/null

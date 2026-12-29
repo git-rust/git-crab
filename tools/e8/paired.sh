@@ -6,23 +6,26 @@ umask 077
 source tools/e8/exchange.sh
 source tools/e8/reverse/schema.sh
 # A rebuild can replace the server between the initial check and either run.
-check_ci_importer() {
+check_prerequisites() {
     local ci_help
     ci_help=$("${FORGE_BIN:?}" import-ci-history --help) || return 1
     grep -Eq '^[[:space:]]*--preflight([[:space:]]|$)' <<<"$ci_help" || {
         echo 'Paired conversion requires import-ci-history --preflight' >&2
         return 1
     }
+    if [[ ${E8_CAPACITY:-0} == 1 ]]; then
+        python3 -B tools/e8/capacity_sample.py --check-host
+    fi
 }
 
 if [[ ${1:-} == --check-candidate ]]; then
     [[ $# == 1 ]] || exit 2
     check_candidate_schema "${E8_FORGE_SHA:?}" --require-local
-    check_ci_importer
+    check_prerequisites
     exit 0
 fi
 check_candidate_schema "${E8_FORGE_SHA:?}"
-check_ci_importer
+check_prerequisites
 : "${E8_LAB:?fresh private directory outside the repository}"
 [[ $E8_LAB =~ ^/[a-zA-Z0-9._/-]+$ && ! -L $E8_LAB && ${#E8_LAB} -lt 65 ]]
 [[ $(realpath -m "$E8_LAB")/ != "$PWD/"* ]]

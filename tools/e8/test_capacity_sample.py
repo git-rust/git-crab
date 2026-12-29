@@ -55,6 +55,27 @@ class Sampling(unittest.TestCase):
             with self.subTest(value=value, step='assessment'), self.assertRaises(ValueError):
                 c.assess(self.report, self.record, 'e' * 64)
 
+    def test_host_preflight_has_no_window_output_or_lab_dependencies(self):
+        def check(status):
+            out, err = io.StringIO(), io.StringIO()
+            with patch.object(sample, 'CG', self.root), patch.multiple(
+                    sample.sys, argv=['capacity_sample', '--check-host'], stdout=out, stderr=err):
+                self.assertEqual(sample.main(), status)
+            self.assertEqual(out.getvalue(), '')
+            self.assertEqual('io.pressure' in err.getvalue(), status != 0)
+
+        check(0)
+        for key in (*sample.LIMITS, 'memory.events', 'cpu.stat', 'io.pressure'):
+            file = self.root / key
+            content = file.read_bytes()
+            file.unlink()
+            with self.subTest(key=key):
+                check(2)
+            file.write_bytes(content)
+        for value in ('some total=1', 'full total=-1', 'full total=1 total=2', 'full total=1\nfull total=2'):
+            (self.root / 'io.pressure').write_text(value)
+            check(2)
+
     def test_exact_contract_deltas_and_first_signal(self):
         self.assertEqual(sample.host_limits(self.root), self.budget)
         self.assertEqual(self.cg, {'oom': 1, 'oom_kill': 1, 'cpu_throttled': 20, 'memory_high': 8, 'io_full_us': 321})
