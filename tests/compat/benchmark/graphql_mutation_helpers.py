@@ -79,8 +79,9 @@ def lineage(owner, registry):
     return []
 
 
-def private_calls(body, inherited):
+def private_calls(body, ancestors):
     """Follow unqualified calls from the public resolver through private definitions."""
+    inherited = set(ruby_sources.identifiers(list(ancestors.values())))
     counts = Counter(ruby_sources.identifiers(body))
     if counts["resolve"] != 1 or counts["private"] != 1 or DYNAMIC.intersection(counts):
         return
@@ -124,7 +125,7 @@ def private_calls(body, inherited):
                 queue.append((name, chain + [edge]))
 
 
-def replay(files, roots, schema, trees):
+def replay(files, roots, schema, trees, trace=private_calls):
     registry = defaultdict(list)
     standalone = set()
 
@@ -150,17 +151,17 @@ def replay(files, roots, schema, trees):
                 or originals[path]["routing_hint"] == "unclassified"
                 or roots[proof["target"][1]]["routing_hint"] == "unclassified"):
             continue
-        inherited = {name for base in chain[1:] for name in ruby_sources.identifiers(registry[base][0][1])}
-        for calls in private_calls(registry[owner][0][1], inherited):
+        ancestors = {base: registry[base][0][1] for base in chain[1:]}
+        for calls in trace(registry[owner][0][1], ancestors):
             yield path, originals[path], dict(proof, graphql_name_line=proof["line"], resolver_line=resolvers[path],
                                                ancestry=chain, calls=calls, line=calls[-1]["line"])
 
 
-def propose(files, methods, roots, schema, trees, reviewed):
+def propose(files, methods, roots, schema, trees, reviewed, *, trace=private_calls):
     names = Counter(key.rsplit("@", 1)[0] for key in methods)
     patches, evidence, skipped = [], [], Counter()
     accepted, seen = set(), set()
-    for path, original, proof in replay(files, roots, schema, trees):
+    for path, original, proof in replay(files, roots, schema, trees, trace):
         calls = proof["calls"]
         key = path + "#" + calls[-1]["name"] + "@1"
         if key not in methods:

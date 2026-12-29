@@ -167,6 +167,43 @@ diff remaps only the proposed `ce_method` keys. The profile, previous
 source links, root cases and six required legs must be unchanged. This
 review executes no mutations and leaves missing behavioral cases open.
 
+## Review mutation finders called through authorization
+
+Use the mutation draft inputs above and choose a new output directory.
+This pass also accepts a draft with the private helper decisions already
+applied. Run it from a clean GitCrab checkout.
+
+```bash
+args=(--scope "$SCOPE" --scope-receipt "$SCOPE_RECEIPT" --ce-source "$CE"
+      --reviews "$REVIEWS" --e8 "$E8" --profile "$PROFILE"
+      --profile-receipt "$PROFILE_RECEIPT" --out "$PRIVATE/mutation-finders")
+python3 -B "$b/graphql_mutation_finders.py" write "${args[@]}"
+python3 -B "$b/graphql_mutation_finders.py" verify "${args[@]}"
+python3 -B scripts/compat.py run compat.benchmark.test_graphql_mutation_finders --timeout 90
+```
+
+Check the proposed `ce_method` links to required mutation roots. The
+class and its `resolve` method must already point at the same field.
+The review repeats the schema, mount, ownership and ancestry checks.
+It pins the [base class](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/app/graphql/mutations/base_mutation.rb#L7)
+and the [authorization concern](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/lib/gitlab/graphql/authorize/authorize_resource.rb#L56-59)
+that forwards the positional and keyword arguments to `find_object`.
+Inspect all nine dependency blobs in `summary.json` before applying the draft.
+
+For example, the [custom attribute mutation](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/app/graphql/mutations/groups/custom_attributes/set.rb#L36-51)
+assigns the result of `authorized_find!(full_path: group_path)` on line 37.
+Its own `find_object(full_path:)` on line 49 accepts the same keyword.
+Check both lines, the forwarded arguments and included concerns in the
+`calls` entry of `source-links.jsonl`. A second call, an unreviewed
+mixin, a computed receiver, a splat or a call confined to a nested block
+leaves the method unresolved.
+
+Rebuild F01 against the prior scope after reviewing the links. Expect only
+the new `#find_object@1` entries under `remapped`. The profile and existing
+T01 request specs, T02 routes and T03 contracts stay unchanged. These
+source links prove no actual authorization or execution. All six legs
+still require behavioral evidence.
+
 ## Review direct CE query resolvers
 
 Use the same inputs as the mutation review, with a fresh output directory.
