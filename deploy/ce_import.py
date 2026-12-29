@@ -1,4 +1,5 @@
 """Capture only a disposable CE fixture and replay it on a fresh native cluster."""
+from datetime import datetime
 from hashlib import file_digest
 import json
 import os
@@ -80,8 +81,10 @@ def issue_pair(rows, actor, admin, closing_commit):
                 and row["closed_by_id"] == closer and row["state"] == "closed")
         note, = row["notes"]
         event, = row["resource_state_events"]
-        require(note["author_id"] == actor and note["internal"] is True and note["system"] is False
+        require(note["author_id"] == closer and note["internal"] is True and note["system"] is False
                 and note["noteable_id"] == row["id"] and note["project_id"] == row["project_id"])
+        if origin is not None:
+            require(datetime.fromisoformat(note["created_at"]) == datetime.fromisoformat(event["created_at"]))
         require(event["user_id"] == closer and event["state"] == "closed" and event["issue_id"] == row["id"]
                 and event["source_commit"] == origin and event["source_merge_request_id"] is None
                 and event["close_after_error_tracking_resolve"] is False
@@ -200,6 +203,26 @@ def close_by_commit(owner, issue, admin, wait_for):
     return wait_for(recorded, "CE commit closure event")
 
 
+def note_at_close(sql, owner, peer, path, events, body):
+    """Use the owner's note timestamp permission. Never modify the closure event."""
+    event, = events
+    stamp = json.loads(run(*sql, "-v", f"issue={event['resource_id']}", "-v", f"event={event['id']}", data=b"""
+BEGIN READ ONLY;
+SET LOCAL TIME ZONE 'UTC';
+SELECT to_json(created_at::timestamptz) FROM resource_state_events
+WHERE issue_id=:'issue'::bigint AND id=:'event'::bigint AND state=2;
+COMMIT;
+"""))
+    require(milliseconds(stamp) == milliseconds(event["created_at"]))
+    note = owner(path + "/notes", "POST", {"internal": True, "body": body, "created_at": stamp}, 201)
+    require(datetime.fromisoformat(note["created_at"]) == datetime.fromisoformat(event["created_at"]))
+    for read in (owner, peer):
+        current, = read(path + "/resource_state_events")
+        require(current["id"] == event["id"] and current["created_at"] == event["created_at"]
+                and current["user"]["id"] == note["author"]["id"] and current["source_commit"] == event["source_commit"])
+    return note
+
+
 def check_outsider(base, owner, admin, actor, paths, *, tagged_only=False):
     """Use a separate read-only identity after the account snapshots are complete."""
     from ce_package_import import api, request
@@ -278,12 +301,14 @@ def capture(directory, private, cid):
             "labels": tag["name"], "milestone_id": milestone["id"],
         }, 201)
         path = scope + f"/issues/{issue['iid']}"
-        note = peer(path + "/notes", "POST", {"internal": True, "body": "Private " + label}, 201)
         if label == "first":
+            note = peer(path + "/notes", "POST", {"internal": True, "body": "Private " + label}, 201)
             peer(path, "PUT", {"state_event": "close"})
             saved, events = owner(path), owner(path + "/resource_state_events")
         else:
-            saved, events, closing_commit = close_by_commit(owner, issue, admin, wait_for)
+            _, events, closing_commit = close_by_commit(owner, issue, admin, wait_for)
+            note = note_at_close(sql, owner, peer, path, events, "Private " + label)
+            saved = owner(path)
         detail = path + f"/notes/{note['id']}"
         internal = read_note(detail, note, owner, peer)
         require(saved["id"] == issue["id"])
@@ -431,7 +456,7 @@ def exercise():
     print(json.dumps(dict(result, candidate=revision, binary_sha256=binary, ce=VERSION[0], revision=VERSION[1],
                           ce_outsider_denied_reads=denied,
                           review_versions={"total": 6, "restored": 2, "blocked": 4, "source_only": 0},
-                          projects=2, issues=2, internal_notes=2, manual_closures=1, commit_closures=1,
+                          projects=2, issues=2, internal_notes=2, tied_issue_notes=1, manual_closures=1, commit_closures=1,
                           issue_discussions=2, issue_label_links=2, issue_milestone_links=2, generic_files=1)))
 
 

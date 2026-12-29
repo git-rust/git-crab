@@ -315,7 +315,7 @@ pub(super) fn verify(source: &Path) {
             };
             assert_eq!(note["internal"], true);
             assert_eq!(note["body"], expected["notes"][0]["note"]);
-            assert_eq!(note["author"]["username"], PEER);
+            assert_eq!(note["author"]["username"], closer);
             assert_eq!(note["noteable_id"], saved["id"]);
             let detail = format!("{issue}/notes/{}", note["id"]);
             assert!(owner.get(&detail) == *note);
@@ -347,6 +347,10 @@ pub(super) fn verify(source: &Path) {
             assert_eq!(events[0]["state"], "closed");
             assert_eq!(events[0]["user"]["username"], closer);
             assert_eq!(events[0]["user"]["id"], saved["closed_by"]["id"]);
+            assert_eq!(events[0]["user"]["id"], note["author"]["id"]);
+            if name == "moved-second" {
+                assert_eq!(events[0]["created_at"], note["created_at"]);
+            }
             assert_eq!(events[0]["resource_id"], saved["id"]);
             let origin = &expected["resource_state_events"][0]["source_commit"];
             assert_eq!(origin.is_null(), closer == PEER);

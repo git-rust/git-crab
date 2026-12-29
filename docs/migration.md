@@ -1100,13 +1100,18 @@ are removed before the candidate starts. A cleanup failure stops the run.
 
 The [fixture](../deploy/ce_import.py) exports one ordinary account with
 `scripts/export-accounts.sql` before and after the administrator blocks it.
-Two private projects have distinct confidential issues with the same IID
-and an internal note by that account. The author closes the first issue
+Two private projects have distinct confidential issues with the same IID.
+The author adds an internal note to the first issue and closes it
 manually. The administrator pushes a commit through the CE Commits API
 to the second project's default branch using `Closes #<iid>`. The job
 waits for both the closed issue and its state event. It checks the
 closing user and the exact commit SHA against the branch tip, CE REST
-and SQL. This scenario transfers the event origin only. The repositories
+and SQL. The administrator creates an internal note through the Notes API
+with the exact timestamp of that closure event from a read-only query.
+Both readers compare the note and event timestamps on CE. The SQL export
+must preserve the tie at microsecond precision, and GitCrab must return
+both records with the same timestamp and actor after restore and replay.
+This scenario transfers the event origin only. The repositories
 are outside the scope of this issue import. Each issue
 has a project label and a project milestone. The milestones share an IID
 but have distinct titles and IDs. The first project also supplies a Generic

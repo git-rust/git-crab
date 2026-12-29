@@ -131,8 +131,9 @@ class ImportEvidence(unittest.TestCase):
                                                "close_auto_resolve_prometheus_alert": False}]}
         first, second = row(1), row(2)
         note, event = second["notes"][0], second["resource_state_events"][0]
-        second["closed_by_id"] = event["user_id"] = 1
+        second["closed_by_id"] = event["user_id"] = note["author_id"] = 1
         event["source_commit"] = "b" * 40
+        note["created_at"] = event["created_at"] = "2026-03-01T08:30:01.123456Z"
         trial.issue_pair([first, second], 6, 1, "b" * 40)
         for bad in (None, "", "bad", "0" * 40, "a" * 40):
             with self.assertRaises(ValueError):
@@ -140,6 +141,8 @@ class ImportEvidence(unittest.TestCase):
         for change in ({"project_id": 11}, {"id": 1}, {"iid": 2}, {"author_id": 7}, {"closed_by_id": 7}, {"notes": []},
                        {"confidential": False}, {"resource_state_events": []},
                        {"notes": [note | {"internal": False}]}, {"notes": [note | {"id": 101}]},
+                       {"notes": [note | {"author_id": 6}]},
+                       {"notes": [note | {"created_at": "2026-03-01T08:30:01.123455Z"}]},
                        {"notes": [note | {"discussion_id": "1" * 40}]},
                        {"resource_state_events": [event | {"id": 91}]},
                        {"resource_state_events": [event | {"source_commit": None}]},
@@ -150,6 +153,35 @@ class ImportEvidence(unittest.TestCase):
                        {"resource_state_events": [event | {"close_auto_resolve_prometheus_alert": True}]}):
             with self.assertRaises(ValueError):
                 trial.issue_pair([first, second | change], 6, 1, "b" * 40)
+
+    def test_private_note_uses_the_full_commit_closure_timestamp_and_both_readers(self):
+        stamp = "2026-03-01T08:30:01.123456+00:00"
+        event = {"id": 90, "resource_id": 32, "created_at": "2026-03-01T08:30:01.123Z",
+                 "user": {"id": 7}, "source_commit": "b" * 40}
+        note = {"id": 102, "created_at": event["created_at"], "author": {"id": 7}}
+        path = "/projects/12/issues/1"
+
+        def exercise(sql=stamp, created=note, observed=event):
+            def owner(endpoint, *args):
+                if endpoint == path + "/notes":
+                    self.assertEqual(args, ("POST", {"internal": True, "body": "Private", "created_at": stamp}, 201))
+                    return created
+                self.assertEqual(endpoint, path + "/resource_state_events")
+                return [event]
+
+            with patch.object(trial, "run", return_value=json.dumps(sql)) as query:
+                result = trial.note_at_close(["psql"], owner, lambda _: [observed], path, [event], "Private")
+                self.assertEqual(query.call_args.args, ("psql", "-v", "issue=32", "-v", "event=90"))
+                self.assertIn(b"BEGIN READ ONLY", query.call_args.kwargs["data"])
+                return result
+
+        self.assertEqual(exercise(), note)
+        for change in (dict(sql="2026-03-01T08:30:01.124Z"),
+                       dict(created=note | {"created_at": "2026-03-01T08:30:01.124Z"}),
+                       dict(observed=event | {"id": 91}), dict(observed=event | {"user": {"id": 8}}),
+                       dict(observed=event | {"source_commit": None})):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                exercise(**change)
 
     def test_commit_closure_waits_for_the_exact_event_and_default_branch_tip(self):
         project = {"id": 12, "path_with_namespace": "root/source-second", "visibility": "private",
