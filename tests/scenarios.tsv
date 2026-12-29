@@ -75,6 +75,8 @@ compat.benchmark.case_links	tests/compat/benchmark/case_links.py	manual	1	benchm
 compat.benchmark.test_case_links	tests/compat/benchmark/test_case_links.py	pr	27	benchmark-inventory	fixture	python	-	-
 compat.benchmark.qa_review	tests/compat/benchmark/qa_review.py	manual	1	benchmark-inventory	files	ce-source,git,python	compat.benchmark.case_links	<write|verify> --scope <lock-directory> --scope-receipt <digest> --ce-source <checkout> --inherited <report> --inherited-receipt <digest> --push <report> --push-receipt <digest> --source-sha <commit> --binary-sha256 <digest> --out <new-directory>
 compat.benchmark.test_qa_review	tests/compat/benchmark/test_qa_review.py	pr	15	benchmark-inventory	fixture	python	-	-
+compat.benchmark.qa_source_links	tests/compat/benchmark/qa_source_links.py	manual	1	benchmark-inventory	files	ce-source,git,python,ruby	compat.benchmark.inventory	<write|verify> --scope <inventory-dir> --scope-receipt <digest> --ce-source <checkout> --e8 <plan.tsv> --reviews <jsonl> --profile <json> --profile-receipt <digest> --out <new-directory>
+compat.benchmark.test_qa_source_links	tests/compat/benchmark/test_qa_source_links.py	pr	9	benchmark-inventory	fixture	python	-	-
 compat.benchmark.test_inventory	tests/compat/benchmark/test_inventory.py	pr	26	benchmark-inventory	fixture	python	-	-
 compat.benchmark.test_source_owners	tests/compat/benchmark/test_source_owners.py	pr	9	benchmark-inventory	fixture	python	-	-
 compat.benchmark.ui	tests/compat/benchmark/ui.py	manual	1	benchmark-ui	files	ce-source,git,python	-	--scope <lock-directory> --ce-source <checkout> --out <new-directory>
