@@ -295,6 +295,19 @@ class JourneyScope(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "separate scope"):
             list(scope.core(data))
 
+    def test_retained_git_readback_requires_the_separate_coordinator_schedule(self):
+        for name in ("contributor.py", "contributor_local.py"):
+            body = ledger.read_file(Path(__file__).parent, name)
+            digest = ledger.digest(body)
+            for browser in (True, False):
+                self.assertEqual(scope.reviewed(name, digest, browser), scope.RETAINED)
+                with self.assertRaises(ValueError):
+                    scope.reviewed(name, ledger.digest(body+b" "), browser)
+        data = contributor()
+        data["artifact_lifecycle"] = {}
+        with self.assertRaisesRegex(ValueError, "incomplete or inconsistent"):
+            list(scope.core(data))
+
     def test_historical_blob_must_match_retained_git_anchor(self):
         body = ledger.read_file(Path(__file__).parent, "contributor.py")
         with patch.object(scope.subprocess, "check_output", side_effect=[body, b"unexpected"]):
