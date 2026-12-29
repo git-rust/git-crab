@@ -73,6 +73,8 @@ check_sqlx_prefix() {
                 printf "Expected SQLx migration %d, found %d.\n", later, $1
                 exit 1
             }
+            # The suffix must start only after the complete prefix through 311.
+            if (n!=count) exit 1
         }
         END {
             if (n!=count) {

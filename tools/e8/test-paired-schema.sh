@@ -31,6 +31,13 @@ for change in '/^321$/d' '/^363$/d' 's/^328$/329/' 's/^374$/375/' 's/^386$/385/'
         exit 1
     fi
 done
+# Keep every migration and both subsequences in order but move 315 before 311.
+awk '$1==311 {next} {print} $1==315 {print 311}' complete >reordered
+if check_sqlx_prefix "$(tail -n1 complete)" <reordered 2>error; then
+    echo 'Accepted SQLx migration 315 before 311' >&2
+    exit 1
+fi
+grep -Fxq 'Expected 285 migrations through 311, found 284.' error
 if check_schema_version '' 2>error; then exit 1; fi
 grep -Fxq 'No valid SQLx migration version found.' error
 
