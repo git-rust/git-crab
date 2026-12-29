@@ -2,7 +2,6 @@
 import argparse
 import os
 from pathlib import Path
-import re
 import tempfile
 
 import lab_driver as driver
@@ -10,8 +9,6 @@ import ledger
 
 CONTROL = ("plan.json", "preflight.json", "journal.jsonl", "journal.jsonl.cid", "status.json")
 REPORTS = ("results.json", "diff.json", "compat_report.md")
-CAPACITY = {"available_memory": driver.MIN_MEMORY, "free_docker": driver.MIN_DISK,
-            "free_scratch": driver.MIN_DISK}
 
 
 def capture(source, interrupted, identities):
@@ -40,35 +37,18 @@ def capture(source, interrupted, identities):
 
 
 def preflight(args, raw):
-    ledger.require(ledger.encode(ledger.decode(raw["plan.json"])) == ledger.encode(driver.plan(args.samples)),
-                   "unexpected plan")
+    planned = ledger.decode(raw["plan.json"])
+    ledger.require(ledger.encode(planned) == ledger.encode(driver.plan(args.samples)), "unexpected plan")
     data = ledger.decode(raw["preflight.json"])
-    ledger.fields(data, ("facts", "blockers"))
+    fields = ("facts", "blockers")
+    ledger.fields(data, fields if args.expect_launch is None else (*fields, "launch"))
     ledger.require(data["blockers"] == [], "preflight failed")
-    facts = data["facts"]
-    for field, minimum in CAPACITY.items():
-        value = facts.pop(field)
-        ledger.require(type(value) is int and value >= minimum, "insufficient resources")
-    clients = facts["clients"]
-    ledger.fields(clients, ("python", "git", "docker", *driver.PG_TOOLS, "ruby", "json_schemer"))
-    ledger.require(all(re.fullmatch(r"[0-9]+(?:\.[0-9]+)+", version) for version in clients.values())
-                   and tuple(map(int, clients["python"].split(".")[:2])) >= (3, 12)
-                   and clients["json_schemer"] == "2.4.0", "client versions")
-    driver.verify_pg_clients(facts["pg_clients"], clients)
-    driver.verify_git_clients(facts["git_clients"], clients["git"])
-    ledger.hexadecimal(facts["migrations_tree"], 40)
-    ledger.hexadecimal(facts["validator"], 40)
-    ledger.require(type(facts["migrations"]) is int and facts["migrations"] > 0, "missing migrations")
-    expected = dict(gitcrab=args.candidate, binary_sha256=args.binary_sha256, arch="x86_64", locale="C",
-                    timezone="UTC", image_id=driver.lab.DIGEST, clients=clients, migrations=facts["migrations"],
-                    git_clients=facts["git_clients"], pg_clients=facts["pg_clients"],
-                    migrations_tree=facts["migrations_tree"], validator=facts["validator"],
-                    sqlx_sha256=driver.sqlx_digest(args.candidate),
-                    scratch_shortfall=0, memory_shortfall=0, docker_shortfall=0)
-    if args.build_receipt is not None:
-        ledger.hexadecimal(args.build_receipt)
-        expected["build_receipt"] = args.build_receipt
-    ledger.require(ledger.encode(facts) == ledger.encode(expected), "preflight mismatch")
+    facts = driver.normalized_facts(args, data["facts"])
+    if args.expect_launch is not None:
+        launch = data["launch"]
+        ledger.fields(launch, ("timeout", "sha256"))
+        expected = driver.launch_digest(planned, facts, launch["timeout"])
+        ledger.require(launch["sha256"] == expected == args.expect_launch, "different launch")
     return facts
 
 
@@ -134,10 +114,13 @@ def check(args):
                        "inconsistent shutdown")
     ledger.require(len(labels) == len(cids) == 3 and len(ports) == 6, "reused CE identity")
     ledger.require(len(metadata) == len(runtimes) == 1, "different environments")
-    return dict(kind="lab_isolation", candidate=args.candidate, samples=args.samples, behavioral_passes=0,
-                completed=runs, interrupted=interruption,
-                preflight_sha256=metadata.pop(), runtime_sha256=runtimes.pop(), worker_samples_sha256=worker_digests,
-                receipts=[args.first[1], args.second[1], args.interrupted[1]])
+    report = dict(kind="lab_isolation", candidate=args.candidate, samples=args.samples, behavioral_passes=0,
+                  completed=runs, interrupted=interruption, preflight_sha256=metadata.pop(),
+                  runtime_sha256=runtimes.pop(), worker_samples_sha256=worker_digests,
+                  receipts=[args.first[1], args.second[1], args.interrupted[1]])
+    if args.expect_launch is not None:
+        report["launch_sha256"] = args.expect_launch
+    return report
 
 
 def main(argv=None):
@@ -147,6 +130,7 @@ def main(argv=None):
     parser.add_argument("--candidate", required=True)
     parser.add_argument("--binary-sha256", required=True)
     parser.add_argument("--build-receipt", help="same build receipt checked in all three preflights")
+    parser.add_argument("--expect-launch", help="independent preflight pin used for all three launches")
     parser.add_argument("--samples", type=int, default=100)
     try:
         report = check(parser.parse_args(argv))

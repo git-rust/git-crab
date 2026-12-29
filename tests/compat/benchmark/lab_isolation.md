@@ -39,6 +39,15 @@ three preflights must record that exact digest. A missing or different
 digest blocks review. Run the builder's verify command separately to
 check the original binary and log.
 
+For a pinned set, keep the SHA-256 from the first `preflight --pin`
+independently. Pass it to each `run --expect-launch` and the verifier.
+The verifier recomputes it from each plan, validated preflight facts and
+recorded timeout. It rejects mixed pinned and unpinned evidence and
+changes to all three client records even if the capture hashes have been
+regenerated. The summary distinguishes `launch_sha256` from the existing
+`preflight_sha256` over normalized facts alone. For older unpinned runs,
+omit `--expect-launch` and omit `--build-receipt` if no build pin was used.
+
 ## Keep independent receipts
 
 On a dedicated, isolated host follow the [driver prerequisites](lab.md).
@@ -69,6 +78,7 @@ Keep the earlier capture unchanged.
 
 python3 -B tests/compat/benchmark/lab_isolation.py \
   --candidate "$CANDIDATE_SHA" --binary-sha256 "$APPROVED_BINARY_SHA256" --samples 100 \
+  --expect-launch "$launch" --build-receipt "$receipt" \
   --first "$FIRST" "$FIRST_SHA256" --second "$SECOND" "$SECOND_SHA256" \
   --interrupted "$INTERRUPTED" "$INTERRUPTED_SHA256"
 ```
