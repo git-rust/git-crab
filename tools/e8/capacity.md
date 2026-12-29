@@ -69,6 +69,14 @@ The driver compares both versions before conversion and again before
 round B. Keep earlier reports as captured. A checkpoint without these
 versions needs a fresh round A with the current driver.
 
+The capacity evaluator also requires a matching 40-character driver revision
+in `environment.driver_revision` and `exchange.resume.driver_revision`.
+Both the JSON and Markdown summaries include that revision and the SHA-256
+of the full client inventory, using the same sorted, compact JSON encoding
+as the candidate check. Raw client strings stay in the private input.
+Keep older reports as historical evidence. Re-run the workload if either
+driver revision or transport client version is missing.
+
 Before starting, select the maximum acceptable time in milliseconds from
 the fence until the first verified write. Leave `target_ms` null if there
 is no approved objective. Create a fresh record with restricted permissions.
