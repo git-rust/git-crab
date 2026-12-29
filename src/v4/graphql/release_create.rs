@@ -1,4 +1,7 @@
-use super::{ApiRequest, DENIED, Time, graphql_error, releases::Release};
+use super::{
+    ApiRequest, DENIED, Time, graphql_error,
+    releases::{Release, ReleaseAssetLink},
+};
 use crate::v4::releases::{AssetFields, Changes, NewAssets, NewRelease, create_for_graphql};
 use async_graphql::{Context, Enum, Error, ID, InputObject, Result, SimpleObject};
 
@@ -133,7 +136,15 @@ pub(super) struct ReleaseAssetLinkDeleteInput {
 }
 
 #[derive(SimpleObject)]
-pub(super) struct ReleaseAssetLinkPayload {
+pub(super) struct ReleaseAssetLinkCreatePayload {
+    link: Option<ReleaseAssetLink>,
+    errors: Vec<String>,
+    client_mutation_id: Option<String>,
+}
+
+#[derive(SimpleObject)]
+pub(super) struct ReleaseAssetLinkDeletePayload {
+    link: Option<ReleaseAssetLink>,
     errors: Vec<String>,
     client_mutation_id: Option<String>,
 }
@@ -141,9 +152,9 @@ pub(super) struct ReleaseAssetLinkPayload {
 pub(super) async fn create_link(
     ctx: &Context<'_>,
     input: ReleaseAssetLinkCreateInput,
-) -> Result<ReleaseAssetLinkPayload> {
+) -> Result<ReleaseAssetLinkCreatePayload> {
     let req = ctx.data::<ApiRequest>()?;
-    crate::v4::releases::create_link(
+    let (data, path) = crate::v4::releases::create_link(
         &req.app,
         &req.headers,
         &input.project_path,
@@ -152,7 +163,8 @@ pub(super) async fn create_link(
     )
     .await
     .map_err(graphql_error)?;
-    Ok(ReleaseAssetLinkPayload {
+    Ok(ReleaseAssetLinkCreatePayload {
+        link: Some(ReleaseAssetLink::from_data(&data, path)?),
         errors: vec![],
         client_mutation_id: input.client_mutation_id,
     })
@@ -161,7 +173,7 @@ pub(super) async fn create_link(
 pub(super) async fn delete_link(
     ctx: &Context<'_>,
     input: ReleaseAssetLinkDeleteInput,
-) -> Result<ReleaseAssetLinkPayload> {
+) -> Result<ReleaseAssetLinkDeletePayload> {
     let req = ctx.data::<ApiRequest>()?;
     let id = input
         .id
@@ -169,10 +181,11 @@ pub(super) async fn delete_link(
         .and_then(|id| id.parse().ok())
         .filter(|n| *n > 0)
         .ok_or_else(|| Error::new(DENIED))?;
-    crate::v4::releases::delete_link_by_id(&req.app, &req.headers, id)
+    let (data, path) = crate::v4::releases::delete_link_by_id(&req.app, &req.headers, id)
         .await
         .map_err(graphql_error)?;
-    Ok(ReleaseAssetLinkPayload {
+    Ok(ReleaseAssetLinkDeletePayload {
+        link: Some(ReleaseAssetLink::from_data(&data, path)?),
         errors: vec![],
         client_mutation_id: input.client_mutation_id,
     })

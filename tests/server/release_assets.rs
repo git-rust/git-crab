@@ -324,6 +324,37 @@ fn graphql_release_changes_return_the_affected_release() {
     verify(&base);
 }
 
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn graphql_release_link_create_delete_return_the_same_asset() {
+    let dir = tempfile::tempdir().expect("test directory");
+    let db = Postgres::start(dir.path());
+    let (app, base) = serve(db.forge(), dir.path());
+    let owner = super::GitAccount::create(&db, dir.path(), &base, "owner");
+    let api = super::Api::new(&base, &owner);
+    let links = format!("{}/releases/v1/assets/links", release_project(api));
+    let created = graphql(
+        api,
+        "mutation($input:ReleaseAssetLinkCreateInput!){releaseAssetLinkCreate(input:$input){errors link{id name url directAssetPath}}}",
+        json!({"input":{"projectPath":"owner/lab","tagName":"v1","name":"doc","url":"https://example.invalid/document","directAssetPath":"/docs/guide.txt"}}),
+    );
+    let stored = api.get(&links);
+    assert_eq!(stored.as_array().map(Vec::len), Some(1));
+    let id = format!("gid://gitlab/Releases::Link/{}", stored[0]["id"]);
+    let expected = json!({"errors":[],"link":{"id":id,"name":"doc","url":"https://example.invalid/document","directAssetPath":"/docs/guide.txt"}});
+    assert_eq!(created["releaseAssetLinkCreate"], expected);
+    let deleted = graphql(
+        api,
+        "mutation($input:ReleaseAssetLinkDeleteInput!){releaseAssetLinkDelete(input:$input){errors link{id name url directAssetPath}}}",
+        json!({"input":{"id":id}}),
+    );
+    assert_eq!(deleted["releaseAssetLinkDelete"], expected);
+    assert_eq!(api.get(&links), json!([]));
+    drop(app);
+    let (_app, base) = serve(db.forge(), dir.path());
+    assert_eq!(super::Api::new(&base, &owner).get(&links), json!([]));
+}
+
 fn response_header<'a>(headers: &'a str, name: &str) -> Option<&'a str> {
     headers.lines().find_map(|line| {
         let (key, value) = line.split_once(':')?;

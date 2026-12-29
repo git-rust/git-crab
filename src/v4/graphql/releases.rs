@@ -52,13 +52,29 @@ struct ReleaseSourceConnection {
 }
 
 #[derive(SimpleObject)]
-struct ReleaseAssetLink {
+pub(super) struct ReleaseAssetLink {
     id: ID,
     name: String,
     url: String,
     direct_asset_url: Option<String>,
     direct_asset_path: Option<String>,
     link_type: String,
+}
+
+impl ReleaseAssetLink {
+    pub(super) fn from_data(link: &Value, direct_asset_path: Option<String>) -> Result<Self> {
+        let id = link["id"]
+            .as_i64()
+            .ok_or_else(|| Error::new("Invalid release link ID"))?;
+        Ok(Self {
+            id: ID(format!("gid://gitlab/Releases::Link/{id}")),
+            name: string(link, "name")?,
+            url: string(link, "url")?,
+            direct_asset_path,
+            direct_asset_url: link["direct_asset_url"].as_str().map(str::to_owned),
+            link_type: string(link, "link_type")?.to_ascii_uppercase(),
+        })
+    }
 }
 
 #[derive(SimpleObject)]
@@ -152,16 +168,10 @@ impl Release {
         let sources: Vec<ReleaseSource> = serde_json::from_value(data["assets"]["sources"].take())?;
         let mut links = vec![];
         for link in data["assets"]["links"].as_array().into_iter().flatten() {
-            links.push(ReleaseAssetLink {
-                id: ID(format!("gid://gitlab/Releases::Link/{}", link["id"])),
-                name: string(link, "name")?,
-                url: string(link, "url")?,
-                direct_asset_path: link["id"]
-                    .as_i64()
-                    .and_then(|id| row.paths.get(&id).cloned()),
-                direct_asset_url: link["direct_asset_url"].as_str().map(str::to_owned),
-                link_type: string(link, "link_type")?.to_ascii_uppercase(),
-            });
+            let path = link["id"]
+                .as_i64()
+                .and_then(|id| row.paths.get(&id).cloned());
+            links.push(ReleaseAssetLink::from_data(link, path)?);
         }
         Ok(Self {
             id: ID(format!("gid://gitlab/Release/{}", row.id)),

@@ -52,6 +52,16 @@ pub(super) struct StoredLink {
     filepath: Option<String>,
 }
 impl Link {
+    // REST exposes the resolved URL. GraphQL also returns the stored path.
+    fn published(
+        self,
+        app: &App,
+        project: &Project,
+        tag: &str,
+    ) -> WebResult<(Value, Option<String>)> {
+        Ok((self.json(app, project, tag)?, self.filepath))
+    }
+
     fn json(&self, app: &App, project: &Project, tag: &str) -> WebResult<Value> {
         let direct = if let Some(path) = &self.filepath {
             super::web_assets::download_url(app, project, tag, path)?.to_string()
@@ -398,7 +408,7 @@ async fn create(
 ) -> WebResult<(StatusCode, Json<Value>)> {
     Ok((
         StatusCode::CREATED,
-        Json(create_link(&app, &headers, &id, &tag, fields).await?),
+        Json(create_link(&app, &headers, &id, &tag, fields).await?.0),
     ))
 }
 
@@ -408,14 +418,14 @@ pub(in crate::v4) async fn create_link(
     id: &str,
     tag: &str,
     fields: Fields,
-) -> WebResult<Value> {
+) -> WebResult<(Value, Option<String>)> {
     let (writer, release, mut tx) = writing(app, headers, id, tag).await?;
     fields.validate(true)?;
     let key = insert(&mut tx, release.id, &fields).await?;
     touch(&mut tx, release.id).await?;
     let data = lookup_link(&mut tx, release.id, key)
         .await?
-        .json(app, &writer.project, tag)?;
+        .published(app, &writer.project, tag)?;
     tx.commit().await.map_err(internal)?;
     Ok(data)
 }
@@ -438,14 +448,14 @@ async fn delete(
     headers: HeaderMap,
     Path((id, tag, key)): Path<(String, String, i64)>,
 ) -> WebResult<Json<Value>> {
-    Ok(Json(delete_link(&app, &headers, &id, &tag, key).await?))
+    Ok(Json(delete_link(&app, &headers, &id, &tag, key).await?.0))
 }
 
 pub(in crate::v4) async fn delete_link_by_id(
     app: &App,
     headers: &HeaderMap,
     key: i64,
-) -> WebResult<()> {
+) -> WebResult<(Value, Option<String>)> {
     let (project, tag): (i64, String) = sqlx::query_as(
         "SELECT p.api_id, r.tag_name FROM release_links l
          JOIN project_releases r ON r.id=l.release_id JOIN projects p ON p.id=r.project_id
@@ -456,8 +466,7 @@ pub(in crate::v4) async fn delete_link_by_id(
     .await
     .map_err(internal)?
     .ok_or_else(missing)?;
-    delete_link(app, headers, &project.to_string(), &tag, key).await?;
-    Ok(())
+    delete_link(app, headers, &project.to_string(), &tag, key).await
 }
 
 async fn delete_link(
@@ -466,7 +475,7 @@ async fn delete_link(
     id: &str,
     tag: &str,
     key: i64,
-) -> WebResult<Value> {
+) -> WebResult<(Value, Option<String>)> {
     let (writer, release, mut tx) = writing(app, headers, id, tag).await?;
     let deleted: Link = sqlx::query_as(&format!(
         "DELETE FROM release_links WHERE release_id=$1 AND id=$2 RETURNING {COLUMNS}"
@@ -478,8 +487,9 @@ async fn delete_link(
     .map_err(internal)?
     .ok_or_else(missing)?;
     touch(&mut tx, release.id).await?;
+    let data = deleted.published(app, &writer.project, tag)?;
     tx.commit().await.map_err(internal)?;
-    deleted.json(app, &writer.project, tag)
+    Ok(data)
 }
 async fn download(
     State(app): State<App>,

@@ -3726,7 +3726,7 @@ impl Mutation {
         &self,
         ctx: &Context<'_>,
         input: release_create::ReleaseAssetLinkCreateInput,
-    ) -> Option<release_create::ReleaseAssetLinkPayload> {
+    ) -> Option<release_create::ReleaseAssetLinkCreatePayload> {
         mutation_payload(ctx, release_create::create_link(ctx, input).await)
     }
 
@@ -3734,7 +3734,7 @@ impl Mutation {
         &self,
         ctx: &Context<'_>,
         input: release_create::ReleaseAssetLinkDeleteInput,
-    ) -> Option<release_create::ReleaseAssetLinkPayload> {
+    ) -> Option<release_create::ReleaseAssetLinkDeletePayload> {
         mutation_payload(ctx, release_create::delete_link(ctx, input).await)
     }
 
