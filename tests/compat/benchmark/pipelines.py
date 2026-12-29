@@ -69,7 +69,7 @@ class Journey:
             if error is not None:
                 self.check(c.matches(body, dict(error=error)), "diagnostic")
             return None
-        if kind in {"list", "jobs", "bridges", "variables", "triggers"}:
+        if kind in {"list", "jobs", "bridges", "variables", "triggers", "schedules", "schedule_history"}:
             if not self.check(
                 isinstance(body, list) and all(isinstance(item, dict) for item in body), "list"
             ):

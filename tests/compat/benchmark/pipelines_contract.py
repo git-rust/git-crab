@@ -22,7 +22,15 @@ RULES = {
     "cancel": (S + "ci/pipelines_spec.rb", 1819, "eq('canceled')"),
     "denied": (S + "ci/pipelines_spec.rb", 1858, "have_gitlab_http_status(:forbidden)"),
 }
+SCHEDULE = "/projects/:id/pipeline_schedules"
+ONE = SCHEDULE + "/:pipeline_schedule_id"
 ROUTES = {
+    "schedule_create": "POST " + SCHEDULE,
+    "schedules": "GET " + SCHEDULE,
+    "schedule": "GET " + ONE,
+    "schedule_history": "GET " + ONE + "/pipelines",
+    "schedule_edit": "PUT " + ONE,
+    "schedule_take": "POST " + ONE + "/take_ownership",
     "lint": "POST /projects/:id/ci/lint",
     "stored": "GET /projects/:id/ci/lint",
     "api": "POST /projects/:id/pipeline",
