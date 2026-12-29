@@ -516,6 +516,8 @@ compat.benchmark.conversion_issues	tests/compat/benchmark/conversion_issues.py	h
 compat.benchmark.test_conversion_issues	tests/compat/benchmark/test_conversion_issues.py	pr	15	database-exchange	fixture	python	-	-
 compat.benchmark.conversion_grants	tests/compat/benchmark/conversion_grants.py	helper	0	database-exchange	fixture	python	compat.benchmark.test_conversion_grants	-
 compat.benchmark.test_conversion_grants	tests/compat/benchmark/test_conversion_grants.py	pr	20	database-exchange	fixture	python	-	-
+compat.benchmark.conversion_upload_api	tests/compat/benchmark/conversion_upload_api.py	helper	0	database-exchange	fixture	python	compat.benchmark.test_conversion_upload_api	-
+compat.benchmark.test_conversion_upload_api	tests/compat/benchmark/test_conversion_upload_api.py	pr	9	database-exchange	fixture	python	-	-
 compat.benchmark.conversion_upload	tests/compat/benchmark/conversion_upload.py	helper	0	database-exchange	fixture	python	compat.benchmark.test_conversion_upload	-
 compat.benchmark.test_conversion_upload	tests/compat/benchmark/test_conversion_upload.py	pr	14	database-exchange	fixture	python	-	-
 compat.benchmark.conversion_lfs	tests/compat/benchmark/conversion_lfs.py	helper	0	database-exchange	fixture	git,python	compat.benchmark.test_conversion_lfs	-

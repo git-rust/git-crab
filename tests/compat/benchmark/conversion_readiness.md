@@ -95,6 +95,32 @@ importer on a generated project. It earns zero behavioral passes and leaves
 download permissions, both full conversion legs and paired replay still
 require separate evidence.
 
+### Read the imported file through GitCrab after restart
+
+Append `--upload-api` to the attachment command above. Keep
+`--project-grants --project-upload`. Run the offline controls with
+`python3 -B scripts/compat.py run compat.benchmark.test_conversion_upload_api --timeout 90`.
+
+The opt-in path uses the same SQL checks and damaged-chunk control. It
+follows the [E8 account step](../../../tools/e8/forward.sh) to issue fresh
+local tokens for the four synthetic mapped accounts in this disposable
+database. No password, source credential or external endpoint is needed.
+Each start rechecks all four local user IDs against the import mappings.
+
+The three loopback starts each check the listing, both numeric IDs and
+the named download path for five readers. The owner sees the source
+upload ID, mapped local uploader and original timestamp. Both numeric
+aliases return the original bytes. Developer and Reporter can download
+by name only. The unassociated user and anonymous reader see 404s.
+
+On the second start four non-owner deletions must fail. The owner then
+deletes by source ID through REST instead of the SQL removal in the
+default probe. After the same reimport the final start requires an empty
+owner listing and the absence of all previously readable downloads.
+Check the null target receipt and empty chunk table again after shutdown.
+Only aggregate counts appear in the report. The generated repository
+and single attachment exercise one native path and give no CE credit.
+
 ## Rehearse the registry project's Git LFS import
 
 Use a fresh, trusted round A checkpoint with both namespace ID receipts,
