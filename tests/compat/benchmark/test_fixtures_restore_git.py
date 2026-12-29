@@ -130,13 +130,14 @@ class CheckpointGit(unittest.TestCase):
 
 class Replay(unittest.TestCase):
     def setUp(self):
-        self.v2 = test_fixtures_restore.Restore().result()
-        self.rows = cycle.expected(fixtures.plan(35), self.v2["transitions"])
-        self.result = self.v2 | dict(format_version=3, git_cycle=self.rows)
+        self.rest = test_fixtures_restore.Restore().result()
+        self.rows = cycle.expected(fixtures.plan(35), self.rest["transitions"])
+        self.result = self.rest | dict(format_version=5, git_cycle=self.rows)
 
     def test_explicit_mode_and_complete_receipt_required(self):
         self.assertEqual(restore.replay(self.result, 35, "small", "b"*64, git_cycle=True), self.result)
-        for data, mode in ((self.result, False), (self.v2, True), (self.v2 | dict(git_cycle=None), True)):
+        for data, mode in ((self.result, False), (self.rest, True), (self.rest | dict(git_cycle=None), True),
+                           (self.result | dict(format_version=3), True)):
             with self.assertRaises(ValueError):
                 restore.replay(data, 35, "small", "b"*64, git_cycle=mode)
 
