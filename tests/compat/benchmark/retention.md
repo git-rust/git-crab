@@ -61,6 +61,22 @@ with (incoming / (publication.alias(case_id) + ".json")).open("xb") as stream:
     stream.write(ledger.encode(envelope))
 ```
 
+For a [watched collection](shards.md), set `INCOMING="$NEW_PRIVATE_DIR/incoming"`
+and put `RETAINED` outside the collector directory. Keep the original
+`status_sha256` and `receipt` from the collector as separate trusted inputs.
+Add both flags to the `common` array below before running **any** mode.
+
+```bash
+  --collector-status-sha256 "$STATUS_SHA256" --collector-ledger-sha256 "$RECEIPT"
+```
+
+The version 2 index binds the status and the original ledger receipt.
+Issuance, replay and store verification check the tickets, exact delivery
+bytes, status and sealed observations before and after reconstruction.
+Require `collector_verified=true` for this path. Without either flag, a
+standalone delivery uses the version 1 index and makes no collection claim.
+A single flag is invalid. A version 2 index cannot be verified as version 1.
+
 Seal the delivery after all jobs stop writing. Keep the original envelopes
 for verification. Use the same trusted UTC policy window described above.
 

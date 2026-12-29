@@ -10,7 +10,6 @@ import time
 import ingest
 import ledger
 import publication
-import shard_retention
 import shards
 
 now = time.monotonic_ns
@@ -77,6 +76,36 @@ def tickets(out, plan, trusted):
         ledger.require(ledger.read_file(out, f"wave-{i}.json") == ledger.encode(expected), "changed wave ticket")
 
 
+def deliveries(folder, plan, trusted):
+    names = {publication.alias(job["case_id"]) + ".json": job["case_id"]
+             for wave in plan["waves"] for job in wave}
+    ledger.require(folder.is_dir() and not folder.is_symlink(), "invalid delivery directory")
+    incoming, hashes = [], {}
+    for path in sorted(folder.iterdir()):
+        ledger.require(path.name in names, "unexpected file")
+        raw = ledger.read_file(folder, path.name)
+        item = ledger.decode(raw)
+        ledger.require(item["case_id"] == names[path.name], "misnamed delivery")
+        hashes[path.name] = ledger.digest(raw)
+        incoming.append(item)
+    missing, batches = shards.reconcile(plan, incoming, trusted_plan=trusted)
+    return set(missing), batches, hashes
+
+
+def check_ledger(directory, run, profile, batches):
+    """Tie the sorted deliveries to every retained primary observation in ledger order."""
+    events = ledger.decode(ledger.read_file(directory, "events.json"))
+    keys = set()
+    for (event, observation), retained in zip(ingest.collect(run, profile, batches), events, strict=True):
+        key = ledger.digest(ledger.bind(run, event, observation))
+        ledger.require(ledger.encode(retained) == ledger.encode(dict(event, artifact_sha256=key)),
+                       "different observation in retained ledger")
+        keys.add(key)
+    ledger.require({p.name for p in (directory / "artifacts").iterdir()} == keys, "changed artifact set")
+    members = {"run.json", "scope.json", "profile.json", "events.json", "events.csv", "receipt.json", "artifacts"}
+    ledger.require({p.name for p in directory.iterdir()} == members, "unexpected ledger member")
+
+
 def verify(out, run, scope, profile, bindings, *, parallel, trusted, status_sha256):
     """Reopen a stopped collector's private spool using a separately saved status pin."""
     plan = schedule(out, run, scope, profile, bindings, parallel, trusted)
@@ -89,14 +118,14 @@ def verify(out, run, scope, profile, bindings, *, parallel, trusted, status_sha2
     ledger.require(ledger.digest(raw) == status_sha256, "different collector status")
     receipt = ledger.decode(raw)["receipt"]
     tickets(out, plan, trusted)
-    missing, batches, hashes = shard_retention.deliveries(out / "incoming", plan, trusted)
+    missing, batches, hashes = deliveries(out / "incoming", plan, trusted)
     expected = dict(state="collected", schedule_sha256=trusted, wave=count, pending=[], deliveries=hashes,
                     receipt=receipt, release=False, behavioral_passes=0)
     ledger.require(not missing and raw == ledger.encode(expected), "inconsistent collection status")
     directory = out / "ledger"
     measured = ledger.verify(directory, receipt)
     ledger.require(ledger.encode(measured[:3]) == ledger.encode([run, scope, profile]), "different ledger inputs")
-    shard_retention.check_ledger(directory, run, profile, batches)
+    check_ledger(directory, run, profile, batches)
     return expected
 
 
@@ -113,7 +142,7 @@ def collect(out, run, scope, profile, bindings, *, parallel, trusted):
             status["wave"] = index
             receive(folder, plan, wave, status, end)
         tickets(out, plan, trusted)
-        missing, batches, hashes = shard_retention.deliveries(folder, plan, trusted)
+        missing, batches, hashes = deliveries(folder, plan, trusted)
         ledger.require(not missing and hashes == status["deliveries"], "changed delivery")
         receipt = ledger.seal(out / "ledger", run, scope, profile, ingest.collect(run, profile, batches))
         status.update(state="collected", receipt=receipt)
