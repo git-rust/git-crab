@@ -64,6 +64,38 @@ class DeliveryWatch(unittest.TestCase):
         publish.assert_not_called()
         receive.assert_not_called()
 
+    def test_reopening_rechecks_status_tickets_and_deliveries_after_ledger(self):
+        status = self.run_watch()
+        pin = shards.digest(status)
+        verify = ledger.verify
+        for path in (self.out / "status.json", self.out / "wave-1.json", self.path("prepare")):
+            contents = path.read_bytes()
+
+            def change(*args):
+                result = verify(*args)
+                path.write_bytes(contents + b" ")
+                return result
+
+            with self.subTest(path=path.name), patch.object(ledger, "verify", side_effect=change):
+                with self.assertRaises(ValueError):
+                    self.verify(pin)
+            self.assertEqual(path.read_bytes(), contents + b" ")
+            path.write_bytes(contents)
+        self.assertEqual(self.verify(pin), status)
+
+    def test_unexpected_spool_file_while_reopening(self):
+        self.run_watch()
+        verify = ledger.verify
+
+        def append(*args):
+            result = verify(*args)
+            (self.out / "extra").write_bytes(b"extra")
+            return result
+
+        with patch.object(ledger, "verify", side_effect=append), self.assertRaises(ValueError):
+            self.verify()
+        self.assertEqual((self.out / "extra").read_bytes(), b"extra")
+
     def test_changed_ticket_blocks_original_collection(self):
         def overwrite(poll):
             self.healthy(poll)
@@ -302,9 +334,78 @@ class DeliveryWatch(unittest.TestCase):
 
         with patch.object(ledger, "read_file", wraps=ledger.read_file) as read:
             self.run_watch(worker)
-        # Acceptance, first barrier, changed inode, independent final read.
-        self.assertEqual(sum(call.args[1] == self.path("prepare").name for call in read.call_args_list), 4)
+        # Acceptance, first barrier, changed inode and independent reads before and after sealing.
+        self.assertEqual(sum(call.args[1] == self.path("prepare").name for call in read.call_args_list), 5)
         self.assertEqual(self.verify(), self.status())
+
+    def failed_seal(self, change, error=ValueError):
+        seal = ledger.seal
+
+        def write(directory, run, scope, profile, observations):
+            def save(rows, source=run):
+                return seal(directory, source, scope, profile, rows)
+            return change(directory, run, list(observations), save)
+
+        with patch.object(ledger, "seal", side_effect=write), self.assertRaises(error):
+            self.run_watch()
+        status = self.status()
+        self.assertEqual(status["state"], "interrupted" if error is KeyboardInterrupt else "invalid")
+        self.assertEqual(status["pending"], [])
+        self.assertEqual(status["unaccepted"], [])
+        self.assertEqual(status["deliveries"], {self.path(key).name: shards.digest(item)
+                                               for key, item in self.batches.items()})
+        self.assertNotIn("receipt", status)
+        self.assertFalse((self.out / "ledger").exists())
+        self.assertTrue(all(self.path(key).exists() for key in self.batches))
+
+    def test_delivery_changed_during_sealing_retains_the_original_accepted_hash(self):
+        def replace(directory, run, rows, save):
+            receipt = save(rows)
+            path = self.path("prepare")
+            path.write_bytes(path.read_bytes() + b" ")
+            return receipt
+        self.failed_seal(replace)
+
+    def test_replaced_ticket_during_sealing_blocks_publication(self):
+        def replace(directory, run, rows, save):
+            receipt = save(rows)
+            (self.out / "wave-1.json").write_bytes((self.out / "wave-2.json").read_bytes())
+            return receipt
+        self.failed_seal(replace)
+
+    def test_edited_primary_before_publication(self):
+        def replace(directory, run, rows, save):
+            receipt = save(rows)
+            path = next((directory / "artifacts").iterdir())
+            path.write_bytes(path.read_bytes() + b" ")
+            return receipt
+        self.failed_seal(replace)
+
+    def test_unreferenced_artifact_in_otherwise_valid_seal(self):
+        def append(directory, run, rows, save):
+            receipt = save(rows)
+            (directory / "artifacts" / ("a"*64)).write_bytes(b"extra")
+            return receipt
+        self.failed_seal(append)
+
+    def test_new_spool_member_during_sealing(self):
+        def append(directory, run, rows, save):
+            receipt = save(rows)
+            (self.out / "extra").write_bytes(b"extra")
+            return receipt
+        self.failed_seal(append)
+
+    def test_valid_receipt_from_a_different_runtime(self):
+        self.failed_seal(lambda directory, run, rows, save: save(rows, dict(run, runtime="other-runtime")))
+
+    def test_valid_receipt_with_reordered_attempts(self):
+        self.failed_seal(lambda directory, run, rows, save: save(rows[::-1]))
+
+    def test_interruption_during_final_readback_keeps_every_delivery(self):
+        with patch.object(ledger, "verify", side_effect=KeyboardInterrupt):
+            self.failed_seal(lambda directory, run, rows, save: save(rows), KeyboardInterrupt)
+        self.assertEqual({p.name for p in self.out.iterdir()},
+                         {"wave-1.json", "wave-2.json", "wave-3.json", "incoming", "status.json"})
 
     def test_changed_delivery_cannot_be_sealed(self):
         def worker(poll):
