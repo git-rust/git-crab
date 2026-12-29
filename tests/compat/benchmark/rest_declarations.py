@@ -31,8 +31,7 @@ def pathless_verb(call):
                     case _:
                         return None
             return line, verb.upper()
-        case _:
-            return None
+    return None
 
 
 def methods(statements, prefix=""):
