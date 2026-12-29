@@ -89,9 +89,23 @@ custom unprotect rules. Reject duplicate rule IDs and incorrectly scoped
 level records even if the file checksums were regenerated. The ID sets for
 push and merge are separate because the source uses separate tables.
 
-These are input checks for the fixed workload. They do not identify which
-project owns each logical role, verify Git refs against database rows or
-confirm that conversion restored the effective permissions.
+Reconcile the four active human accounts from the checkpoint export with
+the direct project members and effective grants from
+`tools/e8/exchange.sh` (`e8_access_snapshot`). Use the same username suffixes
+as `tools/e8/reverse/identities.sh`. The checkpoint export omits verified
+email values. CE 19.6.2 creates a direct Owner membership on each personal
+project in `app/services/projects/create_service.rb:190-197`. The Git and
+registry fixtures in `tools/e7` also grant Developer and Reporter on both
+projects. The project with protected `feature-02` must be one of these two.
+The outsider retains no grant after revocation. Require eight permanent,
+active direct grants and the same eight grants in the effective export,
+ordered by numeric project ID and username in the C locale. Report counts
+only. Empty exports, unknown or duplicate principals, pending requests and
+stale authorizations block publication of the clone.
+
+This checks consistency within the fixed input profile. The exports alone
+cannot distinguish two main-only repositories by name or prove that the
+converter restored their permissions. Recheck the target independently.
 
 For the fixed round A fixture, verify both clients' LFS receipts using
 the same seed and payload length as the capacity check. Require the

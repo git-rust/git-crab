@@ -86,14 +86,14 @@ def project_exports(data):
 
 
 def register_id(seen, value):
-    ledger.require(type(value) is int and 0 < value < 2**63 and value not in seen, "wrong or repeated rule ID")
+    ledger.require(type(value) is int and 0 < value < 2**63 and value not in seen, "wrong or repeated ID")
     seen.add(value)
 
 
 def protected_branches(ce, files, pins):
     rules = set()
     levels = {"push_access_levels": set(), "merge_access_levels": set()}
-    profiles = []
+    profiles = {}
     for name in sorted(files):
         data = read(ce, name, small=True)
         ledger.require(ledger.digest(data) == pins["ce/" + name] and (not data or data.endswith(b"\n")),
@@ -122,10 +122,62 @@ def protected_branches(ce, files, pins):
                                and type(level["access_level"]) is int and level["access_level"] == 40
                                and all(level[k] is None for k in ("user_id", "group_id", "deploy_key_id")),
                                "unexpected branch access")
-        profiles.append(sorted(branches))
-    ledger.require(sorted(profiles) == [[], ["feature-02", "main"], ["main"], ["main"]],
+        profiles[project] = sorted(branches)
+    ledger.require(sorted(profiles.values()) == [[], ["feature-02", "main"], ["main"], ["main"]],
                    "wrong round A branch coverage")
-    return len(rules)
+    return len(rules), profiles
+
+
+def access_exports(ce, pins, profiles):
+    """Reconcile personal owners, E7 roles and effective access before cloning."""
+    def contents(name):
+        data = read(ce, name, required=True, small=True)
+        ledger.require(ledger.digest(data) == pins["ce/" + name] and data.endswith(b"\n"), "invalid access export")
+        return data
+
+    users = {}
+    ids = set()
+    for line in contents("accounts")[:-1].split(b"\n"):
+        user = ledger.decode(line)
+        ledger.fields(user, "id username name state user_type external verified_primary_email profile".split())
+        register_id(ids, user["id"])
+        match = re.fullmatch(r"[A-Za-z0-9_]*(owner|developer|reporter|outsider)", user["username"])
+        ledger.require(match and match[1] not in users and user["state"] == "active"
+                       and type(user["user_type"]) is int and user["user_type"] == 0 and user["external"] is False
+                       and user["verified_primary_email"] is None, "invalid round A account")
+        users[match[1]] = user
+    ledger.require(len(users) == 4, "missing fixture account")
+
+    direct = {}
+    seen = set()
+    for line in contents("members")[:-1].split(b"\n"):
+        row = ledger.decode(line)
+        ledger.fields(row, ("id source_id source_type user_id access_level state expires_at created_at "
+                      "forge_import_restricted").split())
+        register_id(seen, row["id"])
+        key = row["source_id"], row["user_id"]
+        ledger.require(all(type(row[name]) is int for name in ("source_id", "user_id", "access_level", "state"))
+                       and key not in direct and row["source_type"] == "Project" and row["expires_at"] is None
+                       and row["state"] == 0 and row["forge_import_restricted"] is False, "invalid direct membership")
+        direct[key] = row["access_level"]
+
+    expected = {}
+    grants = []
+    shared = set()
+    for pid, branches in profiles.items():
+        roles = {"owner": 50}
+        if (pid, users["developer"]["id"]) in direct:
+            shared.add(tuple(branches))
+            roles.update(developer=30, reporter=20)
+        for role, level in roles.items():
+            user = users[role]
+            expected[pid, user["id"]] = level
+            grants.append((pid, user["username"], level))
+    ledger.require(len(expected) == 8 and shared == {("feature-02", "main"), ("main",)}
+                   and direct == expected, "unexpected project grant matrix")
+    exported = "".join(f"{pid}\t{user}\t{level}\n" for pid, user, level in sorted(grants))
+    ledger.require(contents("grants") == exported.encode("ascii"), "stale effective access")
+    return dict(accounts=len(users), direct_memberships=len(direct), effective_grants=len(grants))
 
 
 def lfs_receipt(raw):
@@ -188,8 +240,9 @@ def storage(root, pins, oid):
         exported = read(ce, "lfs", small=True, required=True)
         ledger.require(ledger.digest(exported) == pins["ce/lfs"]
                        and exported == f"{oid}\t{LFS_SIZE}\n".encode(), "different LFS export")
-        count = protected_branches(ce, branches, pins)
-        for name in files - branches - {"repositories", "lfs"}:
+        count, profiles = protected_branches(ce, branches, pins)
+        access = access_exports(ce, pins, profiles)
+        for name in files - branches - {"repositories", "lfs", "accounts", "members", "grants"}:
             ledger.require(read(ce, name) == pins["ce/" + name], "wrong export")
         for name in FENCE:
             ledger.require(read(fence, name.split("/")[1], required=True) == pins[name], "wrong fence")
@@ -202,7 +255,7 @@ def storage(root, pins, oid):
                         lfs_member(stream, name, oid)
                     except (tarfile.TarError, OverflowError, RecursionError) as error:
                         raise ValueError("invalid checkpoint archive") from error
-        return count
+        return count, access
 
 
 def verify(checkpoint, e8, source, binary, driver, attempt):
@@ -223,9 +276,9 @@ def verify(checkpoint, e8, source, binary, driver, attempt):
         ledger.require({p for p in os.listdir(direct) if p.endswith(".sql")} == sql.keys(), "extra SQL")
         for name, expected in sql.items():
             ledger.require(read(direct, name, required=True) == expected, "wrong dump")
-        branches = storage(folder, pins, lfs_receipt(raw))
+        branches, access = storage(folder, pins, lfs_receipt(raw))
     return dict(version=1, e8_receipt=e8[1], storage_files=len(pins), sql_files=len(sql), inputs_match=True,
-                lfs_bytes_per_origin=LFS_SIZE, lfs_origins_verified=2, protected_branches=branches,
+                lfs_bytes_per_origin=LFS_SIZE, lfs_origins_verified=2, protected_branches=branches, **access,
                 conversion_verified=False, behavioral_passes=0, release=False)
 
 
