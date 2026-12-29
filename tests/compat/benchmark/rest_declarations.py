@@ -14,13 +14,40 @@ MOUNT = "lib/api/api.rb"
 VERBS = {"get", "post", "put", "patch", "delete", "head"}
 
 
+def pathless_verb(call):
+    """Recognize a bare Grape verb or one with only static metadata."""
+    match call:
+        case ["method_add_arg", ["fcall", ["@ident", verb, [line, _]]], []] if verb in VERBS:
+            return line, verb.upper()
+        case ["command", ["@ident", verb, [line, _]], ["args_add_block", [["bare_assoc_hash", pairs]], False]] if verb in VERBS:
+            allowed = {"urgency:", "feature_category:"}
+            if not pairs:
+                return None
+            for pair in pairs:
+                match pair:
+                    case ["assoc_new", ["@label", key, _],
+                          ["symbol_literal", ["symbol", ["@ident", _, _]]]] if key in allowed:
+                        allowed.remove(key)
+                    case _:
+                        return None
+            return line, verb.upper()
+        case _:
+            return None
+
+
 def methods(statements, prefix=""):
     for node in statements:
-        if node[0] != "method_add_block" or node[1][0] != "command" or node[2][0] != "do_block":
+        if node[0] != "method_add_block" or node[2][0] != "do_block" or node[2][2][0] != "bodystmt":
+            continue
+        if prefix and (implicit := pathless_verb(node[1])):
+            line, verb = implicit
+            yield line, verb + " " + prefix
+            continue
+        if node[1][0] != "command":
             continue
         _, ident, args = node[1]
         name = ident[1]
-        if args[0] != "args_add_block" or not args[1] or node[2][2][0] != "bodystmt":
+        if args[0] != "args_add_block" or not args[1]:
             continue
         value = args[1][0]
         if value[0] == "symbol_literal" and value[1][0] == "symbol" and value[1][1][0] == "@ident":

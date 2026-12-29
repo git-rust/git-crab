@@ -80,6 +80,34 @@ class Inventory(unittest.TestCase):
         self.assertEqual([key for _, key, _ in ce.declarations("lib/api/items.rb", code)],
                          ["validates mutually_exclusive:", "validates exactly_one_of:"])
 
+    def test_pathless_grape_declarations_are_individually_addressable(self):
+        code = b"""  get do # list
+post urgency: :low do
+  get do
+head do
+get ':id', urgency: :low do
+put format: :json, requirements: ::API::JSON_FORMAT_SUFFIX_REQUIREMENT do"""
+        self.assertEqual(list(ce.declarations("lib/api/items.rb", code)), [
+            ("api_route", "get do", 1),
+            ("api_route", "post urgency: :low do", 2),
+            ("api_route", "get do", 3),
+            ("api_route", "head do", 4),
+            ("api_route", "get ':id'", 5),
+            ("api_route", "put format: :json, requirements: ::API::JSON_FORMAT_SUFFIX_REQUIREMENT do", 6),
+        ])
+        self.assertFalse(list(ce.declarations("app/services/http.rb", code)))
+
+    def test_pathless_grape_hints_require_the_block_boundary(self):
+        code = b"""get double
+get domain do
+post do_something
+delete do; dynamic; end
+put feature_category: :thing
+patch do |args|
+head # do
+# get do"""
+        self.assertFalse(list(ce.declarations("lib/api/items.rb", code)))
+
     def test_unknown_flag_is_unresolved(self):
         code = b"name: unseen\ntype: new_kind\ndefault_enabled: false\n"
         self.assertEqual(ce.flag(code)["review"], "unknown_flag")
