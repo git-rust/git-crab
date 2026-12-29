@@ -85,12 +85,15 @@ def completed(args, raw, owner, facts, clusters):
         legs, passed = driver.review(args, Path(directory), results, ledger.decode(raw["db_swap/diff.json"]),
                                      ledger.digest(raw["db_swap/compat_report.md"]), facts["clients"])
     ledger.require(all(legs[k]["startup"] != "blocked" for k in ("B", "C")), "missing exchange leg")
-    # Only the independently checked cluster identifier may vary between runs.
     for item in runtime.values():
         cluster = item["postgres"].pop("cluster_sha256")
         ledger.require(cluster not in clusters, "reused origin database")
         clusters.add(cluster)
-    return dict(exit=int(not passed), legs=legs, blockers=[], container="stopped"), ledger.digest(ledger.encode(runtime))
+    # review() checked every age. Preserve the sample separately from the configuration.
+    sample = runtime["rust"]["workers"]
+    runtime["rust"]["workers"] = dict(enabled={q: age is not None for q, age in sample["heartbeats"].items()})
+    status = dict(exit=int(not passed), legs=legs, blockers=[], container="stopped")
+    return status, ledger.digest(ledger.encode(runtime)), ledger.digest(ledger.encode(sample))
 
 
 def check(args):
@@ -98,7 +101,7 @@ def check(args):
     ledger.hexadecimal(args.binary_sha256)
     ledger.require(args.samples >= 4 and args.samples % 4 == 0, "invalid samples")
     identities, labels, cids, ports, metadata, runtimes = (set() for _ in range(6))
-    runs, clusters = [], set()
+    runs, worker_digests, clusters = [], [], set()
     for source, interrupted in ((args.first, False), (args.second, False), (args.interrupted, True)):
         raw = capture(source, interrupted, identities)
         facts = preflight(args, raw)
@@ -115,8 +118,9 @@ def check(args):
             expected = dict(interruption, legs={},
                             blockers=["container_stopped_before_ready", "incomplete_evidence", "interrupted"])
         else:
-            expected, runtime = completed(args, raw, owner, facts, clusters)
+            expected, runtime, worker_digest = completed(args, raw, owner, facts, clusters)
             runtimes.add(runtime)
+            worker_digests.append(worker_digest)
             runs.append(expected)
         ledger.require(stop == expected["container"] and ledger.encode(status) == ledger.encode(expected),
                        "inconsistent shutdown")
@@ -124,7 +128,7 @@ def check(args):
     ledger.require(len(metadata) == len(runtimes) == 1, "different environments")
     return dict(kind="lab_isolation", candidate=args.candidate, samples=args.samples, behavioral_passes=0,
                 completed=runs, interrupted=interruption,
-                preflight_sha256=metadata.pop(), runtime_sha256=runtimes.pop(),
+                preflight_sha256=metadata.pop(), runtime_sha256=runtimes.pop(), worker_samples_sha256=worker_digests,
                 receipts=[args.first[1], args.second[1], args.interrupted[1]])
 
 

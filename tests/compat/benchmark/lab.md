@@ -150,6 +150,10 @@ a GitCrab queue in its starting state can trigger another sample.
   successful cycle within the grace period of each queue in
   `src/health/workers.rs`. Only registry cleanup can be disabled. Reject
   errors, truncation, paused workers, stale clocks and missing queues.
+  A starting queue must have no previous success, zero cycle errors and
+  an untruncated sample. Check every other queue and the sample and lease
+  ages before retrying. An error during startup stops provisioning even
+  if a subsequent response would be healthy.
 
 The offline review requires both `runtime.workers` summaries. It rechecks
 capacity and heartbeat ages at capture time. Registration and successful

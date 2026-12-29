@@ -503,12 +503,12 @@ compat.benchmark.test_snapshot_pg	tests/compat/benchmark/test_snapshot_pg.py	man
 compat.benchmark.test_lab_driver	tests/compat/benchmark/test_lab_driver.py	pr	58	database-exchange	fixture	python	-	-
 compat.benchmark.lab_isolation	tests/compat/benchmark/lab_isolation.py	manual	1	database-exchange	files	python	-	--help
 compat.benchmark.lab_build	tests/compat/benchmark/lab_build.py	manual	1	database-exchange	files	python	-	--help
-compat.benchmark.test_lab_isolation	tests/compat/benchmark/test_lab_isolation.py	pr	21	database-exchange	fixture	python	-	-
+compat.benchmark.test_lab_isolation	tests/compat/benchmark/test_lab_isolation.py	pr	23	database-exchange	fixture	python	-	-
 compat.benchmark.test_lab_build	tests/compat/benchmark/test_lab_build.py	pr	10	database-exchange	fixture	python	-	-
 compat.benchmark.seed	tests/compat/benchmark/seed.py	manual	1	database-exchange	files	python	-	--help
 compat.benchmark.test_seed	tests/compat/benchmark/test_seed.py	pr	6	database-exchange	fixture	python	-	-
 compat.db_swap.runtime_probe	tests/compat/db_swap/runtime_probe.py	helper	0	database-exchange	fixture	python	compat.db_swap.bench	-
-compat.db_swap.test_runtime_probe	tests/compat/db_swap/test_runtime_probe.py	pr	26	database-exchange	fixture	python	-	-
+compat.db_swap.test_runtime_probe	tests/compat/db_swap/test_runtime_probe.py	pr	29	database-exchange	fixture	python	-	-
 compat.db_swap.lab	tests/compat/db_swap/lab.py	helper	0	database-exchange	fixture	python	compat.db_swap.bench	-
 compat.db_swap.regression	tests/compat/db_swap/regression.py	manual	1	database-exchange	files	python	-	<before> <after>
 compat.db_swap.scope	tests/compat/db_swap/scope.py	manual	1	database-exchange	files	python	-	<results.json>

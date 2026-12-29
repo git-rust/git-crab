@@ -114,6 +114,35 @@ class Isolation(fixture.Laboratory):
         self.assertNotIn("b"*64, json.dumps(result))
         self.popen.assert_not_called()
 
+    def test_healthy_worker_ages_vary_without_changing_the_runtime_configuration(self):
+        before = self.audit(0)
+        root = self.roots[1]
+        path = root / "db_swap/results.json"
+        raw = ledger.decode(path.read_bytes())
+        workers = raw["runs"]["rust"]["runtime"]["workers"]
+        workers.update(sample_age=5, lease_age=30)
+        workers["heartbeats"]["mail"] = 60
+        path.write_bytes(ledger.encode(raw))
+        self.audit()
+        self.args_cli[self.hashes[1]] = receipt(root)
+        result = self.audit(0)
+        self.assertEqual(result["runtime_sha256"], before["runtime_sha256"])
+        self.assertEqual(result["worker_samples_sha256"],
+                         [before["worker_samples_sha256"][0], ledger.digest(ledger.encode(workers))])
+        self.assertNotEqual(result["worker_samples_sha256"], before["worker_samples_sha256"])
+        self.assertEqual(result["interrupted"], before["interrupted"])
+
+    def test_each_worker_sample_and_enabled_queues_still_matter(self):
+        for index in (0, 1):
+            for edit in (dict(sample_age=6), dict(lease_age=31), dict(sample_age=False)):
+                self.alter(index, "db_swap/results.json",
+                           lambda raw: raw["runs"]["rust"]["runtime"]["workers"].update(edit))
+            for edit in (dict(mail=61), dict(mail=True), dict(mail=None), dict(registry_cleanup=None)):
+                self.alter(index, "db_swap/results.json",
+                           lambda raw: raw["runs"]["rust"]["runtime"]["workers"]["heartbeats"].update(edit))
+            self.alter(index, "db_swap/results.json",
+                       lambda raw: raw["runs"]["ce"]["runtime"]["workers"].update(concurrency=5))
+
     def test_optional_build_pin_binds_all_three_preflights(self):
         self.args_cli.extend(["--build-receipt", "8"*64])
         self.audit()
