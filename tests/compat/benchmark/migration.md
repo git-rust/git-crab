@@ -135,3 +135,67 @@ in the alternate storage. Both must fail.
 
 The separate [manifest and dry-run checks](migration_manifest.md) add a restricted
 historical author, overlapping numeric identities and explicit planner refusals.
+
+## Portable issue round trip
+
+[Export a private project and import it on a clean receiver](migration_roundtrip.py).
+This D06 case covers GitCrab's portable 0.2.4 archive and native CLI,
+independently of CE, E8 and the interrupted coordinator. Use the same
+short private scratch and independently approved executable as above.
+The diagnostic starts two disposable PostgreSQL 17 clusters in succession.
+Both GitCrab processes bind to loopback. It accepts no address, credentials,
+input archive or database settings.
+
+```bash
+umask 077
+python3 -B scripts/compat.py run compat.benchmark.test_migration_roundtrip --timeout 90
+driver=tests/compat/benchmark/migration_roundtrip.py
+args=(--binary "$FORGE_BIN" --binary-sha256 "$APPROVED_BINARY_SHA256" --candidate "$CANDIDATE_SHA")
+python3 -B "$driver" "${args[@]}"
+python3 -B "$driver" "${args[@]}" --counterexample wrong_author
+python3 -B "$driver" "${args[@]}" --counterexample wrong_link
+```
+
+The sender provides two Git commits on two branches. The owner and one
+Developer open one issue each through REST. They comment on each other's
+issues in reverse order. The driver downloads the [actual export](../../../src/v4/portable/archive.rs),
+checks the project and IID counter, and bounds the archive entries. It
+compares [the issue rows](../../../src/v4/portable/issues.sql) and member
+record with API reads and the sender's SQL rows. It retains only the selected
+files for the next import. The sender shuts down before the receiver starts.
+
+The receiver creates the accounts in reverse order and uses the sender's
+account mapping. It imports the downloaded Git bundle after a dry run,
+then imports project members and issues twice from the unchanged NDJSON.
+Both user IDs and both note IDs must change. The driver checks the original
+project ID and issue IIDs, note parents, receipt targets, timestamps, role,
+visibility and author identities. It verifies both Git tips and file bytes.
+The five CI and delivery tables checked by the
+[boundary audit](migration_boundaries.py) must stay empty on the receiver
+at each observation.
+
+The receiver exports the project again. The comparison converts native IDs
+back to the sender's identity space and checks each issue, note and grant
+separately. Each note digest covers its own author and actual parent.
+A [strict audit](../../../docs/migration.md#check-that-nothing-was-lost)
+with an independently built manifest must agree on every record. The
+membership outcome carries only a target ID, so the two exports provide
+the independent membership content check.
+
+* Exit 0 requires five restored records, unchanged import counts and a
+  passing strict audit. Keep the executable, candidate, driver, manifest,
+  Git refs and both archive digest pins with the private build record.
+* Each counterexample must exit 1 with `exact=false`, `unchanged_counts=true`,
+  `strict_audit_passed=false` and exactly two changed notes. Both require
+  a successful strict audit before the fault. The driver then swaps either
+  the two commenters or the two parent links in the disposable receiver.
+  In the first case, numeric author IDs can match the sender even though
+  they identify different people. Check the structured result. Exit 1
+  with `unverified_observation` does not confirm the intended failure.
+* Exit 2 indicates invalid data or a lab failure. Raw CLI details, tokens,
+  usernames, comments and archives stay private.
+
+No project feature settings, account credentials or other relations are
+re-imported here. Archive timestamps can vary across runs. The comparison
+is per object within each run. This case grants zero behavioral passes
+and leaves other portable formats and live CE comparison outstanding.
