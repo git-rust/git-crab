@@ -14,4 +14,8 @@ for (const [key, document] of Object.entries(documents)) {
   const [field] = op.selectionSet.selections;
   assert.equal(reference.getRootType(op.operation).name + '.' + field.name.value, key);
   assert.equal(gql.validate(reference, ast).length, 0, 'Invalid generated root probe ' + key);
+  for (const variables of document.examples ?? []) {
+    const result = gql.getVariableValues(reference, op.variableDefinitions, variables);
+    assert.deepEqual(result.coerced, variables, 'Invalid variables for ' + key);
+  }
 }
