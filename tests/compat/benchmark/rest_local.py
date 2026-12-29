@@ -20,6 +20,7 @@ import rest_milestones as milestones
 import rest_boards as boards
 import rest_integrations as integrations
 import rest_variables as variables
+import rest_snippets as snippets
 import rest_schedules as schedules
 import rest_branches as adapter
 import rest_client as client
@@ -252,6 +253,8 @@ def resource_reader(origin, credentials, users, contract):
     project = api(origin, owner, "/projects", dict(name="sample", path="sample", namespace_id=gid,
                   visibility="private", initialize_with_readme=contract in (milestones, schedules), auto_devops_enabled=False, **options))
     ids = dict(group=gid, project=project["id"])
+    if contract is snippets:
+        ids.update({role: users[role] for role in snippets.USERS})
     if contract is schedules:
         ids["owner"] = users["owner"]
     require(all(type(value) is int and value > 0 for value in ids.values()))
@@ -284,9 +287,10 @@ def resource_reader(origin, credentials, users, contract):
 
 def diagnostic(output, binary, *, tag_pages=False, unsigned=False, file_head=False,
                commit_statuses=False, markdown_uploads=False, group_uploads=False, badge_scope=False, label_scope=False,
-               milestone_scope=False, board_scope=False, schedule_scope=False, integration_scope=False, variable_scope=False):
+               milestone_scope=False, board_scope=False, schedule_scope=False, integration_scope=False,
+               variable_scope=False, snippet_scope=False):
     require(sum((tag_pages, unsigned, file_head, commit_statuses, markdown_uploads, group_uploads, badge_scope,
-                 label_scope, milestone_scope, board_scope, schedule_scope, integration_scope, variable_scope)) <= 1)
+                 label_scope, milestone_scope, board_scope, schedule_scope, integration_scope, variable_scope, snippet_scope)) <= 1)
     reader = files.read if file_head else refs.read if unsigned else tags.read if tag_pages else read
     tag_pages = tag_pages or unsigned
     env = {k: os.environ[k] for k in ("PATH", "LD_LIBRARY_PATH", "PGSHAREDIR") if k in os.environ}
@@ -299,9 +303,9 @@ def diagnostic(output, binary, *, tag_pages=False, unsigned=False, file_head=Fal
         source.mkdir(mode=0o700)
         env.update(HOME=work, TMPDIR=work, TZ="UTC", LC_ALL="C", FORGE_GRAVATAR_ENABLED="false",
                    GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
-        if board_scope:
+        if board_scope or snippet_scope:
             # Keep advertised clone URLs stable. The actual loopback SSH listener still uses port 0.
-            env["FORGE_SSH_PUBLIC_PORT"] = boards.PUBLIC_SSH
+            env["FORGE_SSH_PUBLIC_PORT"] = snippets.PUBLIC_SSH if snippet_scope else boards.PUBLIC_SSH
         with smoke.cluster(root, env) as dsn:
             env["DATABASE_URL"] = dsn
             output["stage"] = "accounts"
@@ -312,7 +316,8 @@ def diagnostic(output, binary, *, tag_pages=False, unsigned=False, file_head=Fal
                 require(token and token not in credentials.values())
                 smoke.run(binary, "grant-instance-admin", variables.OPERATOR, env=env)
                 credentials["admin"] = token
-            choices = ((variable_scope, variables), (integration_scope, integrations), (schedule_scope, schedules),
+            choices = ((snippet_scope, snippets), (variable_scope, variables), (integration_scope, integrations),
+                       (schedule_scope, schedules),
                        (board_scope, boards), (milestone_scope, milestones), (label_scope, labels), (badge_scope, badges))
             resource = next((module for selected, module in choices if selected), None)
             if resource in (labels, milestones, boards):
@@ -366,6 +371,7 @@ def main():
     parser.add_argument("--source-sha", required=True)
     parser.add_argument("--binary-sha256", required=True)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--snippet-files", action="store_true", help="check personal and project snippets")
     mode.add_argument("--ci-variables", action="store_true", help="check scoped CI variable lifecycles")
     mode.add_argument("--task-integrations", action="store_true", help="check task integrations and legacy service aliases")
     mode.add_argument("--schedules", action="store_true", help="check inactive pipeline schedules")
@@ -388,7 +394,9 @@ def main():
     output = dict(format_version=1, request_plan_sha256=request_plan_sha256(),
                   mode="single_engine", stage="pins", outcome="blocked", routes=list(plan.ROUTES),
                   ce_sha=ledger.CE, paired=False, behavioral_passes=0, blocked_legs=list(ledger.LEGS))
-    if args.ci_variables:
+    if args.snippet_files:
+        output.update(request_plan_sha256=snippets.digest(), mode=snippets.MODE, routes=list(snippets.ROUTES))
+    elif args.ci_variables:
         output.update(request_plan_sha256=variables.digest(), mode=variables.MODE, routes=list(variables.ROUTES))
     elif args.task_integrations:
         output.update(request_plan_sha256=integrations.digest(), mode=integrations.MODE, routes=list(integrations.ROUTES))
@@ -435,7 +443,9 @@ def main():
             files.check_ce(args.ce_source)
         if args.commit_statuses:
             statuses.check_ce(args.ce_source)
-        if args.ci_variables:
+        if args.snippet_files:
+            snippets.check_ce(args.ce_source)
+        elif args.ci_variables:
             variables.check_ce(args.ce_source)
         elif args.task_integrations:
             integrations.check_ce(args.ce_source)
@@ -456,7 +466,7 @@ def main():
                    markdown_uploads=args.markdown_uploads, group_uploads=args.group_uploads, badge_scope=args.badges,
                    label_scope=args.labels, milestone_scope=args.milestones, board_scope=args.boards,
                    schedule_scope=args.schedules, integration_scope=args.task_integrations,
-                   variable_scope=args.ci_variables)
+                   variable_scope=args.ci_variables, snippet_scope=args.snippet_files)
     except Exception as error:
         # Keep command lines, server logs, URLs and HTTP bodies in the disposable workspace.
         output["fault"] = type(error).__name__
