@@ -1,4 +1,4 @@
-"""Rehearse one synthetic tag pipeline without executing any runner script."""
+"""Preview a full CE project and replay its completed tag without running job scripts."""
 from datetime import datetime, timedelta, timezone
 import gzip
 from hashlib import sha256
@@ -13,6 +13,7 @@ import tempfile
 from urllib.request import Request
 from zipfile import ZipFile
 
+import ce_ci_inventory
 from ce_import import ROOT, BINARY, digest, stage
 from ce_lab import VERSION, disposable, require, run
 from ce_review_control import matches_id, same_payload
@@ -107,15 +108,18 @@ def check_source_jobs(api, source, *, deleted=False, trace=None):
     return trace
 
 
-def capture_variables(directory, api, source):
-    # This tag was created without pipeline variables. A missing CE file can
-    # return 404, which provides no evidence that the original set was empty.
-    route = f"/projects/{source['project_id']}/pipelines/{source['id']}/variables"
-    require(api(route, expected=200) == [])
-    row = {key: source[key] for key in ("project_id", "partition_id", "sha")}
+def capture_variables(directory, api, *sources):
+    # No pipeline variables were supplied. A failed request cannot prove an empty snapshot.
+    require(sources)
+    snapshots = []
+    for source in sources:
+        route = f"/projects/{source['project_id']}/pipelines/{source['id']}/variables"
+        require(api(route, expected=200) == [])
+        row = {key: source[key] for key in ("project_id", "partition_id", "sha")}
+        snapshots.append(dict(row, pipeline_id=source["id"], variables=[]))
     fd = os.open(directory / "variables.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w") as output:
-        json.dump([dict(row, pipeline_id=source["id"], variables=[])], output)
+        json.dump(snapshots, output)
 
 
 def preflight_counts(job, codes):
@@ -307,6 +311,9 @@ proof:
 """
     if with_junit:
         config += "    reports:\n      junit: junit.xml\n"
+        config += ce_ci_inventory.BRIDGE
+        files_to_commit = [*files_to_commit, dict(action="create", file_path="inventory-child.yml",
+                                                   content="child:\n  script: ['exit 1']\n")]
     commit = api(scope + "/repository/commits", "POST", {"branch": project["default_branch"],
                  "commit_message": "Synthetic tag configuration",
                  "actions": [{"action": "create", "file_path": ".gitlab-ci.yml", "content": config},
@@ -399,6 +406,7 @@ proof:
             require(sha.decode().strip() == expected)
         smoke.git(env, "bundle", "create", directory / "project.bundle", "--all", cwd=repository)
         if with_junit:
+            ce_ci_inventory.capture(directory, api, cid, source, capture_variables)
             # Delete only after the isolated checkpoint and its files have been captured.
             api(archive_path, method="DELETE", expected=204)
             check_deleted(api, link)
@@ -410,11 +418,20 @@ proof:
         provision(f"/runners/{runner['id']}", "DELETE", expected=204)
 
 
-def target(directory, env, source, archive_id, archive):
+def target(directory, env, source, archive_id, archive, *, full_project=False):
     from ci_migration_drain import smoke, wire
 
     def cli(*args, check=True):
         return smoke.run(BINARY, *args, env=env, check=check)
+
+    def state():
+        query = ("SELECT (SELECT count(*) FROM ci_pipelines), (SELECT count(*) FROM ci_jobs), "
+                 "(SELECT count(*) FROM ci_job_artifacts), (SELECT count(*) FROM gitlab_ci_pipeline_imports), "
+                 "(SELECT count(*) FROM pipeline_webhook_deliveries), "
+                 "(SELECT ROW(last_value, is_called) FROM ci_pipelines_id_seq), "
+                 "(SELECT ROW(last_value, is_called) FROM ci_jobs_id_seq)")
+        return smoke.run("psql", env["DATABASE_URL"], "-XqAt", "-v", "ON_ERROR_STOP=1",
+                         "-c", query, env=env).stdout
 
     def check_work(imported):
         # This isolated tag has no schedule. Check both queues and durable effects
@@ -530,15 +547,23 @@ def target(directory, env, source, archive_id, archive):
                 plan = json.loads(cli(*repo, "--dry-run").stdout)
                 cli(*repo, "--expect-snapshot", plan["snapshot_sha256"])
                 check_work(0)
+                before = state() if full_project else None
                 failed = cli(*history, "--preflight", check=False)
                 missing, = (f for f in job["artifacts"] if f["type"] == 1)
                 require(missing["id"] == archive_id)
                 check_preflight(json.loads(failed.stdout), failed.returncode, missing, counts)
+                if full_project:
+                    require(state() == before)
                 check_work(0)
                 (files / f"{archive_id}.bin").write_bytes(archive)
                 check_preflight(json.loads(cli(*history, "--preflight").stdout), 0, None, counts)
                 check_work(0)
                 stage("gitcrab.preflight", 2)
+                if full_project:
+                    require(state() == before)
+                    counts["project"] = ce_ci_inventory.preview(directory, history, cli, state, counts)
+                    check_work(0)
+                    stage("gitcrab.project-preflight", 3)
                 receipt(source, json.loads(cli(*history).stdout), "imported")
             else:
                 cli("restore", "--source", backup, "--repos", repos)
@@ -581,7 +606,7 @@ def exercise():
                "GIT_TERMINAL_PROMPT": "0", "LANG": "C.UTF-8"}
         with disposable(peer=True, project_runner=True, with_container=True) as (private, cid):
             source, archive_id, archive = capture(Path(work), private, cid, env, with_junit=True)
-        counts = target(Path(work), env, source, archive_id, archive)
+        counts = target(Path(work), env, source, archive_id, archive, full_project=True)
     require(digest() == binary and run("git", "rev-parse", "HEAD").strip() == revision
             and not run("git", "status", "--porcelain"))
     print(json.dumps({"ce": VERSION[0], "revision": VERSION[1], "candidate": revision, "binary_sha256": binary,
@@ -592,7 +617,7 @@ def exercise():
                       "unarchived_traces": counts.get("unarchived_traces", 0),
                       "locked_artifacts": counts.get("locked_artifacts", 0),
                       "unlocked_artifacts": counts.get("unlocked_artifacts", 0),
-                      "additional_jobs": 0, "deliveries": 0}))
+                      "full_project": counts["project"], "additional_jobs": 0, "deliveries": 0}))
 
 
 if __name__ == "__main__":

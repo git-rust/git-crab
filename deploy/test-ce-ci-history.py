@@ -53,6 +53,119 @@ def junit_fixture():
     return source
 
 
+class ProjectInventory(unittest.TestCase):
+    def setUp(self):
+        self.home = tempfile.TemporaryDirectory()
+        self.addCleanup(self.home.cleanup)
+        self.directory = Path(self.home.name)
+        self.completed = junit_fixture()
+        self.completed["jobs"][0]["unarchived_trace"] = {"job_id": 10}
+        self.export = deepcopy(self.completed)
+        self.export["jobs"][0].pop("unarchived_trace")
+        self.pending = dict(project_id=8, partition_id=100, id=12, iid=3, tag=True, sha="a"*40,
+                            ref="inventory-only", status="pending", finished_at=None, jobs=[
+                                dict(type="Ci::Build", id=21, status="pending", artifacts=[]),
+                                dict(type="Ci::Bridge", id=22, status="manual", artifacts=[])])
+        self.rows = [self.export, self.pending]
+        self.counts = dict(pipelines=1, jobs=1, new_pipelines=1, artifacts=2, variable_snapshots=1,
+                           unarchived_traces=1, locked_artifacts=2)
+        self.full = self.counts | dict(pipelines=2, jobs=3, bridges=1, variable_snapshots=2)
+        self.reasons = dict(invalid_pipeline_record=1, nonterminal_pipeline=1, unsupported_job_state=2,
+                            missing_or_unexpected_bridge_definition=1)
+
+    def test_incomplete_project_requires_both_variables_calls_before_publishing(self):
+        for fault in (None, {}, [{"key": "omitted", "value": "hidden"}]):
+            with self.subTest(fault=type(fault)), self.assertRaises(ValueError):
+                history.capture_variables(self.directory, Mock(side_effect=[[], fault]), *self.rows)
+            self.assertFalse((self.directory / "variables.json").exists())
+        api = Mock(side_effect=[[], []])
+        history.capture_variables(self.directory, api, *self.rows)
+        self.assertEqual([c.args[0] for c in api.call_args_list],
+                         [f"/projects/8/pipelines/{n}/variables" for n in (11, 12)])
+        output = self.directory / "variables.json"
+        self.assertEqual(output.stat().st_mode & 0o777, 0o600)
+        self.assertEqual([r["pipeline_id"] for r in json.loads(output.read_text())], [11, 12])
+
+    def test_capture_waits_for_manual_bridge_and_rejects_source_drift(self):
+        from ce_ci_inventory import capture
+
+        def wait(read, description):
+            return read() or read()
+
+        raw = "".join(json.dumps(row) + "\n" for row in self.rows)
+        for drift in (True, False):
+            root = self.directory / str(drift)
+            root.mkdir()
+            api = Mock(side_effect=[{}, [{"id": 12}], {"status": "pending"},
+                                    [{"id": 21, "status": "pending"}], [{"id": 22, "status": "created"}],
+                                    [{"id": 22, "status": "manual", "downstream_pipeline": None}], [], []])
+            reads = [raw, "{}", raw.replace("manual", "pending") if drift else raw]
+            with patch.dict(sys.modules, {"ci_deployments": SimpleNamespace(wait_for=wait)}), \
+                    patch("ce_ci_inventory.run", side_effect=reads) as query, patch("ce_import.stage"), \
+                    self.assertRaises(ValueError) if drift else nullcontext():
+                capture(root, api, "private", self.completed, history.capture_variables)
+            self.assertEqual(query.call_count, 3)
+            for attempt, script in zip(query.call_args_list, ("project-ci-history", "ci-inventory", "project-ci-history")):
+                self.assertNotIn("pipeline_id=", " ".join(attempt.args))
+                self.assertEqual(attempt.kwargs["data"], (history.ROOT / f"scripts/export-{script}.sql").read_bytes())
+            output = root / "full/ci.ndjson"
+            self.assertEqual(output.exists(), not drift)
+            if not drift:
+                self.assertEqual([json.loads(r) for r in output.read_text().splitlines()], [self.completed, self.pending])
+
+    def test_changed_pipeline_identity_or_job_rejected_even_when_counts_match(self):
+        from ce_ci_inventory import reconcile
+
+        def check(rows):
+            return reconcile(self.completed, rows, 12, 21, 22)
+        check(self.rows)
+        for key, value in (("id", 11), ("tag", False), ("sha", "b"*40), ("project_id", 9),
+                           ("finished_at", "2026-01-03T20:00:00Z")):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                check([self.export, self.pending | {key: value}])
+        for index, key, value in ((0, "id", 21.0), (0, "status", "running"), (0, "artifacts", [{}]),
+                                  (1, "id", 21), (1, "type", "Ci::Build"), (1, "trigger", {})):
+            rows = deepcopy(self.rows)
+            rows[1]["jobs"][index][key] = value
+            with self.subTest(index=index, key=key), self.assertRaises(ValueError):
+                check(rows)
+        self.export["jobs"][0]["artifacts"][0]["locked"] = 1
+        with self.assertRaises(ValueError):
+            check(self.rows)
+
+    def test_full_project_controls_are_independent_and_read_only(self):
+        from ce_ci_inventory import preview
+        filtered = dict(pipeline_inventory_mismatch=1, build_inventory_mismatch=1, bridge_inventory_mismatch=1)
+        reports = [(self.full, self.reasons),
+                   (self.full | dict(variable_snapshots=1), self.reasons | dict(missing_variable_snapshot=1)),
+                   (self.counts, filtered)]
+
+        def invoke(entries, state):
+            def command(*args, **kwargs):
+                self.assertIn("--preflight", args)
+                self.assertFalse(kwargs["check"])
+                counts, blockers = entries.pop(0)
+                data = dict(passed=False, counts=counts, blockers=blockers)
+                return SimpleNamespace(returncode=1, stdout=json.dumps(data))
+            history_args = ["import-ci-history", "--source", self.directory / "ci.ndjson",
+                            "--variables-snapshot", self.directory / "variables.json",
+                            "--project-inventory", self.directory / "inventory.json"]
+            return preview(self.directory, history_args, command, state, self.counts)
+
+        self.assertEqual(invoke(list(reports), lambda: b"same")["rejected_jobs"], 2)
+        for field in ("pipelines", "artifacts", "locked_artifacts", "bridges", "jobs", "variable_snapshots"):
+            bad = deepcopy(reports)
+            bad[0][0][field] -= 1
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                invoke(bad, lambda: b"same")
+        bad = deepcopy(reports)
+        bad[0][1]["build_inventory_mismatch"] = 1
+        with self.assertRaises(ValueError):
+            invoke(bad, lambda: b"same")
+        with self.assertRaises(ValueError):
+            invoke(list(reports), Mock(side_effect=[b"same", b"changed"]))
+
+
 class Capture(unittest.TestCase):
     def stage(self, source, directory, body=b"sample"):
         return history.stage_files(source, directory, 8, "a" * 40, 10, body, history.TRACE)
