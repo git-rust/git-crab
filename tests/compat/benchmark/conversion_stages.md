@@ -154,3 +154,41 @@ Keep the directory private even after a failed or interrupted command.
 Only a verified `inputs` directory can serve as the copy of the pinned
 data. The original manifest, lab isolation, independent credentials,
 schema eligibility and converter checks are still required separately.
+
+### Check the round A account and SSH key import
+
+The copy check now requires the three regular account keys created by
+`tools/e7/git.sh` and exported by `e8_access_snapshot`. It verifies the
+developer, reporter and outsider against the four exported accounts.
+Each public key must have the title and comment for that run and role,
+the Ed25519 wire format and a distinct SHA-256 fingerprint matching the
+export. Reject expired or expiring keys, alternate usage, ineligible
+accounts, extra keys and keys for round B. An outsider can have a key
+without a grant on any project. Only counts appear in the result.
+
+For a separate native import diagnostic, use the pins above and a trusted
+build stored outside the capture. Check its digest independently before use.
+Set `TMPDIR` to a short private path outside the source tree with room for
+a new copy of the inputs, the executable and a fresh PostgreSQL 17 cluster.
+The candidate commit and migrations must be available in the checkout.
+
+```bash
+umask 077
+python3 -B tests/compat/benchmark/conversion_keys.py "${pins[@]}" \
+  --checkpoint "$FENCED_CAPTURE" --executable "$FORGE_BIN"
+python3 -B scripts/compat.py run compat.benchmark.test_conversion_keys --timeout 90
+```
+
+This command makes and verifies its own temporary clone, checks a private
+copy of the executable and initializes a native database on a private Unix
+socket. It checks the SQLx history before importing the four accounts.
+It invokes `import-ssh-keys` twice, reading the target independently after
+each call. It compares all source account and key IDs, usernames, public
+material without comments, titles, fingerprints, account eligibility and
+usage. Target key IDs must stay unchanged on retry. Finally it checks the
+source and clone again. It never reads client private keys or starts SSH.
+
+Exit 0 means this subset matched. Exit 2 means the inputs, lab or readback
+failed verification. No dump is loaded, no project is converted and no
+authentication is attempted. The full forward and reverse legs, application
+restart and converted round B remain independent.
