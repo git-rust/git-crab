@@ -411,3 +411,50 @@ accounts and paired behavior require additional checks.
 ```bash
 python3 -B scripts/compat.py run compat.benchmark.test_fixtures_bot --timeout 90
 ```
+
+## Reset one candidate shard on a private lab host
+
+Use the same disposable Linux, PostgreSQL 17 and Git prerequisites as the
+[repeat series](#repeat-local-content-and-access-checks). Reserve space for five
+clusters, a custom database dump and two additional repository copies.
+Use a short private TMPDIR and unset BASE_URL, DATABASE_URL and FORGE_REPOS.
+The command accepts a binary and its independently known SHA-256. It has
+no external server, backup or restore-target option.
+
+```bash
+umask 077
+tool=tests/compat/benchmark/fixtures_restore.py
+python3 -B "$tool" --binary "$BIN" --binary-sha256 "$DIGEST" \
+  --profile small --seed 35 > "$work/restore.json"
+python3 -B scripts/compat.py run compat.benchmark.test_fixtures_restore --timeout 90
+```
+
+Two independent GitCrab installations per shard exercise synthetic
+reference and candidate roles. After provisioning both shards the driver
+stops the candidate application on shard 0. It checks the original
+cluster and repository identities and the absence of other database
+clients. It keeps a database dump and a separate copy of repository
+files under private temporary storage. The receipt stays in memory.
+
+After restart the owner adds an issue and a branch. A Reporter must read
+both. The other three graphs must still match. With that application
+stopped again, the driver checks the checkpoint and copies it into a
+fifth, empty installation. Neither new object may be visible there.
+Fresh API reads check users, issue pages, direct and inherited access,
+commit history, file bytes and the fork. Only the target database
+identifier may change. Temporary credentials belong to the restored
+synthetic tenant. All five installations are discarded after the run.
+
+Keep the report checksum independently. To recheck comparisons and
+role differences offline, supply the same profile, seed and binary digest.
+
+```bash
+python3 -B "$tool" --verify "$work/restore.json" --sha256 "$RECEIPT" \
+  --binary-sha256 "$DIGEST" --profile small --seed 35
+```
+
+Exit 0 means the local controls and access matrix matched. Exit 1 retains
+access differences even when the reset preserved them exactly. Exit 2
+means the run was blocked, including failed identity or isolation checks.
+Replay does not recapture the services. This local diagnostic provides no
+CE, live shared-volume, production recovery or performance evidence.

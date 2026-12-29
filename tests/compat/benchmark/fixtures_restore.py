@@ -1,0 +1,271 @@
+"""F04 single-shard recovery on independent local GitCrab installations."""
+import argparse
+from copy import copy
+from hashlib import file_digest
+from itertools import combinations
+import os
+from pathlib import Path
+import shutil
+import signal
+import stat
+import sys
+import tempfile
+
+import admin_local
+import fixtures
+import fixtures_local as local
+import fixtures_repeat as repeat
+import ledger
+import snapshot
+
+TARGET = "0.candidate"
+BRANCH = "fixture-after-checkpoint"
+
+
+def tree(path):
+    ledger.require(path.is_dir() and not path.is_symlink(), "bad repository root")
+    files = {}
+    for item in sorted(path.rglob("*")):
+        info = item.lstat()
+        name = str(item.relative_to(path))
+        if stat.S_ISDIR(info.st_mode):
+            files[name] = None
+        else:
+            ledger.require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid(), "indirect file")
+            with item.open("rb") as stream:
+                files[name] = file_digest(stream, "sha256").hexdigest()
+    ledger.require(files and any(name.endswith("/HEAD") for name in files), "empty repositories")
+    return fixtures.checksum(files)
+
+
+def layers(archive):
+    ledger.require(not archive.is_symlink(), "indirect archive")
+    return dict(database=snapshot.layer(archive/"source.dump"), repositories=tree(archive/"repos"))
+
+
+def storage(root, env):
+    admin_local.verify_database(root, env)
+    system = admin_local.pg(env, "SELECT system_identifier FROM pg_control_system()")
+    ledger.require(system.isdigit() and int(system) > 0, "missing cluster identity")
+    return dict(system=ledger.digest(system), owner=local.identity(root), database=local.identity(root/"pg"),
+                repositories=local.identity(root/"repos"))
+
+
+def check_origin(origin, root, env, system):
+    actual = storage(root, env)
+    lease = origin.lease
+    ledger.require(actual == dict(system=system, owner=lease.owner, database=lease.database,
+                                  repositories=lease.repositories), "changed source volume")
+    ledger.require(admin_local.pg(env, "SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() "
+                                        "AND pid != pg_backend_pid() AND backend_type='client backend'") == b"0",
+                   "source still serving")
+    return actual
+
+
+def save(root, env, archive, origin, sample):
+    volume = check_origin(origin, root, env, sample["system"])
+    digest = tree(root/"repos")
+    dump = archive/"source.dump"
+    snapshot.invoke(env, "pg_dump", "--format=custom", "--no-owner", "-f", dump)
+    dump.chmod(0o400)
+    shutil.copytree(root/"repos", archive/"repos", symlinks=True)
+    saved = layers(archive)
+    ledger.require(check_origin(origin, root, env, sample["system"]) == volume and
+                   saved["repositories"] == digest == tree(root/"repos"), "unstable checkpoint")
+    return dict(volume=volume, layers=saved, sample=fixtures.checksum(sample))
+
+
+def load(root, env, archive, receipt, sample, systems):
+    admin_local.verify_database(root, env)
+    ledger.require(receipt["sample"] == fixtures.checksum(sample) and receipt["layers"] == layers(archive)
+                   and receipt["volume"]["system"] == sample["system"], "checkpoint changed")
+    ledger.require(admin_local.pg(env, "SELECT count(*) FROM pg_stat_user_tables") == b"0", "nonempty destination")
+    (root/"repos").mkdir(mode=0o700)
+    target = storage(root, env)
+    ledger.require(target["system"] not in systems and set(target.values()).isdisjoint(receipt["volume"].values()),
+                   "shared restore volume")
+    shutil.copytree(archive/"repos", root/"repos", dirs_exist_ok=True, symlinks=True)
+    ledger.require(tree(root/"repos") == receipt["layers"]["repositories"], "repository copy changed")
+    snapshot.invoke(env, "pg_restore", "--single-transaction", "--no-owner", "--exit-on-error",
+                    "--dbname=postgres", archive/"source.dump")
+    ledger.require(target == storage(root, env) and layers(archive) == receipt["layers"], "restore changed")
+    return target["system"]
+
+
+def seed(left, right, graph):
+    tenants = []
+    try:
+        fixtures.provision(left, right, seed=graph["seed"], profile=graph["profile"], shard=graph["shard"],
+                           after_access=tenants.extend)
+    except fixtures.AccessMismatch as exc:
+        ledger.require(exc.graph == graph and len(tenants) == 2 and
+                       all(t.project_access() == exc.access[t.side] for t in tenants), "unstable access")
+    return {str(graph["shard"])+"."+t.side: t for t in tenants}
+
+
+def account_check(tenant):
+    admin = tenant.request("admin", "GET", "/user")
+    ledger.require(admin.get("id") == tenant.origin.lease.admin_id and admin.get("is_admin") is True
+                   and admin.get("username") == "operator", "swapped operator")
+    admins = admin_local.pg(tenant.origin.env, "SELECT api_id FROM accounts WHERE instance_admin")
+    ledger.require(admins == str(tenant.origin.lease.admin_id).encode(), "unexpected administrator")
+    for role, name in tenant.graph["users"].items():
+        user = tenant.request(role, "GET", "/user")
+        ledger.require(fixtures.positive(user.get("id")) and user["id"] == tenant.ids["users"][role]
+                       and user.get("username") == name and user.get("is_admin", False) is False, "swapped identity")
+
+
+def sample(tenant):
+    account_check(tenant)
+    reading = tenant.readback()
+    return dict(shard=tenant.graph["shard"], side=tenant.side, plan=fixtures.checksum(tenant.graph),
+                system=repeat.database(tenant.origin), aliases=fixtures.checksum(tenant.ids),
+                graph=repeat.summarize(tenant.graph, reading["issue_order"], reading["git"]),
+                roles=tenant.project_access())
+
+
+def independent(tenants):
+    for a, b in combinations(tenants.values(), 2):
+        fixtures.validate_pair((a.origin, b.origin))
+        ledger.require(set(a.tokens.values()).intersection(b.tokens.values()) == {""}, "shared credential")
+    ledger.require(len({repeat.database(t.origin) for t in tenants.values()}) == 4, "shared cluster")
+
+
+def compare(before, after, seed_value, profile):
+    keys = {f"{index}.{side}" for index in (0, 1) for side in fixtures.SIDES}
+    ledger.fields(before, keys)
+    ledger.fields(after, keys)
+    systems = set()
+    differences = []
+    for index in (0, 1):
+        graph = fixtures.plan(seed_value, profile, index)
+        access = {}
+        for side in fixtures.SIDES:
+            key = f"{index}.{side}"
+            old, new = before[key], after[key]
+            ledger.fields(old, ("system", "plan", "side", "shard", "aliases", "graph", "roles"))
+            for value in (old["system"], new["system"], old["aliases"]):
+                ledger.hexadecimal(value)
+            ledger.require(old["plan"] == fixtures.checksum(graph) and old["side"] == side
+                           and type(old["shard"]) is int and old["shard"] == index
+                           and old["graph"] == repeat.expected(graph, old["graph"]["issue_order"]),
+                           "wrong checkpoint witness")
+            expected = dict(old, system=new["system"]) if key == TARGET else old
+            ledger.require(ledger.encode(expected) == ledger.encode(new), "unexpected shard change")
+            systems.add(old["system"])
+            access[side] = old["roles"]
+        ledger.require(before[f"{index}.reference"]["graph"] == before[f"{index}.candidate"]["graph"],
+                       "unequal fixture")
+        differences.extend(dict(row, shard=index) for row in fixtures.access_differences(graph, access))
+    ledger.require(len(systems | {after[TARGET]["system"]}) == 5, "reused installation")
+    return differences
+
+
+def change(tenant):
+    issue = tenant.request("owner", "POST", tenant.project+"/issues", dict(title=BRANCH), status=201)
+    ledger.require(fixtures.positive(issue.get("iid")) and issue.get("title") == BRANCH, "missing mutation")
+    path = tenant.project+"/repository/branches"
+    tenant.request("owner", "POST", path, dict(branch=BRANCH, ref="main"), status=201)
+    verify_change(tenant, issue["iid"], True)
+    return issue["iid"]
+
+
+def verify_change(tenant, iid, present):
+    expected = 200 if present else 404
+    issue = tenant.request("reporter", "GET", tenant.project+f"/issues/{iid}", status=expected)
+    branch = tenant.request("reporter", "GET", tenant.project+"/repository/branches/"+BRANCH, status=expected)
+    if present:
+        ledger.require(issue.get("title") == BRANCH and branch.get("name") == BRANCH
+                       and branch.get("commit", {}).get("id") == tenant.commits[-1], "mutation not visible")
+
+
+def exercise(binary, seed_value, profile, binary_sha256):
+    graphs = [fixtures.plan(seed_value, profile, i) for i in (0, 1)]
+    with (local.installation(binary) as sibling_left, local.installation(binary) as sibling_right,
+          local.installation(binary) as reference, local.cluster() as (root, env),
+          tempfile.TemporaryDirectory(prefix="f04-check-") as directory):
+        archive = Path(directory)
+        admin = local.operator(env, binary)
+        tenants = seed(sibling_left, sibling_right, graphs[1])
+        with local.application(root, env, binary, admin) as source:
+            tenants.update(seed(reference, source, graphs[0]))
+            independent(tenants)
+            before = {k: sample(t) for k, t in tenants.items()}
+        original = tenants[TARGET]
+        receipt = save(root, env, archive, source, before[TARGET])
+        with local.application(root, env, binary, admin) as changing:
+            changed = copy(original)
+            changed.origin = changing
+            ledger.require(storage(root, env) == receipt["volume"], "switched source before mutation")
+            ledger.require(sample(changed) == before[TARGET], "wrong source before mutation")
+            iid = change(changed)
+            ledger.require(all(sample(t) == before[k] for k, t in tenants.items() if k != TARGET),
+                           "mutation escaped its shard")
+        ledger.require(check_origin(changing, root, env, before[TARGET]["system"]) == receipt["volume"],
+                       "switched source after mutation")
+        ledger.require(tree(root/"repos") != receipt["layers"]["repositories"], "Git mutation absent")
+        with local.cluster() as (fresh, destination):
+            system = load(fresh, destination, archive, receipt, before[TARGET],
+                          {r["system"] for r in before.values()})
+            with local.application(fresh, destination, binary, admin) as restored:
+                tenants[TARGET] = copy(original)
+                tenants[TARGET].origin = restored
+                independent(tenants)
+                verify_change(tenants[TARGET], iid, False)
+                after = {k: sample(t) for k, t in tenants.items()}
+                ledger.require(after[TARGET]["system"] == system, "wrong restored database")
+    return report(seed_value, profile, binary_sha256, fixtures.checksum(receipt), before, after)
+
+
+def report(seed_value, profile, binary_sha256, checkpoint, before, after):
+    ledger.hexadecimal(checkpoint)
+    ledger.hexadecimal(binary_sha256)
+    differences = compare(before, after, seed_value, profile)
+    return dict(engine="gitcrab", seed=seed_value, profile=profile, checkpoint=checkpoint,
+                format_version=1, binary_sha256=binary_sha256,
+                before=before, after=after, differences=differences, paired=False, behavioral_passes=0,
+                outcome="difference" if differences else "local_match")
+
+
+def replay(raw, seed_value, profile, binary_sha256):
+    result = report(seed_value, profile, binary_sha256, raw["checkpoint"], raw["before"], raw["after"])
+    ledger.require(ledger.encode(result) == ledger.encode(raw), "changed restore decision")
+    return result
+
+
+def main():
+    cli = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    mode = cli.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--binary", type=Path)
+    mode.add_argument("--verify", type=Path)
+    cli.add_argument("--sha256")
+    cli.add_argument("--binary-sha256", required=True)
+    cli.add_argument("--profile", choices=tuple(fixtures.PROFILES), required=True)
+    cli.add_argument("--seed", type=int, required=True)
+    args = cli.parse_args()
+    if bool(args.verify) != (args.sha256 is not None):
+        cli.error("supply --sha256 only with --verify")
+    if args.binary and any(os.environ.get(k) for k in ("DATABASE_URL", "BASE_URL", "FORGE_REPOS")):
+        cli.error("use an isolated environment")
+    signal.signal(signal.SIGTERM, admin_local.interrupt)
+    try:
+        if args.verify:
+            raw = ledger.read_file(args.verify.parent, args.verify.name)
+            ledger.require(ledger.digest(raw) == args.sha256, "wrong report checksum")
+            result = replay(ledger.decode(raw), args.seed, args.profile, args.binary_sha256)
+            print("F04", result["outcome"], "access differences", len(result["differences"]))
+        else:
+            binary = args.binary.resolve(strict=True)
+            with binary.open("rb") as stream:
+                ledger.require(file_digest(stream, "sha256").hexdigest() == args.binary_sha256, "different binary")
+            result = exercise(binary, args.seed, args.profile, args.binary_sha256)
+            sys.stdout.buffer.write(ledger.encode(result))
+        return int(bool(result["differences"]))
+    except (Exception, KeyboardInterrupt) as exc:
+        print("F04 restore blocked", type(exc).__name__, file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    sys.exit(main())

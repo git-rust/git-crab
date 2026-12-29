@@ -37,35 +37,52 @@ def identity(path):
 
 
 @contextmanager
-def installation(binary):
+def cluster():
     with tempfile.TemporaryDirectory(prefix="f04-") as raw, chdir(raw):
         root = Path.cwd()
         env = local.environment(root)
         with local.rest_local.smoke.cluster(root, env) as dsn:
             local.verify_database(root, env)
             env["DATABASE_URL"] = dsn
-            admin = local.create(env, binary, "operator")
-            local.snapshot.invoke(env, str(binary), "grant-instance-admin", "operator")
-            uid = int(local.pg(env, "SELECT api_id FROM accounts WHERE instance_admin AND username='operator'"))
-            fixtures.require(local.pg(env, "SELECT count(*) FROM projects") == b"0", "nonempty lab")
-            with local.rest_local.smoke.application(root, env, binary=binary, with_process=True) as (base, child):
-                proc = Path(f"/proc/{child.pid}")
-                socket, = (p for p in (root/"socket").iterdir() if p.is_socket())
-                listener = identity(socket)
+            yield root, env
 
-                def verify():
-                    fixtures.require(child.poll() is None and (proc/"exe").samefile(binary)
-                                     and (proc/"cwd").samefile(root) and identity(socket) == listener,
-                                     "lost fixture process")
-                    return fixtures.Lease(base, uid, identity(root), identity(root/"pg"), identity(root/"repos"))
 
-                origin = LocalOrigin(verify(), verify, admin, env, binary)
-                try:
-                    yield origin
-                finally:
-                    fixtures.require(verify() == origin.lease, "lease changed")
-                    counts = local.pg(env, "SELECT (SELECT count(*) FROM ci_pipelines), (SELECT count(*) FROM ci_jobs)")
-                    fixtures.require(counts == b"0|0", "unexpected CI activity")
+def operator(env, binary):
+    admin = local.create(env, binary, "operator")
+    local.snapshot.invoke(env, str(binary), "grant-instance-admin", "operator")
+    fixtures.require(local.pg(env, "SELECT count(*) FROM projects") == b"0", "nonempty lab")
+    return admin
+
+
+@contextmanager
+def application(root, env, binary, admin):
+    local.verify_database(root, env)
+    uid = int(local.pg(env, "SELECT api_id FROM accounts WHERE instance_admin AND username='operator'"))
+    with local.rest_local.smoke.application(root, env, binary=binary, with_process=True) as (base, child):
+        proc = Path(f"/proc/{child.pid}")
+        socket, = (p for p in (root/"socket").iterdir() if p.is_socket())
+        listener = identity(socket)
+
+        def verify():
+            fixtures.require(child.poll() is None and (proc/"exe").samefile(binary)
+                             and (proc/"cwd").samefile(root) and identity(socket) == listener,
+                             "lost fixture process")
+            return fixtures.Lease(base, uid, identity(root), identity(root/"pg"), identity(root/"repos"))
+
+        origin = LocalOrigin(verify(), verify, admin, env, binary)
+        try:
+            yield origin
+        finally:
+            fixtures.require(verify() == origin.lease, "lease changed")
+            counts = local.pg(env, "SELECT (SELECT count(*) FROM ci_pipelines), (SELECT count(*) FROM ci_jobs)")
+            fixtures.require(counts == b"0|0", "unexpected CI activity")
+
+
+@contextmanager
+def installation(binary):
+    with cluster() as (root, env):
+        with application(root, env, binary, operator(env, binary)) as origin:
+            yield origin
 
 
 def observe(tenant, phase, identities):
