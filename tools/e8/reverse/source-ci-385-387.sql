@@ -66,6 +66,11 @@ WITH records(kind,identity,payload) AS (
                   WHERE (p.project_id,p.trigger_id)=(t.project_id,t.id) ORDER BY p.id DESC LIMIT 1),t.last_used))
     FROM ci_pipeline_triggers t JOIN accounts a ON a.username=t.owner
     UNION ALL
+    -- Deleted triggers still reserve IDs. Keep this marker in the digest,
+    -- even on an empty table, without adding it to count(identity).
+    SELECT '385.triggers',NULL::text,jsonb_build_array('reserved_through',last_value-(NOT is_called)::int)
+    FROM ci_pipeline_triggers_id_seq
+    UNION ALL
     SELECT '385.pipelines',id::text,jsonb_build_array(id,iid,project_id,source,trigger_id,created_at)
     FROM ci_pipelines
     UNION ALL
@@ -78,7 +83,7 @@ WITH records(kind,identity,payload) AS (
     FROM projects
 )
 SELECT kind,count(identity),encode(sha256(convert_to(
-    coalesce(jsonb_agg(payload ORDER BY identity COLLATE "C") FILTER (WHERE identity IS NOT NULL),'[]')::text,
+    coalesce(jsonb_agg(payload ORDER BY identity COLLATE "C") FILTER (WHERE payload IS NOT NULL),'[]')::text,
     'UTF8')),'hex')
 FROM (VALUES ('385.triggers'),('385.pipelines'),('386.namespaces'),('387.projects')) kinds(kind)
 LEFT JOIN records USING(kind)

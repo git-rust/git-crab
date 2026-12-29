@@ -67,8 +67,10 @@ trigger histories and inherited runner settings across a restore and restart.
 It starts its own PostgreSQL 17 cluster on a private socket.
 
 After checking the SQLx ledger, connect to each frozen GitCrab copy using
-the same read-only account. Run each applicable query from the repository root
-in a separate transaction. The following example assumes SQLx 387.
+an account with read access to the relevant tables and sequences. Keep writers
+stopped because sequences can advance outside a transaction snapshot. Use the
+same revision of each query on both copies. The following example assumes
+SQLx 387 and runs from the repository root.
 
 ```bash
 psql -XqAt -v ON_ERROR_STOP=1 -f tools/e8/reverse/source-note-ids.sql || exit 1
@@ -80,7 +82,7 @@ psql -XqAt -1 -v ON_ERROR_STOP=1 \
 
 Compare the [note ID](source-note-ids.sql), [list](source-list-iids.sql)
 and [CI](source-ci-385-387.sql) results with their counterparts, including
-the reserved note ID and the digests. A missing row, a changed digest or a
+reserved IDs and digests. A missing row, a changed digest or a
 query error requires investigation before replay. These checks cover source
 snapshots. Verify the mapped values separately on CE after restart.
 

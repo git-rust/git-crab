@@ -55,6 +55,10 @@ changed() {
 changed restored 385.pipelines 'UPDATE ci_pipelines SET trigger_id=2 WHERE iid=2'
 changed restored 385.pipelines 'UPDATE ci_pipelines SET trigger_id=2 WHERE iid=1'
 changed restored 385.triggers "UPDATE ci_pipeline_triggers SET last_used=last_used+interval '1 microsecond' WHERE id=2"
+# Next ID 6 preserves the position. Reusing deleted ID 5 changes no row.
+sql -d restored -c BEGIN -c 'ALTER TABLE ci_pipeline_triggers ALTER COLUMN id RESTART WITH 6' \
+    -f "$query" -c ROLLBACK | cmp "$root/original" -
+changed restored 385.triggers 'ALTER TABLE ci_pipeline_triggers ALTER COLUMN id RESTART WITH 5'
 changed restored 386.namespaces "UPDATE namespaces SET allow_descendants_override_disabled_shared_runners=true WHERE path='strict'"
 changed restored 387.projects "SET LOCAL forge.inherit_shared_runners='on';
     UPDATE projects SET shared_runners_enabled=NOT shared_runners_enabled WHERE owner='top'"
@@ -87,4 +91,4 @@ reject '386 forbidden group enable' "UPDATE namespaces SET shared_runners_enable
     allow_descendants_override_disabled_shared_runners=false WHERE path='leaf'"
 reject '387 invalid project namespace' "UPDATE projects SET namespace_id=-1 WHERE name='inherited'"
 reject '387 invalid project namespace' "UPDATE projects SET shared_runners_enabled=true WHERE name='locked'"
-echo 'SQLx 385-387 restore, restart, six equal-count edits and thirteen malformed snapshots passed.'
+echo 'SQLx 385-387 restore, restart, seven equal-count edits and thirteen malformed snapshots passed.'

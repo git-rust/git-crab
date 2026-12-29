@@ -12,7 +12,7 @@ INSERT INTO projects(id,name,owner,ready,updated_at)
 -- Allocate IDs in fixture order so the next trigger uses an unassigned ID.
 INSERT INTO ci_pipeline_triggers(project_id,owner,token_digest,encrypted_token,short_token,last_used)
     SELECT p.id,'owner',sha256(int4send(number)),''::bytea,'test','2001-02-04 00:00:00+00'
-    FROM generate_series(1,4) number
+    FROM generate_series(1,5) number
     JOIN projects p ON p.name=CASE WHEN number=4 THEN 'locked' ELSE 'personal' END
     ORDER BY number;
 INSERT INTO ci_pipelines(iid,project_id,sha,branch,actor,status,checkout_id,source,created_at)
@@ -25,7 +25,8 @@ INSERT INTO ci_pipelines(iid,project_id,sha,branch,actor,status,checkout_id,sour
            '2001-02-05 00:00:00+00'::timestamptz - number*interval '1 hour',trigger_id
     FROM (VALUES (2,1),(3,1),(4,3)) runs(number,trigger_id)
     JOIN projects p ON p.name='personal' ORDER BY number;
-DELETE FROM ci_pipeline_triggers WHERE id=3;
+-- The last allocated ID remains reserved after deletion.
+DELETE FROM ci_pipeline_triggers WHERE id IN (3,5);
 
 \i migrations/0386_group_shared_runners.sql
 -- A cascade can leave a disabled leaf with an earlier override below a strict parent.
