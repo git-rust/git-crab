@@ -284,6 +284,18 @@ def exercise(root):
             fresh = page.context.new_page()
             assert fresh.goto(bookmark).status == 200
             expect(fresh.locator("h2#user-content-install")).to_be_visible()
+            fresh.goto(url + "/-/blob/main/README.md")
+            search = fresh.get_by_test_id("file-tree-search-input")
+            expect(search).to_have_attribute("aria-keyshortcuts", "f")
+            fresh.keyboard.press("f")
+            expect(search).to_be_focused()
+            search.fill("line")
+            match = fresh.get_by_role("option").filter(has_text=name)
+            expect(match).to_be_visible()
+            search.press("ArrowDown")
+            expect(match).to_be_focused()
+            match.press("Enter")
+            expect(fresh.get_by_test_id("file-title-content")).to_have_text(name)
             fresh.close()
             expect(table.get_by_text("Add README and docs").first).to_be_visible()
             table.get_by_role("link", name="Add README and docs").first.click()
@@ -435,10 +447,10 @@ def exercise(root):
                 for route in ("graphs", "network"):
                     private_graph = f"{private.web_url}/-/{route}/main{suffix}"
                     assert requests.get(private_graph, auth=("visitor", tokens["visitor"]), timeout=5).status_code == 404
-            private_files = private.web_url + "/-/files/main.json"
-            assert requests.get(private_files, timeout=5).status_code == 404
-            assert requests.get(private_files, auth=("visitor", tokens["visitor"]), timeout=5).status_code == 404
-            assert "README.md" in requests.get(private_files, auth=("owner", tokens["owner"]), timeout=5).json()
+                private_files = private.web_url + "/-/files/main" + suffix
+                assert requests.get(private_files, timeout=5).status_code == 404
+                assert requests.get(private_files, auth=("visitor", tokens["visitor"]), timeout=5).status_code == 404
+                assert "README.md" in requests.get(private_files, auth=("owner", tokens["owner"]), timeout=5).json()
             for suffix in ("", ".diff", ".patch"):
                 commit_url = private.web_url + "/-/commit/" + old + suffix
                 assert requests.get(commit_url, timeout=5).status_code == 404

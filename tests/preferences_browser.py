@@ -98,10 +98,13 @@ def appearance(page, base):
 
 def project_shortcuts(page, base):
     checkbox = page.get_by_label("Show shortcut buttons above files on project overview")
+    keyboard = page.get_by_label("Enable keyboard shortcuts")
     project = base + "/alice/example"
     expect(checkbox).to_be_checked()
+    expect(keyboard).to_be_checked()
     for visible in (False, True):
         checkbox.press("Space")
+        keyboard.press("Space")
         with page.expect_response(base + PREFERENCES) as saved:
             page.get_by_role("button", name="Save changes").click()
         assert saved.value.ok
@@ -109,10 +112,13 @@ def project_shortcuts(page, base):
         sidebar = page.get_by_test_id("project-page-sidebar")
         expect(sidebar.get_by_test_id("project-buttons")).to_have_count(int(visible))
         expect(sidebar.get_by_role("link", name="1 Commit", exact=True)).to_be_visible()
+        assert page.evaluate("window.gon.keyboard_shortcuts_enabled") is visible
         page.goto(base + PREFERENCES)
         expect(checkbox).to_be_checked(checked=visible)
-    assert page.request.put(base + PREFERENCES, form={"user[project_shortcut_buttons]": "2"},
-                            headers={"Origin": base}).status == 422
+        expect(keyboard).to_be_checked(checked=visible)
+    for field in ("project_shortcut_buttons", "keyboard_shortcuts_enabled"):
+        assert page.request.put(base + PREFERENCES, form={f"user[{field}]": "2"},
+                                headers={"Origin": base}).status == 422
 
 
 def exercise(root, env):

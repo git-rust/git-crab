@@ -126,7 +126,6 @@ fn document(
         "relative_url_root": "",
         "asset_host": null,
         "webpack_public_path": "/assets/webpack/",
-        "keyboard_shortcuts_enabled": id == "help:index",
         "features": {},
         "locale": lang,
         "gitlab_url": app.origin.origin().ascii_serialization(),

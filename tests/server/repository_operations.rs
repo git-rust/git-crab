@@ -114,7 +114,13 @@ fn repository_graph_uses_visible_refs_and_follows_the_selected_revision() {
                 &["-H", &format!("@{}", user.path().display())],
             )
         };
-        for path in ["network/main", "network/main.json", "graphs/main.json"] {
+        for path in [
+            "network/main",
+            "network/main.json",
+            "graphs/main.json",
+            "files/main",
+            "files/main.json",
+        ] {
             assert_eq!(get(p.other, path).0, 404);
         }
         let (status, page) = get(p.owner, "network/feature");
@@ -124,8 +130,10 @@ fn repository_graph_uses_visible_refs_and_follows_the_selected_revision() {
         let read = |path| {
             let (status, body) = get(p.owner, path);
             assert_eq!(status, 200);
-            serde_json::from_str::<Value>(&body).expect("graph data")
+            serde_json::from_str::<Value>(&body).expect("repository data")
         };
+        assert_eq!(read("files/main"), json!(["docs/qa scenario.txt"]));
+        assert_eq!(read("files/main.json"), read("files/main"));
         let graph = read("network/main.json");
         assert_eq!(graph["commits"][0]["id"], tip);
         assert_eq!(graph["commits"][0]["parents"][0][0], root);

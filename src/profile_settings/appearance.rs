@@ -39,6 +39,8 @@ pub(crate) struct Appearance {
     pub(super) color_mode_id: Option<u8>,
     pub(super) theme_id: Option<u8>,
     pub(super) layout: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) keyboard_shortcuts_enabled: Option<bool>,
 }
 
 const LIGHT: &str = "(prefers-color-scheme: light)";
@@ -86,6 +88,7 @@ impl Appearance {
 
     pub(crate) fn bootstrap(&self, gon: &mut Value) {
         let mode = self.mode();
+        gon["keyboard_shortcuts_enabled"] = json!(self.keyboard_shortcuts_enabled.unwrap_or(true));
         gon["user_color_mode"] = json!(mode.css_class);
         gon["user_color_scheme"] = json!(if mode.id == 2 { "dark" } else { "white" });
         gon["user_dark_color_scheme"] = json!("dark");
