@@ -86,11 +86,32 @@ def access_exports():
             "ce/grants": "".join(f"{pid}\t{name}\t{level}\n" for pid, name, level in sorted(grants)).encode()}
 
 
+def issue_rows():
+    common = dict(project_id=12, namespace_id=27, author_id=1, state_id=1, state="opened", confidential=False,
+                  discussion_locked=None, service_desk_reply_to=None, imported_from=0, closed_at=None, closed_by_id=None,
+                  created_at="2026-03-01T10:00:00+09:00", updated_at="2026-03-01T10:03:00+09:00")
+    events = [
+        dict(id=5000+2*i, issue_id=3001, user_id=1, namespace_id=27, state="closed" if i % 2 else "reopened",
+             created_at=f"2026-03-01T01:00:{i:02}.123456+00:00", imported_from=0,
+             merge_request_id=None, epic_id=None, source_commit=None, source_merge_request_id=None,
+             close_after_error_tracking_resolve=False, close_auto_resolve_prometheus_alert=False)
+        for i in range(1, 45)
+    ]
+    return [dict(common, id=3001, iid=1, title="E7 work item e701234567", description="Review **release**",
+                 resource_state_events=events),
+            dict(common, id=3002, iid=2, title="e701234567-ce", description=None, resource_state_events=[],
+                 created_at="2026-03-01T10:04:00+09:00", updated_at="2026-03-01T10:05:00+09:00")]
+
+
 def fixture(folder):
     pins, _, raw = test_conversion_stages.fixtures()
     raw["rounds"]["B"] = None
     for state in raw["rounds"]["A"]["state"].values():
         state["supplemental"] = dict(lfs=dict(passed=True, content_sha256=OID, commit="a"*40))
+    raw["rounds"]["A"]["state"]["ce"].update(
+        projects=dict(git=11, ci=5, registry=7, ui=12), work_item=1,
+        marker=dict(id=3002, iid=2, project_id=12, deleted=3, retried=True, outsider=404),
+        ui=dict(title="E7 work item e701234567", description="Review **release**", state="opened", outsider=404))
     exchange = raw["exchange"]
     del exchange["resume"]
     exchange["round_b"] = "blocked before writes"
@@ -107,6 +128,8 @@ def fixture(folder):
             content = archive((MEMBERS[name], PAYLOAD))
         if name == "ce/lfs":
             content = f"{OID}\t65536\n".encode()
+        if name == "ce/issues":
+            content = b"".join(map(ledger.encode, issue_rows()))
         if name == "ce/repositories":
             content = b"".join(repository(pid) for pid in (11, 5, 7, 12))
         if name.startswith("ce/branches-"):

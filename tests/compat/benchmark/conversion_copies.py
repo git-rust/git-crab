@@ -14,6 +14,7 @@ import sys
 import tarfile
 import tempfile
 
+import conversion_issues
 import conversion_stages as stages
 import ledger
 
@@ -23,6 +24,7 @@ EXPORTS = {"traces.sha256", "keys", "members", "grants", "accounts", "repositori
 ARCHIVES = {"ce.tar", "ce-registry.tar", "forge.tar"}
 FENCE = {"fence/queues", "fence/watermark"}
 LIMIT = 16384
+ISSUE_LIMIT = 65536  # The two to_jsonb rows include 44 full resource_state_events.
 LFS_SIZE = stages.E8.PROFILE["fixture"]["lfs_new_bytes_per_round"]
 MAX_TAIL = tarfile.RECORDSIZE + tarfile.BLOCKSIZE
 LFS_ROOT = "gitlab-rails/shared/lfs-objects"
@@ -57,8 +59,9 @@ def read(parent, name, *, small=False, required=False):
     with regular(parent, name, required) as stream:
         if not small:
             return hashlib.file_digest(stream, "sha256").hexdigest()
-        value = stream.read(LIMIT + 1)
-        ledger.require(len(value) <= LIMIT, "oversized index")
+        limit = ISSUE_LIMIT if name == "issues" else LIMIT
+        value = stream.read(limit + 1)
+        ledger.require(len(value) <= limit, "oversized index")
         return value
 
 
@@ -168,11 +171,11 @@ def public_keys(data, users, run_id):
     return len(ids)
 
 
-def access_exports(ce, pins, profiles, run_id):
-    """Reconcile personal owners, E7 roles and effective access before cloning."""
+def access_exports(ce, pins, profiles, run_id, state):
+    """Reconcile E7 projects, roles and history before cloning."""
     def contents(name):
         data = read(ce, name, required=True, small=True)
-        ledger.require(ledger.digest(data) == pins["ce/" + name] and data.endswith(b"\n"), "invalid access export")
+        ledger.require(ledger.digest(data) == pins["ce/" + name] and data.endswith(b"\n"), "invalid CE export")
         return data
 
     users = {}
@@ -203,22 +206,25 @@ def access_exports(ce, pins, profiles, run_id):
 
     expected = {}
     grants = []
-    shared = set()
-    for pid, branches in profiles.items():
+    projects = state["projects"]
+    ledger.fields(projects, ("git", "ci", "registry", "ui"))
+    ledger.require(all(type(pid) is int for pid in projects.values()) and set(projects.values()) == profiles.keys()
+                   and profiles[projects["ui"]] == [] and profiles[projects["git"]] == ["feature-02", "main"],
+                   "wrong round A projects")
+    for name, pid in projects.items():
         roles = {"owner": 50}
-        if (pid, users["developer"]["id"]) in direct:
-            shared.add(tuple(branches))
+        if name in ("git", "registry"):
             roles.update(developer=30, reporter=20)
         for role, level in roles.items():
             user = users[role]
             expected[pid, user["id"]] = level
             grants.append((pid, user["username"], level))
-    ledger.require(len(expected) == 8 and shared == {("feature-02", "main"), ("main",)}
-                   and direct == expected, "unexpected project grant matrix")
+    ledger.require(len(expected) == 8 and direct == expected, "unexpected project grant matrix")
     exported = "".join(f"{pid}\t{user}\t{level}\n" for pid, user, level in sorted(grants))
     ledger.require(contents("grants") == exported.encode("ascii"), "stale effective access")
+    history = conversion_issues.check(contents("issues"), state, users["owner"]["id"], run_id)
     return dict(accounts=len(users), direct_memberships=len(direct), effective_grants=len(grants),
-                account_ssh_keys=public_keys(contents("keys"), users, run_id))
+                account_ssh_keys=public_keys(contents("keys"), users, run_id), **history)
 
 
 def lfs_receipt(raw):
@@ -266,7 +272,7 @@ def lfs_member(stream, archive, oid):
                    and not any(trailer), "missing LFS member or unexpected archive tail")
 
 
-def storage(root, pins, oid, run_id):
+def storage(root, pins, oid, raw):
     with directory("ce", root) as ce, directory("fence", root) as fence:
         data = read(ce, "repositories", small=True)
         ledger.require(ledger.digest(data) == pins["ce/repositories"], "wrong repository index")
@@ -282,8 +288,8 @@ def storage(root, pins, oid, run_id):
         ledger.require(ledger.digest(exported) == pins["ce/lfs"]
                        and exported == f"{oid}\t{LFS_SIZE}\n".encode(), "different LFS export")
         count, profiles = protected_branches(ce, branches, pins)
-        access = access_exports(ce, pins, profiles, run_id)
-        for name in files - branches - {"repositories", "lfs", "accounts", "members", "grants", "keys"}:
+        access = access_exports(ce, pins, profiles, raw["run_id"], raw["rounds"]["A"]["state"]["ce"])
+        for name in files - branches - {"repositories", "lfs", "accounts", "members", "grants", "keys", "issues"}:
             ledger.require(read(ce, name) == pins["ce/" + name], "wrong export")
         for name in FENCE:
             ledger.require(read(fence, name.split("/")[1], required=True) == pins[name], "wrong fence")
@@ -317,7 +323,7 @@ def verify(checkpoint, e8, source, binary, driver, attempt):
         ledger.require({p for p in os.listdir(direct) if p.endswith(".sql")} == sql.keys(), "extra SQL")
         for name, expected in sql.items():
             ledger.require(read(direct, name, required=True) == expected, "wrong dump")
-        branches, access = storage(folder, pins, lfs_receipt(raw), raw["run_id"])
+        branches, access = storage(folder, pins, lfs_receipt(raw), raw)
     return dict(version=1, e8_receipt=e8[1], storage_files=len(pins), sql_files=len(sql), inputs_match=True,
                 lfs_bytes_per_origin=LFS_SIZE, lfs_origins_verified=2, protected_branches=branches, **access,
                 conversion_verified=False, behavioral_passes=0, release=False)
