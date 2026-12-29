@@ -9,6 +9,7 @@ from typing import NamedTuple
 
 import conversion_copies as copies
 import conversion_packages
+import conversion_upload_api
 import fixtures_local as lab
 import ledger
 import snapshot
@@ -164,7 +165,7 @@ def reconcile(observed, planned, prior=None):
     return target
 
 
-def exercise(home, env, binary, item, mapping):
+def exercise(home, env, binary, item, mapping, *, api=False):
     lab.local.verify_database(home, env)
     ledger.hexadecimal(item.metadata["secret"], 32)
     source = home/"attachment"
@@ -207,8 +208,16 @@ def exercise(home, env, binary, item, mapping):
     read(target, altered=True)
     change(FLIP)
     read(target)
-    change(REMOVE)
+    verify_removed = None
+    if api:
+        verify_removed = conversion_upload_api.rehearse(home, env, binary, item, target, mapping)
+    else:
+        change(REMOVE)
     read(removed=True)
     apply(dict(imported=0, matched=0, locally_deleted=1))
     read(removed=True)
-    return dict(imported=1, bytes=len(item.data), stable_id=True, corruption_refused=True, removal_preserved=True)
+    result = dict(imported=1, bytes=len(item.data), stable_id=True, corruption_refused=True, removal_preserved=True)
+    if verify_removed is not None:
+        result["api"] = verify_removed(removed=True)
+        read(removed=True)
+    return result

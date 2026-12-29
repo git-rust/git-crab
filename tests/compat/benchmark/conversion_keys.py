@@ -1,5 +1,6 @@
 """D05. Probe the account and public key import subset on a disposable native cluster."""
 import argparse
+import http.client
 import json
 from pathlib import Path
 import shutil
@@ -110,8 +111,9 @@ def imports(home, env, binary, folder, raw, plan):
 
 
 def exercise(checkpoint, executable, e8, source, binary, driver, attempt, *,
-             project_grants=False, project_upload=False, project_lfs=False):
+             project_grants=False, project_upload=False, project_lfs=False, upload_api=False):
     ledger.require(not (project_lfs and project_grants), "choose one registry history")
+    ledger.require(not upload_api or project_upload, "upload API requires project upload")
     ledger.require(not project_upload or project_grants, "project upload requires project grants")
     raw, _, _ = copies.stages.read_e8(source, binary, e8)
     sqlx = lab_driver.sqlx_digest(source)
@@ -142,7 +144,7 @@ def exercise(checkpoint, executable, e8, source, binary, driver, attempt, *,
             if registry is not None:
                 result["project_lfs"] = lfs.exercise(home, env, selected, folder, raw, plan, mapping, registry)
             if attachment is not None:
-                result["project_upload"] = upload.exercise(home, env, selected, attachment, mapping)
+                result["project_upload"] = upload.exercise(home, env, selected, attachment, mapping, api=upload_api)
         copies.verify(destination/"inputs", e8, source, binary, driver, attempt)
         copies.verify(checkpoint, e8, source, binary, driver, attempt)
     return dict(result, diagnostic="account_ssh_import", candidate=source, binary_sha256=binary,
@@ -159,13 +161,14 @@ def main(argv=None):
     parser.add_argument("--executable", type=Path, required=True)
     parser.add_argument("--project-grants", action="store_true", help="import grants on generated Git repositories")
     parser.add_argument("--project-upload", action="store_true", help="check the attachment with --project-grants")
+    parser.add_argument("--upload-api", action="store_true", help="replay attachment aliases and deletion after restart")
     parser.add_argument("--project-lfs", action="store_true", help="rehearse the frozen LFS registry history")
     args = parser.parse_args(argv)
     try:
         result = exercise(args.checkpoint, args.executable, copies.stages.read(args.e8),
                           args.source, args.binary, args.driver, args.attempt, project_grants=args.project_grants,
-                          project_upload=args.project_upload, project_lfs=args.project_lfs)
-    except (OSError, KeyError, TypeError, ValueError, AttributeError, RuntimeError,
+                          project_upload=args.project_upload, project_lfs=args.project_lfs, upload_api=args.upload_api)
+    except (OSError, http.client.HTTPException, KeyError, TypeError, ValueError, AttributeError, RuntimeError,
             snapshot.CheckpointError, subprocess.SubprocessError):
         print(json.dumps(dict(invalid=True, behavioral_passes=0, release=False)))
         return 2
