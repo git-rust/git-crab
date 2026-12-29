@@ -15,18 +15,20 @@ echo 'exit 42' > tools/e8/require-ce.sh
 
 # 312 through 314 have no SQLx files. The next unsupported migration adds daily fetch counts.
 source tools/e8/reverse/schema.sh
-for version in 312 313 314 321 383 384 385 386 387; do
+for version in 312 313 314 321 {383..395}; do
     if check_schema_version "$version" 2>error; then exit 1; fi
     grep -Fxq "Unsupported SQLx migration $version" error
     grep -Fq '284-311 or 315-320' error
 done
 # The driver and the restored ledger can lose the same file. Check the
 # known migration sequence separately from the supported replay boundary.
-printf '%s\n' "$driver"/../../migrations/*.sql | awk -F/ '$NF+0<=387 {print $NF+0}' >complete
-check_sqlx_prefix 387 <complete
-for change in '/^321$/d' '/^363$/d' 's/^328$/329/' 's/^374$/375/' 's/^386$/385/' '/^387$/d'; do
+printf '%s\n' "$driver"/../../migrations/*.sql | awk -F/ '{print $NF+0}' >complete
+[[ $(wc -l <complete) == 343 ]]
+check_sqlx_prefix 395 <complete
+for change in '/^321$/d' '/^363$/d' 's/^328$/329/' 's/^374$/375/' 's/^386$/385/' '/^387$/d' \
+    '/^388$/d' '/^392$/d' 's/^394$/393/' '/^394$/d' '/^395$/d'; do
     sed "$change" complete >incomplete
-    if check_sqlx_prefix 387 <incomplete 2>error; then
+    if check_sqlx_prefix 395 <incomplete 2>error; then
         echo "Accepted an incomplete or substituted SQLx history ($change)" >&2
         exit 1
     fi
@@ -68,6 +70,13 @@ git restore --source="$older" --staged --worktree -- migrations
 touch migrations/0321_later.sql
 git add migrations
 newer=$(git write-tree)
+# Exercise the current full prefix, including the gap at 393, in both modes.
+git restore --source="$older" --staged --worktree -- migrations
+for file in "$driver"/../../migrations/[0-9][0-9][0-9][0-9]_*.sql; do
+    : > "migrations/${file##*/}"
+done
+git add migrations
+current=$(git write-tree)
 git -c user.name=Fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -qm driver
 saved=$E8_LAB/a/results/input.json
 printf '{"environment":{"driver_revision":"%s"}}\n' "$(git rev-parse HEAD)" > "$saved"
@@ -99,6 +108,10 @@ for mode in '' --from-checkpoint; do
         echo "Expected schema 321 to stop before lab setup (status $status)" >&2
         exit 1
     fi
+    status=0
+    E8_FORGE_SHA=$current bash "$driver/paired.sh" "${args[@]}" 2>error || status=$?
+    [[ $status == 1 ]]
+    grep -Fxq 'Unsupported SQLx migration 395' error
 done
 status=0
 E8_FORGE_SHA=0000000000000000000000000000000000000000 bash "$driver/paired.sh" 2>error || status=$?
@@ -117,6 +130,7 @@ FLAG=--dry-run reject_candidate
 HELP_STATUS=1 reject_candidate
 E8_FORGE_SHA=$sparse reject_candidate
 E8_FORGE_SHA=$newer reject_candidate
+E8_FORGE_SHA=$current reject_candidate
 E8_FORGE_SHA=0000000000000000000000000000000000000000 reject_candidate
 grep -Fq 'Candidate migrations unavailable locally. Fetch the server revision' error
 

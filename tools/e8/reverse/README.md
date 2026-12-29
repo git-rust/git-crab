@@ -13,18 +13,17 @@ with the corresponding file in this checkout. Matching version numbers alone
 cannot identify a schema.
 Run `FORGE_BIN=/absolute/path/to/forge-server bash tools/e8/test-schema.sh`
 against a build of this revision. It creates an isolated database, checks all
-336 SQLx rows through 387 and rejects conversion. It restores a synthetic
-GitCrab dump and compares four project identities, their runner settings,
-daily fetch counts and a pipeline's trigger link. It verifies the default
-runner flags on the restored namespace. It rejects conversion for the
-335-row prefix through 386, the 334-row prefix through 385, the 333-row
-prefix through 384 and the 332-row prefix through 383.
-It also rejects failed migrations 387, 386 and 385, a wrong checksum for 384
-and a missing 363, including when both the dump and the checkout omit it.
-The ordered list of migration numbers accounts for historical gaps through
-387. A successful integrity check leaves the replay boundary at 320.
-This checks GitCrab dump recovery only. CE replay remains unsupported
-for these schemas.
+343 SQLx rows through 395 and rejects conversion. Migration 393 is absent.
+The test verifies each existing prefix from 383 through 395 and rejects
+failed migrations, incorrect checksums and a missing 363, even when both
+the dump and the checkout omit it. The replay boundary remains at 320.
+
+The synthetic GitCrab dump exercises four project identities, their runner
+and merge settings, daily fetch counts, a membership request, an account
+timestamp and a repository health report. The test compares these after
+restore along with CI job services, retry counts and the pipeline trigger
+link. It also checks the namespace runner defaults. These checks cover
+GitCrab dump recovery. CE replay remains unsupported for these schemas.
 
 Migration 302 adds resumable migration state. With PostgreSQL 17 and Python 3 on PATH,
 run `bash tools/e8/test-schema.sh --fixture-302` from the repository root.
