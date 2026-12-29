@@ -646,3 +646,34 @@ The driver checks the entity with both URLs and permits a null avatar
 on this isolated fixture. Check the array schema independently and retain
 the differences. Verify all responses, pagination and URL expectations
 on running CE before assigning compatibility credit.
+
+## Project snippet discussions and awards
+
+Use `--snippet-notes` for both the local driver and the tag binding
+commands. The private project contains two snippets with the same title.
+Run `python3 -B scripts/compat.py run compat.benchmark.test_rest_snippet_notes --timeout 90`
+for the offline controls.
+
+Exercise the 21 W06 note, discussion, reply and award routes as owner,
+Reporter, outsider and anonymous. Verify a standalone note and a thread
+with matching text, the authors, reply order, edits and deletions. Compare
+the individual and nested reads with every page and the empty tail.
+The Reporter uses the encoded project path. For awards, check the target
+type and ID as well as the actor. A snippet and its note can both have
+the same emoji and even the same numeric award ID. Replacing the note
+award with the snippet award must fail even if the request returns 200.
+
+The setup and 120 initial requests run in a disposable local cluster.
+After a process restart repeat the final 61 reads without reissuing any
+writes. Keep missing child routes and failed edits visible. If a parent
+cannot be created, stop before assigning results to dependent requests.
+Discard the private data after capture. Bind the projections to the
+locked routes and all six legs without granting behavioral credit.
+
+For notes on snippets the CE Note entity emits a null `noteable_iid`.
+The generic array schema in `public_api/v4/notes.json` requires an integer
+when that property appears. The list projection records this conflict
+under `schema` separately from the entity check. Run the full schema
+validator on the private arrays independently. Confirm permissions,
+ordering, pagination parameters and error envelopes on live CE before
+using the results in a paired comparison.
