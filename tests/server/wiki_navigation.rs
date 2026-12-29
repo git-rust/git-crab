@@ -424,3 +424,48 @@ fn attachments_and_page_actions_keep_their_own_addresses() {
     let file = browser.follow(wiki, &format!("{wiki}/{attached}"));
     assert_eq!(file.as_deref(), Some(b"history fixture".as_slice()));
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn wiki_html_links_only_visible_issue_references_across_restarts() {
+    let dir = tempfile::tempdir().expect("wiki fixture");
+    let root = dir.path();
+    let db = Postgres::start(root);
+    let (app, base) = serve(db.forge(), root);
+    let owner = GitAccount::create(&db, root, &base, "owner");
+    let member = GitAccount::create(&db, root, &base, "member");
+    let owner_api = Api::new(&base, &owner);
+    let api = Api::new(&base, &member);
+    let project = owner_api.post("/api/v4/projects", json!({"name":"manual"}));
+    let project = format!("/api/v4/projects/{}", project["id"]);
+    owner_api.post(
+        &format!("{project}/members"),
+        json!({"user_id":api.get("/api/v4/user")["id"], "access_level":30}),
+    );
+    api.post(
+        &format!("{project}/issues"),
+        json!({"title":"Wiki reference"}),
+    );
+    let markdown = "#1 and `#1` and #404";
+    api.post(
+        &format!("{project}/wikis"),
+        json!({"title":"references","content":markdown}),
+    );
+    let verify = |base: &str| {
+        let api = Api::new(base, &member);
+        let path = format!("{project}/wikis/references");
+        assert_eq!(api.get(&path)["content"], markdown);
+        let rendered = api.get(&format!("{path}?render_html=true"));
+        let html = rendered["content"].as_str().expect("rendered page");
+        assert!(
+            html.contains(r#"/owner/manual/-/work_items/1">#1</a>"#),
+            "{html}"
+        );
+        assert_eq!(html.matches("gfm-issue").count(), 1);
+        assert!(html.contains("<code>#1</code>"));
+    };
+    verify(&base);
+    drop(app);
+    let (_app, restarted) = serve(db.forge(), root);
+    verify(&restarted);
+}

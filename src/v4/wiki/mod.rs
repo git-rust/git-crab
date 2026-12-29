@@ -262,7 +262,9 @@ async fn detail(
     let mut result = row.data(true);
     if q.render_html {
         let base = web::path(&app, &project.owner, &project.name, None)?;
-        result["content"] = json!(web::rendered(&row, &base));
+        drop(db);
+        result["content"] =
+            json!(web::rendered_article(&app, &project, &repo.actor, &row, &base).await?);
     }
     Ok(Json(result))
 }

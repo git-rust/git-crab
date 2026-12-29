@@ -113,6 +113,29 @@ pub(super) fn rendered(page: &Page, base: &str) -> String {
         format!("<pre>{}</pre>", escape(body(page)))
     }
 }
+
+pub(super) async fn rendered_article(
+    app: &App,
+    project: &Project,
+    actor: &str,
+    page: &Page,
+    base: &str,
+) -> WebResult<String> {
+    if page.format != "markdown" {
+        return Ok(rendered(page, base));
+    }
+    let tracker = crate::v4::integrations::tracker::load(app, project).await?;
+    markdown::render_gfm_with_uploads(
+        app,
+        actor,
+        Some(project),
+        body(page),
+        tracker.as_ref(),
+        Some(markdown::Uploads::Wiki(base)),
+    )
+    .await
+}
+
 fn title(page: &Page) -> &str {
     page.front_matter["title"]
         .as_str()
@@ -372,10 +395,12 @@ pub(crate) async fn show(
                 ));
             }
             if has("render_html", "true") {
-                return Ok(Json(
-                    json!({"content":row.map(|page| rendered(page, &base)).unwrap_or_default()}),
-                )
-                .into_response());
+                drop(db);
+                let content = match row {
+                    Some(page) => rendered_article(app, &p, &repo.actor, page, &base).await?,
+                    None => String::new(),
+                };
+                return Ok(Json(json!({"content":content})).into_response());
             }
             if row.is_none() && !has("view", "create") && !has("edit", "") {
                 if !can_write {
