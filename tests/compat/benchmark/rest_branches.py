@@ -75,7 +75,8 @@ def resource_pagination(req, headers, base, path, ids):
     got = {key: value for key, value in headers.items() if key != "content-type"}
     if "page" not in req:
         return sorted(got)
-    expected = page_fields(req["page"], len(req["visible"]), per_page=1, id=str(ids[req["kind"]]), **req["query"])
+    owner = {} if req["kind"] == "instance" else {"id": str(ids[req["kind"]])}
+    expected = page_fields(req["page"], len(req["visible"]), per_page=1, **owner, **req["query"])
     if "link" in got:
         got["link"] = links(got["link"], base, path.partition("?")[0])
     values = {k.removeprefix("/headers/"): v for k, v in expected.items() if k.startswith("/headers/")}
