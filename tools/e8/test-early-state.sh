@@ -97,6 +97,9 @@ for field in 323:review_comments.legacy_graphql_id 326:projects.feature_flags_mi
     table=${field#*:}
     reject "${field%:*}" "ALTER TABLE ${table%.*} RENAME COLUMN ${field#*.} TO missing" "column \"${field#*.}\" does not exist"
 done
+# Even a table with no rows must retain the source bigint and calendar day.
+reject 321 'DELETE FROM project_daily_fetches; ALTER TABLE project_daily_fetches ALTER COLUMN fetches TYPE integer'
+reject 321 'ALTER TABLE project_daily_fetches ALTER COLUMN day TYPE timestamp'
 for n in 2147483648 9007199254740993; do
     reject 321 "UPDATE project_daily_fetches SET fetches=$n WHERE fetches=9"
 done
@@ -146,13 +149,13 @@ source_sql -c 'CREATE DATABASE model'
 model() { source_sql -d model "$@"; }
 model <<'SQL'
 SET TIME ZONE 'UTC';
-CREATE TABLE projects(id bigint PRIMARY KEY,namespace_id bigint,project_namespace_id bigint,path text);
-CREATE TABLE namespaces(id bigint PRIMARY KEY,parent_id bigint,type text,path text);
+CREATE TABLE projects(id bigint PRIMARY KEY,namespace_id bigint,project_namespace_id bigint,path text,organization_id bigint);
+CREATE TABLE namespaces(id bigint PRIMARY KEY,parent_id bigint,type text,path text,organization_id bigint);
 CREATE TABLE routes(namespace_id bigint,source_id bigint,source_type text,path text);
-INSERT INTO projects SELECT id,77,id+100,'e7ac0383b1-'||name
+INSERT INTO projects SELECT id,77,id+100,'e7ac0383b1-'||name,1
    FROM (VALUES(911,'git'),(912,'registry'),(913,'ci'),(914,'ui')) AS p(id,name);
-INSERT INTO namespaces VALUES(77,NULL,'User','tester');
-INSERT INTO namespaces SELECT project_namespace_id,namespace_id,'Project',path FROM projects;
+INSERT INTO namespaces VALUES(77,NULL,'User','tester',1);
+INSERT INTO namespaces SELECT project_namespace_id,namespace_id,'Project',path,organization_id FROM projects;
 INSERT INTO routes SELECT project_namespace_id,id,'Project','tester/'||path FROM projects;
 CREATE TABLE project_daily_statistics (
     id bigserial NOT NULL, project_id bigint NOT NULL REFERENCES projects,
@@ -160,7 +163,7 @@ CREATE TABLE project_daily_statistics (
 ) PARTITION BY RANGE(date);
 CREATE UNIQUE INDEX project_day ON project_daily_statistics(project_id,date DESC);
 SELECT format('CREATE TABLE early_days PARTITION OF project_daily_statistics FOR VALUES FROM (%L) TO (%L)',
-    current_date-30,current_date)
+    current_date-31,current_date)
 \gexec
 SELECT format('CREATE TABLE today PARTITION OF project_daily_statistics FOR VALUES FROM (%L) TO (%L)',
     current_date,current_date+1)
@@ -200,6 +203,20 @@ model -c "UPDATE routes SET path='tester/e7ac0383b1-ui' WHERE source_id=914"
 model -c 'UPDATE projects SET namespace_id=78 WHERE id=911'
 refuse_replay false 'project or namespace'
 model -c 'UPDATE projects SET namespace_id=77 WHERE id=911'
+model -c 'UPDATE namespaces SET organization_id=2 WHERE id=77'
+refuse_replay false 'project or namespace'
+model -c 'UPDATE namespaces SET organization_id=1 WHERE id=77'
+model -c 'UPDATE namespaces SET organization_id=2 WHERE id=1014'
+refuse_replay false 'project or namespace'
+model -c 'UPDATE namespaces SET organization_id=1 WHERE id=1014'
+# Both dates fall outside the API window. Counts, totals and projects are unchanged.
+model -c 'UPDATE project_daily_statistics SET date=date-1 WHERE fetch_count=2'
+refuse_replay false 'counts or dates diverged'
+model -c 'UPDATE project_daily_statistics SET date=date+1 WHERE fetch_count=2'
+model -c 'ALTER TABLE project_daily_statistics ALTER COLUMN fetch_count TYPE bigint'
+refuse_replay false 'Unexpected CE daily fetch column types'
+model -c 'ALTER TABLE project_daily_statistics ALTER COLUMN fetch_count TYPE integer'
+replay false | cmp "$root/receipt" -
 highest=$(model -c 'SELECT max(id) FROM project_daily_statistics')
 model -c "ALTER SEQUENCE project_daily_statistics_id_seq RESTART WITH $highest"
 refuse_replay false 'Invalid daily statistic ID'
