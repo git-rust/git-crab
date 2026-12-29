@@ -18,6 +18,12 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 CE = "1d622aeef067af01274e9569ac3760c8c15c7e1d"
 STRUCTURE = "3d3c22e67ba3c734aa181f7de0c762aff8cae0ee8279f3fd268dcbd619ae0aa8"
+BACKGROUND = {
+    "batched_migration": ("ac3c8cb33f0b586e590470368cea4e40fdf04cc26c90063829de7fe594a01b45",
+                          {0: "paused", 1: "active", 3: "finished", 4: "failed", 5: "finalizing", 6: "finalized"}),
+    "batched_job": ("ff13e5353b46e44ea88701006217badba914653d29e0737bb4785b4bf5a91b9c",
+                    {0: "pending", 1: "running", 2: "failed", 3: "succeeded"}),
+}
 KEY = ("kind", "schema", "relation", "object")
 # Candidates for data-level checks. These are not assertions of semantic equivalence.
 MAPPING = (
@@ -187,6 +193,84 @@ def sqlx_history(env):
                               ORDER BY version),'[]'::json) FROM public._sqlx_migrations"""))
 
 
+def background_sources(ce_repo):
+    models = {}
+    for model, (pin, states) in BACKGROUND.items():
+        path = f"lib/gitlab/database/background_migration/{model}.rb"
+        body = git(ce_repo, "cat-file", "blob", CE+":"+path)
+        declarations = re.findall(rb"^ +state :(\w+), value: (\d+)$", body, re.M)
+        require(digest(body) == pin and [(int(n), name.decode()) for name, n in declarations] == list(states.items()),
+                "unreviewed background migration model")
+        models[model] = dict(source=path, sha256=pin, states=states)
+    return models
+
+
+def background_history(env, rails):
+    """Inspect one frozen CE copy without exporting identifiers, arguments or job metrics."""
+    require(sql(env, "SHOW transaction_read_only").strip() == b"on", "background catalog is writable")
+    observation = json.loads(run_sql(env, b"""
+        BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+        SET LOCAL search_path = pg_catalog;
+        WITH linked AS (
+            SELECT m.status AS parent, j.status AS job, count(*) AS n
+            FROM public.batched_background_migration_jobs j
+            LEFT JOIN public.batched_background_migrations m ON m.id=j.batched_background_migration_id
+            GROUP BY m.status, j.status
+        )
+        SELECT json_build_object(
+            'ledger',(SELECT coalesce(json_agg(encode(sha256(convert_to(version,'UTF8')),'hex')), '[]')
+                      FROM public.schema_migrations),
+            'migrations',(SELECT coalesce(json_agg(json_build_array(status,
+                           encode(sha256(convert_to(queued_migration_version,'UTF8')),'hex'))), '[]')
+                          FROM public.batched_background_migrations),
+            'jobs',(SELECT coalesce(json_agg(json_build_array(parent,job,n)), '[]') FROM linked));
+        ROLLBACK;
+    """))
+    return summarize_background(observation, rails)
+
+
+def summarize_background(observation, rails):
+    markers = {row["marker"] for row in rails.values()}
+    applied = set(observation["ledger"])
+    migrations, versions, jobs = Counter(), Counter(), Counter()
+    parent_states = BACKGROUND["batched_migration"][1]
+    job_states = BACKGROUND["batched_job"][1]
+    # BatchedMigration.unfinished excludes only these two states, including during a hold.
+    terminal = ("finished", "finalized")
+    for status, marker in observation["migrations"]:
+        migrations[parent_states.get(status, "unknown")] += 1
+        if marker is None:
+            versions["unspecified"] += 1
+        elif marker not in markers:
+            versions["outside_source"] += 1
+        elif marker not in applied:
+            versions["missing_from_ledger"] += 1
+        else:
+            versions["source_and_ledger"] += 1
+    unsettled = orphaned = 0
+    for parent, status, count in observation["jobs"]:
+        job = job_states.get(status, "unknown")
+        jobs[job] += count
+        if parent is None:
+            orphaned += count
+        elif parent_states.get(parent) in terminal and job != "succeeded":
+            unsettled += count
+    unfinished = sum(n for state, n in migrations.items() if state not in terminal)
+    risks = []
+    if unfinished:
+        risks.append("batched_background_migrations.status unfinished")
+    if unsettled:
+        risks.append("batched_background_migration_jobs.status not succeeded under terminal parent")
+    if orphaned:
+        risks.append("batched_background_migration_jobs.batched_background_migration_id missing parent")
+    if versions["missing_from_ledger"]:
+        risks.append("batched_background_migrations.queued_migration_version missing from schema_migrations")
+    return dict(schema_migrations=len(observation["ledger"]), matching_markers=len(applied & markers),
+                background_rows=migrations.total(), migrations=migrations, unfinished=unfinished,
+                queued_versions=versions, jobs=jobs, terminal_unsettled_jobs=unsettled,
+                orphan_jobs=orphaned, risks=risks)
+
+
 def bootstrap(env, structure, binary):
     sql(env, "CREATE DATABASE ce_catalog TEMPLATE template0")
     sql(env, "CREATE DATABASE rust_catalog TEMPLATE template0")
@@ -248,6 +332,7 @@ def experiment(ce_repo, candidate, binary, binary_sha256):
     with binary.open("rb") as stream:
         require(hashlib.file_digest(stream, "sha256").hexdigest() == binary_sha256, "candidate binary mismatch")
     structure, rails, expected = sources(ce_repo, candidate)
+    models = background_sources(ce_repo)
     implementation = [HERE / name for name in ("schema.py", "schema_inventory.sql", "snapshot.py")]
     metadata = dict(ce=CE, version="19.6.2", structure_sha256=STRUCTURE, candidate=candidate,
                     driver=git(ROOT, "rev-parse", "HEAD").decode().strip(), binary_sha256=binary_sha256,
@@ -260,10 +345,10 @@ def experiment(ce_repo, candidate, binary, binary_sha256):
         integrity = dict(ce=scope(ce, "id"), rust=scope(rust, "api_id"))
         prepared = {side: probe(item) for side, item in (("ce", ce), ("rust", rust))}
         applied = sqlx_history(rust)
-        ce_counts = json.loads(sql(ce, """SELECT json_build_object(
-              'schema_migrations',(SELECT count(*) FROM public.schema_migrations),
-              'background_rows',(SELECT count(*) FROM public.batched_background_migrations))"""))
+        background = background_history(ce, rails)
+    ce_counts = {k: background[k] for k in ("schema_migrations", "background_rows")}
     migrations = dict(rails_source=rails, ce_ddl_only=ce_counts, deployed_rails_state="unknown",
+                      background_models=models, ce_ddl_background=background,
                       sqlx_expected=expected, sqlx_applied=applied, sqlx_errors=check_history(expected, applied))
     comparison = compare(*catalogs)
     comparison.update(metadata=metadata, mapping_version=1, mappings=map_fields(*catalogs),
@@ -281,10 +366,13 @@ def save(out, result):
         with (out / (name+".jsonl")).open("x") as stream:
             for key, facts in sorted(rows.items()):
                 stream.write(json.dumps([*key, facts], sort_keys=True)+"\n")
+    background = migrations["ce_ddl_background"]
     print(json.dumps(dict(metadata=comparison["metadata"], totals=comparison["totals"],
+                          ce_ddl_background=background, deployed_rails_state=migrations["deployed_rails_state"],
                           sqlx_count=len(migrations["sqlx_applied"]), sqlx_errors=migrations["sqlx_errors"],
                           behavior=comparison["behavior"]), sort_keys=True))
-    return int(bool(migrations["sqlx_errors"]) or any(item["risks"] for item in comparison["integrity"].values()))
+    return int(bool(migrations["sqlx_errors"] or background["risks"])
+               or any(item["risks"] for item in comparison["integrity"].values()))
 
 
 if __name__ == "__main__":

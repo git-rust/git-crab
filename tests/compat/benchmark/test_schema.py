@@ -1,4 +1,5 @@
 """Offline checks for the D02 inventory comparator."""
+import json
 import tempfile
 from pathlib import Path
 import unittest
@@ -36,6 +37,43 @@ class SchemaTests(unittest.TestCase):
                          ["checksum", "failed", "missing", "unknown"])
         with self.assertRaisesRegex(CheckpointError, "ambiguous"):
             schema.check_history(expected, applied + applied)
+
+    def test_completed_and_unfinished_background_migrations_with_identical_counts(self):
+        complete = dict(ledger=[], migrations=[[3, None], [6, None]], jobs=[[3, 3, 2]])
+        active = dict(complete, migrations=[[1, None], [6, None]], jobs=[[1, 3, 1], [6, 2, 1]])
+        before, after = [schema.summarize_background(sample, {}) for sample in (complete, active)]
+        for key in ("schema_migrations", "background_rows"):
+            self.assertEqual(before[key], after[key])
+        self.assertEqual(before["risks"], [])
+        self.assertEqual((after["unfinished"], after["terminal_unsettled_jobs"]), (1, 1))
+        self.assertEqual(len(after["risks"]), 2)
+
+    def test_job_status_totals_cannot_prove_the_finished_parent_is_consistent(self):
+        facts = dict(ledger=[], migrations=[[1, None], [3, None]])
+        results = [schema.summarize_background(dict(facts, jobs=rows), {}) for rows in (
+            [[1, 1, 1], [3, 3, 1]], [[3, 1, 1], [1, 3, 1]], [[None, 1, 1], [3, 3, 1]])]
+        self.assertTrue(all(r["jobs"] == {"running": 1, "succeeded": 1} for r in results))
+        self.assertEqual([(r["terminal_unsettled_jobs"], r["orphan_jobs"]) for r in results],
+                         [(0, 0), (1, 0), (0, 1)])
+        self.assertEqual([len(r["risks"]) for r in results], [1, 2, 2])
+
+    def test_unreviewed_background_state_machine_is_rejected(self):
+        with patch.object(schema, "git", return_value=b"  state :finished, value: 2\n"), self.assertRaisesRegex(
+                CheckpointError, "unreviewed background"):
+            schema.background_sources(Path("."))
+
+    def test_empty_ddl_stays_unknown_and_a_pending_migration_fails_collection(self):
+        comparison = dict(metadata={}, totals={}, integrity={}, behavior="not_measured")
+        for rows, expected in (([], 0), ([[0, None]], 1)):
+            background = schema.summarize_background(dict(ledger=[], migrations=rows, jobs=[]), {})
+            archive = dict(ce_ddl_background=background, deployed_rails_state="unknown",
+                           sqlx_errors=[], sqlx_applied=[])
+            with tempfile.TemporaryDirectory() as work, patch("builtins.print") as output:
+                status = schema.save(Path(work)/"report", (comparison, archive, [{}, {}]))
+                self.assertEqual(status, expected)
+                summary = json.loads(output.call_args.args[0])
+                self.assertEqual(summary["deployed_rails_state"], "unknown")
+                self.assertEqual(summary["ce_ddl_background"]["unfinished"], expected)
 
     def test_unmatched_inputs_fail_before_bootstrap(self):
         with tempfile.TemporaryDirectory() as work, patch.object(schema, "cluster", side_effect=AssertionError):
