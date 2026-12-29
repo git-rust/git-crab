@@ -493,3 +493,36 @@ difference. Related issues and MRs use the field checks above. Do not infer
 CE runtime behavior from these source expectations or count a restart as
 a paired result. Only synthetic selectors and comparison outcomes appear
 in the capture.
+
+## Project and group boards
+
+Use `--boards` in both `rest_local.py` and the `rest_tag_bindings.py`
+write and verify commands above. The local operator creates a private
+group and project, grants Reporter and Guest access and creates the
+single group board through GraphQL. The GraphQL call and six label
+creates are setup only. The SSH listener uses an ephemeral loopback
+port. The advertised clone port is fixed at 2222 so the restart can
+compare complete response bytes. No SSH connection is made by this plan.
+
+Exercise all 18 board and list REST routes. Keep two project boards,
+rename the first and remove a third. On each parent create three label
+lists, move the last to the front and remove the middle one. Read each
+survivor through its own URL, in individual pages and in the enclosing
+board. Check the empty page, removed IDs, unrelated parents, clone URLs,
+visibility flags, label identity, order and positions. Repeat all 79
+reads after restarting the process. Include Guest, anonymous and outsider
+write attempts alongside the owner's writes.
+
+Compare each response against the CE 19.6.2 source assumptions pinned in
+[rest_boards.py](rest_boards.py). The public v4 board schema supplies the
+embedded list definition for both embedded and direct list responses.
+Keep schema findings separate from fixture values. In particular, check
+the nested duplicate-label error from `render_api_error!` separately
+from Grape's missing-name error. Pagination links and the previous page
+on an out-of-range request still need confirmation on the paired CE host.
+
+The private summary groups differing steps by route, phase and role case
+in `route_gaps`. A role-specific failure survives successful reads by
+other users. Check `unchanged` separately for byte-level restart drift.
+Local matches confer no paired credit. Run the offline controls with
+`python3 -B scripts/compat.py run compat.benchmark.test_rest_boards --timeout 90`.

@@ -17,6 +17,7 @@ import rest
 import rest_badges as badges
 import rest_labels as labels
 import rest_milestones as milestones
+import rest_boards as boards
 import rest_branches as adapter
 import rest_client as client
 import rest_file_head as files
@@ -236,7 +237,7 @@ def resource_reader(origin, credentials, users, contract):
     gid = group["id"]
     levels = {users["owner"]: 50, users["reporter"]: 20}
     api(origin, owner, f"/groups/{gid}/members", dict(user_id=users["reporter"], access_level=20))
-    if contract in (labels, milestones):
+    if contract in (labels, milestones, boards):
         guest = api(origin, credentials["guest"], "/user")
         require(guest["username"] == contract.GUEST and not guest.get("is_admin") and type(guest["id"]) is int
                 and guest["id"] > 0 and guest["id"] not in users.values())
@@ -257,7 +258,7 @@ def resource_reader(origin, credentials, users, contract):
                 and g["visibility"] == p["visibility"] == "private")
         members = api(app, owner, f"/groups/{gid}/members/all")
         require(len(members) == len(levels) and {m["id"]: m["access_level"] for m in members} == levels)
-        if contract in (labels, milestones):
+        if contract in (labels, milestones, boards):
             actor = api(app, credentials["guest"], "/user")
             require(actor["username"] == contract.GUEST and not actor.get("is_admin") and levels[actor["id"]] == 10)
 
@@ -272,9 +273,9 @@ def resource_reader(origin, credentials, users, contract):
 
 def diagnostic(output, binary, *, tag_pages=False, unsigned=False, file_head=False,
                commit_statuses=False, markdown_uploads=False, group_uploads=False, badge_scope=False, label_scope=False,
-               milestone_scope=False):
+               milestone_scope=False, board_scope=False):
     require(sum((tag_pages, unsigned, file_head, commit_statuses, markdown_uploads, group_uploads, badge_scope,
-                 label_scope, milestone_scope)) <= 1)
+                 label_scope, milestone_scope, board_scope)) <= 1)
     reader = files.read if file_head else refs.read if unsigned else tags.read if tag_pages else read
     tag_pages = tag_pages or unsigned
     env = {k: os.environ[k] for k in ("PATH", "LD_LIBRARY_PATH", "PGSHAREDIR") if k in os.environ}
@@ -287,13 +288,16 @@ def diagnostic(output, binary, *, tag_pages=False, unsigned=False, file_head=Fal
         source.mkdir(mode=0o700)
         env.update(HOME=work, TMPDIR=work, TZ="UTC", LC_ALL="C", FORGE_GRAVATAR_ENABLED="false",
                    GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+        if board_scope:
+            # Keep advertised clone URLs stable. The actual loopback SSH listener still uses port 0.
+            env["FORGE_SSH_PUBLIC_PORT"] = boards.PUBLIC_SSH
         with smoke.cluster(root, env) as dsn:
             env["DATABASE_URL"] = dsn
             output["stage"] = "accounts"
             credentials = {role: smoke.run(binary, "create-user", name, env=env).stdout.decode().strip()
                            for role, name in NAMES.items()}
-            resource = milestones if milestone_scope else labels if label_scope else badges
-            if label_scope or milestone_scope:
+            resource = boards if board_scope else milestones if milestone_scope else labels if label_scope else badges
+            if label_scope or milestone_scope or board_scope:
                 token = smoke.run(binary, "create-user", resource.GUEST, env=env).stdout.decode().strip()
                 require(token and token not in credentials.values())
                 credentials["guest"] = token
@@ -304,7 +308,7 @@ def diagnostic(output, binary, *, tag_pages=False, unsigned=False, file_head=Fal
                 port = client.endpoint(origin)
                 output["stage"] = "seed"
                 fixture = seed(origin, credentials, source, file_head=file_head)
-                if badge_scope or label_scope or milestone_scope:
+                if badge_scope or label_scope or milestone_scope or board_scope:
                     reader = resource_reader(origin, credentials, fixture[0], resource)
                 if group_uploads:
                     reader = group_reader(origin, credentials, fixture[0])
@@ -344,6 +348,7 @@ def main():
     parser.add_argument("--source-sha", required=True)
     parser.add_argument("--binary-sha256", required=True)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--boards", action="store_true", help="check group and project boards and list ordering")
     mode.add_argument("--milestones", action="store_true", help="check group and project milestones")
     mode.add_argument("--labels", action="store_true", help="exercise group and project label lifecycles")
     mode.add_argument("--badges", action="store_true", help="bind private group and project badges")
@@ -362,7 +367,9 @@ def main():
     output = dict(format_version=1, request_plan_sha256=request_plan_sha256(),
                   mode="single_engine", stage="pins", outcome="blocked", routes=list(plan.ROUTES),
                   ce_sha=ledger.CE, paired=False, behavioral_passes=0, blocked_legs=list(ledger.LEGS))
-    if args.milestones:
+    if args.boards:
+        output.update(request_plan_sha256=boards.digest(), mode=boards.MODE, routes=list(boards.ROUTES))
+    elif args.milestones:
         output.update(request_plan_sha256=milestones.digest(), mode=milestones.MODE, routes=list(milestones.ROUTES))
     elif args.labels:
         output.update(request_plan_sha256=labels.digest(), mode=labels.MODE, routes=list(labels.ROUTES))
@@ -401,6 +408,8 @@ def main():
             files.check_ce(args.ce_source)
         if args.commit_statuses:
             statuses.check_ce(args.ce_source)
+        if args.boards:
+            boards.check_ce(args.ce_source)
         if args.milestones:
             milestones.check_ce(args.ce_source)
         if args.labels:
@@ -412,7 +421,7 @@ def main():
         diagnostic(output, binary, tag_pages=args.tag_pages, unsigned=args.unsigned_refs,
                    file_head=args.file_head, commit_statuses=args.commit_statuses,
                    markdown_uploads=args.markdown_uploads, group_uploads=args.group_uploads, badge_scope=args.badges,
-                   label_scope=args.labels, milestone_scope=args.milestones)
+                   label_scope=args.labels, milestone_scope=args.milestones, board_scope=args.boards)
     except Exception as error:
         # Keep command lines, server logs, URLs and HTTP bodies in the disposable workspace.
         output["fault"] = type(error).__name__
