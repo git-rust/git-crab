@@ -65,6 +65,21 @@ all six legs. Unclassified owners, dynamic or ambiguous declarations
 and previously reviewed sources stay unchanged. These links establish source provenance only. The tool
 executes no requests and awards no compatibility credit.
 
+In an explicit parent resource, a bare `resource do` or `namespace do`
+can group routes under a shared filter. For example, the export handlers in
+`lib/api/project_export.rb` keep the `/projects` prefix. Only an argument-free
+block with no block parameters inherits the prefix. Inspect the nested
+declarations for collisions with routes directly on the parent. A static
+link does not establish that a feature flag or authorization check allows
+the request.
+
+A reopened class such as `API::Integrations` can contain a separate API
+inside a Ruby module. Check the outer class mount and the full inner
+owner, including the module name. The inner class must inherit directly
+from `::API::Base` and have its own mount. For example, the two Jira
+`Subscriptions` classes retain their distinct `JiraConnect` and `JiraForge`
+owners. The parent mount supplies no URL path or endpoint by itself.
+
 For the two MLflow entrypoints, check the extra `entrypoint` record.
 It contains the reviewed CE file and blob, the outer mount, the project
 prefix and the inner mount line for the child class. The prefix constant

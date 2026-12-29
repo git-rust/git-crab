@@ -57,6 +57,11 @@ def methods(statements, prefix=""):
     for node in statements:
         if node[0] != "method_add_block" or node[2][0] != "do_block" or node[2][2][0] != "bodystmt":
             continue
+        match node:
+            case ["method_add_block", ["method_add_arg", ["fcall", ["@ident", "resource" | "namespace", _]], []],
+                  ["do_block", None, ["bodystmt", body, None, None, None]]] if prefix:
+                yield from methods(body, prefix)
+                continue
         if prefix and (implicit := pathless_verb(node[1])):
             line, verb = implicit
             yield line, verb + " " + prefix
@@ -90,9 +95,12 @@ def methods(statements, prefix=""):
             yield ident[2][0], name.upper() + " " + full
 
 
-def classes(statements):
-    for name, base, body in ruby_sources.classes(statements):
-        if (base and base[0] == "const_path_ref" and base[1][0] == "top_const_ref"
+def classes(statements, mounted=None, prefix=""):
+    for name, base, body in ruby_sources.classes(statements, prefix):
+        if base is None and mounted and mounted.get(name):
+            # A reopened API class can wrap a separately mounted child.
+            yield from classes(body, mounted, name + "::")
+        elif (base and base[0] == "const_path_ref" and base[1][0] == "top_const_ref"
                 and base[1][1][:2] == ["@const", "API"] and base[2][:2] == ["@const", "Base"]):
             yield name, body
 
@@ -155,7 +163,7 @@ def collect(checkout, files, paths):
         entries = {p: row["ce_blob"] for p, row in group.items()}
         trees = ruby_sources.parse(group, ce_sources.blobs(checkout, entries), ".rb")
         for path, tree in trees.items():
-            for owner, body in classes(tree[1]):
+            for owner, body in classes(tree[1], mounted):
                 via = nested.get(owner)
                 if owner not in mounted and not via:
                     continue

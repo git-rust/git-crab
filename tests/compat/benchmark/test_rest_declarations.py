@@ -200,6 +200,88 @@ class StaticRoutes(unittest.TestCase):
             self.assertFalse(routes.propose(*args)[0])
 
 
+class InheritedPaths(unittest.TestCase):
+    @staticmethod
+    def wrapper(name, *body):
+        item = pathless(name)
+        item[2][2][1] = list(body)
+        return item
+
+    def test_anonymous_wrappers_keep_parent_path_and_sibling_scope(self):
+        for kind in ("namespace", "resource"):
+            group = self.wrapper(kind, block("get", ":id/repository/branches"), pathless("post"))
+            parent = block("resource", "projects", group, block("delete", ":id"))
+            self.assertEqual(list(routes.methods([parent])),
+                             [(7, ROUTE), (7, "POST /projects"), (7, "DELETE /projects/:id")])
+
+    def test_no_root_fallback_or_dynamic_wrapper(self):
+        child = block("get", ":id/repository/branches")
+        self.assertFalse(list(routes.methods([self.wrapper("resource", child)])))
+        computed = self.wrapper("namespace", child)
+        computed[1][2] = ["arg_paren", ["vcall", ["@ident", "path", [1, 0]]]]
+        parameterized = self.wrapper("resource", child)
+        parameterized[2][1] = ["block_var"]
+        conditional = self.wrapper("resource", ["if", [], [child], None])
+        items = [computed, parameterized, conditional, self.wrapper("helpers", child),
+                 self.wrapper("before", child), self.wrapper("segment", child)]
+        self.assertFalse(list(routes.methods([block("resource", "projects", *items)])))
+
+    def test_anonymous_wrapper_cannot_hide_a_duplicate(self):
+        child = block("get", ":id/repository/branches")
+        parent = block("resource", "projects", child, self.wrapper("namespace", child))
+        self.assertEqual(list(routes.methods([parent])), [(7, ROUTE), (7, ROUTE)])
+
+    @staticmethod
+    def nested():
+        def ref(name):
+            return ["const_ref", ["@const", name, [3, 5]]]
+
+        base = ["const_path_ref", ["top_const_ref", ref("API")[1]], ref("Base")[1]]
+        body = [block("resource", "integrations", pathless("post"))]
+        child = ["class", ref("Subscriptions"), base, ["bodystmt", body]]
+        inner = ["module", ref("JiraForge"), ["bodystmt", [child]]]
+        parent = ["class", ref("Integrations"), None, ["bodystmt", [inner]]]
+        tree = ["module", ref("API"), ["bodystmt", [parent]]]
+        return tree, parent, child
+
+    def test_nested_class_in_a_reopened_owner_preserves_its_module(self):
+        tree, _, child = self.nested()
+        mounted = {"API::Integrations": [318], "API::Integrations::JiraForge::Subscriptions": [324]}
+        self.assertEqual(list(routes.classes([tree], mounted)),
+                         [("API::Integrations::JiraForge::Subscriptions", child[3][1])])
+
+    def test_missing_outer_mount_or_unrelated_superclass_cannot_supply_a_prefix(self):
+        tree, parent, child = self.nested()
+        for mounted in ({}, {"Other::Integrations": [318]}, {"API::Integrations": []}):
+            self.assertFalse(list(routes.classes([tree], mounted)))
+        parent[2] = ["var_ref", ["@const", "Other", [1, 0]]]
+        self.assertFalse(list(routes.classes([tree], {"API::Integrations": [318]})))
+        parent[2] = None
+        child[2] = ["var_ref", ["@const", "Base", [3, 0]]]
+        self.assertFalse(list(routes.classes([tree], {"API::Integrations": [318]})))
+
+    def test_reopened_parent_mount_does_not_register_an_unmounted_child(self):
+        from unittest.mock import patch
+        tree, _, _ = self.nested()
+        mounted = {"API::Integrations": [318], "API::Integrations::JiraConnect::Subscriptions": [322]}
+        path = "lib/api/integrations/jira_forge/subscriptions.rb"
+        files = {path: {"ce_blob": BLOB}}
+        with (patch.object(routes.rest, "git_blob", return_value=b""),
+              patch.object(routes, "mounts", return_value=mounted),
+              patch.object(routes, "nested_mounts", return_value={}),
+              patch.object(routes.ruby_sources, "parse", return_value={path: ["program", [tree]]})):
+            self.assertFalse(routes.collect(None, files, [path]))
+            mounted["API::Integrations::JiraForge::Subscriptions"] = [324]
+            item, = routes.collect(None, files, [path])
+        self.assertEqual(item["mounts"], [324])
+        self.assertEqual(item["route"], "POST /integrations")
+
+    def test_outer_owner_is_not_the_endpoint(self):
+        tree, parent, child = self.nested()
+        parent[3][1] = [block("get", "wrong"), ["if", [], [child], None]]
+        self.assertFalse(list(routes.classes([tree], {"API::Integrations": [318]})))
+
+
 class NestedMounts(unittest.TestCase):
     def setUp(self):
         self.name = "API::Ml::Mlflow"
