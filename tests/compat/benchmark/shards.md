@@ -115,8 +115,15 @@ The monotonic deadline starts before each ticket appears. Delivery and
 slot validation must finish before the individual job limit and the
 total schedule limit. Submit all legs, both sides and every attempt
 even when blocked. A missing or invalid delivery stops later waves.
-The collector rechecks all input bytes and seals a private ledger after
-the last wave. Final reconciliation and ledger writing follow the
+After each wave, the collector checks the exact set of tickets and
+deliveries. A changed ticket, an indirect file or a changed earlier
+delivery stops dispatch before the next ticket. This barrier uses the
+same total time budget. Keep writers on a private local filesystem.
+The collector caches digests for unchanged files between barriers using
+device, inode, size and nanosecond modification and change times. These
+checks cannot prevent concurrent writes. After the last wave the
+collector reads every input again without that cache before sealing the
+private ledger. Final reconciliation and ledger writing follow the
 delivery deadline. Save the printed receipt independently and verify
 the ledger before comparison.
 

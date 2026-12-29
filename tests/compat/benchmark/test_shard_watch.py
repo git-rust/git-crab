@@ -170,6 +170,80 @@ class DeliveryWatch(unittest.TestCase):
         self.assertEqual(self.status()["state"], "invalid")
         self.assertFalse((self.out / "wave-2.json").exists())
 
+    def check_barrier(self, change):
+        def worker(poll):
+            self.healthy(poll)
+            if self.path("rest").exists() and not self.path("readback").exists():
+                change()
+
+        with self.assertRaises((ValueError, FileNotFoundError)):
+            self.run_watch(worker)
+        self.assertEqual(self.status()["state"], "invalid")
+        self.assertEqual(self.status()["wave"], 2)
+        self.assertFalse((self.out / "wave-3.json").exists())
+        self.assertFalse((self.out / "ledger").exists())
+
+    def test_changed_predecessor_does_not_dispatch_next_wave(self):
+        def change():
+            path = self.path("prepare")
+            path.write_bytes(path.read_bytes() + b" ")
+
+        self.check_barrier(change)
+
+    def test_same_length_replacement_between_waves(self):
+        def change():
+            path = self.path("prepare")
+            replacement = self.root/"replacement"
+            replacement.write_bytes(b"x" * path.stat().st_size)
+            replacement.replace(path)
+
+        self.check_barrier(change)
+
+    def test_same_bytes_via_symlink_are_not_accepted(self):
+        def change():
+            original = self.root/"moved"
+            path = self.path("prepare")
+            path.rename(original)
+            path.symlink_to(original)
+
+        self.check_barrier(change)
+
+    def test_changed_earlier_ticket_stops_dispatch(self):
+        self.check_barrier(lambda: (self.out/"wave-1.json").write_bytes(b"{}"))
+
+    def test_missing_current_ticket_stops_dispatch(self):
+        self.check_barrier(lambda: (self.out/"wave-2.json").unlink())
+
+    def test_extra_ticket_stops_dispatch(self):
+        self.check_barrier(lambda: (self.out/"wave-90.json").write_bytes(b"{}"))
+
+    def test_barrier_cannot_borrow_time_from_a_new_schedule(self):
+        original = watch.barrier
+
+        def delayed(*args):
+            original(*args)
+            self.clock += self.plan["deadline_s"] * watch.SECOND
+
+        with patch.object(watch, "barrier", side_effect=delayed), self.assertRaises(TimeoutError):
+            self.run_watch()
+        self.assertEqual(self.status()["state"], "timeout")
+        self.assertEqual(self.status()["wave"], 1)
+        self.assertFalse((self.out/"wave-2.json").exists())
+
+    def test_identical_republication_and_final_uncached_read(self):
+        def worker(poll):
+            self.healthy(poll)
+            if self.path("rest").exists() and not self.path("readback").exists():
+                replacement = self.root/"replacement"
+                replacement.write_bytes(self.path("prepare").read_bytes())
+                replacement.replace(self.path("prepare"))
+
+        with patch.object(ledger, "read_file", wraps=ledger.read_file) as read:
+            self.run_watch(worker)
+        # Acceptance, first barrier, changed inode, independent final read.
+        self.assertEqual(sum(call.args[1] == self.path("prepare").name for call in read.call_args_list), 4)
+        self.assertEqual(self.verify(), self.status())
+
     def test_changed_delivery_cannot_be_sealed(self):
         def worker(poll):
             self.healthy(poll)
