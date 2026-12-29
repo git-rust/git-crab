@@ -183,7 +183,7 @@ def exercise(driver, root, env, people, out):
     out["differences"] = differences(out["steps"], heads)
 
 
-def run(args, out):
+def run(args, out, scenario=exercise, sources=SOURCES):
     # Load the same private fixture as the browser diagnostic only for live runs.
     import wiki_follow_local as driver
 
@@ -201,12 +201,12 @@ def run(args, out):
         "plan_sha256",
     ):
         out[key] = metadata[key]
-    for path, digest in SOURCES.items():
+    for path, digest in sources.items():
         raw = subprocess.check_output(
             [*ce_sources.git(args.ce_source), "show", ledger.CE + ":" + path]
         )
         ledger.require(ledger.digest(raw) == digest, "CE source drift")
-    out["ce_sources"] = SOURCES
+    out["ce_sources"] = sources
     binary = args.binary.resolve(strict=True)
     os.environ.update(NO_PROXY="127.0.0.1,localhost", no_proxy="127.0.0.1,localhost")
     with tempfile.TemporaryDirectory(prefix="wiki-api-") as raw, chdir(raw):
@@ -245,12 +245,12 @@ def run(args, out):
                 for person in people.values():
                     person["base"] = base
                 out["stage"] = "seed"
-                exercise(driver, root, env, people, out)
+                scenario(driver, root, env, people, out)
     out["stage"] = "finished"
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+def main(*, scenario=exercise, sources=SOURCES, mode="local-wiki-versions", description=__doc__):
+    parser = argparse.ArgumentParser(description=description, allow_abbrev=False)
     for name in ("scope", "ce-source", "binary", "out"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--source-sha", required=True)
@@ -262,7 +262,7 @@ def main():
             not args.out.resolve().is_relative_to(protected.resolve()), "unsafe report destination"
         )
     out = dict(
-        mode="local-wiki-versions",
+        mode=mode,
         domain="W06",
         paired=False,
         behavioral_passes=0,
@@ -274,7 +274,7 @@ def main():
     )
     with args.out.open("xb") as stream:
         try:
-            run(args, out)
+            run(args, out, scenario, sources)
             status = int(bool(out["differences"]))
         except Exception as exc:
             out["lab_error"] = type(exc).__name__

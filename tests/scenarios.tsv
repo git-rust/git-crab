@@ -333,6 +333,8 @@ compat.benchmark.wiki_follow_local	tests/compat/benchmark/wiki_follow_local.py	m
 compat.benchmark.test_wiki_follow	tests/compat/benchmark/test_wiki_follow.py	pr	10	benchmark-ui	fixture	python	-	-
 compat.benchmark.wiki_versions_local	tests/compat/benchmark/wiki_versions_local.py	manual	1	benchmark-rest	temp	local,ce-source,git,python	-	--scope <lock-directory> --binary <forge-server> --binary-sha256 <digest> --source-sha <commit> --ce-source <checkout> --out <new-file>
 compat.benchmark.test_wiki_versions	tests/compat/benchmark/test_wiki_versions.py	pr	12	benchmark-rest	fixture	python	-	-
+compat.benchmark.wiki_reuse_local	tests/compat/benchmark/wiki_reuse_local.py	manual	1	benchmark-rest	temp	local,ce-source,git,python	-	--scope <lock-directory> --binary <forge-server> --binary-sha256 <digest> --source-sha <commit> --ce-source <checkout> --out <new-file>
+compat.benchmark.test_wiki_reuse	tests/compat/benchmark/test_wiki_reuse.py	pr	7	benchmark-rest	fixture	python	-	-
 compat.benchmark.timed_wiki	tests/compat/benchmark/timed_wiki.py	helper	0	benchmark-budgets	temp	local,python	compat.benchmark.timed_http	-
 compat.benchmark.test_timed_wiki	tests/compat/benchmark/test_timed_wiki.py	pr	10	benchmark-budgets	fixture	python	-	-
 compat.benchmark.rest_local	tests/compat/benchmark/rest_local.py	manual	1	benchmark-rest	temp	local,ce-source,git,python	-	--binary <forge-server> --binary-sha256 <digest> --source-sha <commit> --ce-source <checkout> --out <new-file>
