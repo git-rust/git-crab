@@ -454,11 +454,15 @@ e8_fence() {
 # The CI hook is removed before the issue hook runs. Its request journal
 # disappears with it, but the committed delivery effect remains in the dump.
 e8_record_delivery() {
-    local kind=$1 project=$2
+    local kind=$1 project=$2 journal=
     [[ $E7_SIDE == forge && ${E8_PAIRED:-0} == 1 && ${E8_REPLAY:-0} != 1 ]] || return 0
     [[ $kind == issue || $kind == push ]] || return 1
     [[ ! -e $E7_ROOT/$kind.delivery ]] || return 1
+    if [[ $kind == issue ]]; then
+        journal=$(jq -ceS '.[0].request_data | objects' "$E7_ROOT/response" | sha256sum) || return 1
+    fi
     tail -n +2 "$E7_ROOT/receipt" | jq -ces --arg kind "$kind" --argjson project "$project" \
+        --arg journal "${journal%% *}" \
         --slurpfile wire "$E7_ROOT/$kind.wire" --slurpfile api "$E7_ROOT/response" '
         select(length==1 and ($wire|length)==1 and ($api|length)==1 and ($api[0]|length)==1) |
         .[0] as $body | $wire[0] as $w | $api[0][0] as $e |
@@ -471,11 +475,11 @@ e8_record_delivery() {
           select($body.object_attributes.project_id==$project and
                  $body.object_attributes.id==$e.request_data.object_attributes.id and
                  ($body.object_attributes.id|type=="number" and .>0 and .==floor)) |
-          {object_id:$body.object_attributes.id,commit_sha:null}
+          {object_id:$body.object_attributes.id,commit_sha:null,journal_sha256:$journal}
         else
           select($body.project_id==$project and $body.ref=="refs/heads/e8-proof-a" and
                  $body.after==$e.request_data.after and ($body.after|test("^[0-9a-f]{40}$"))) |
-          {object_id:$project,commit_sha:$body.after}
+          {object_id:$project,commit_sha:$body.after,journal_sha256:null}
         end | .+{object_kind:$e.trigger,source_id:$w.source_id,project_id:$project,payload_sha256:$w.payload_sha256}' \
         > "$E7_ROOT/$kind.delivery.new" || return 1
     mv "$E7_ROOT/$kind.delivery.new" "$E7_ROOT/$kind.delivery"

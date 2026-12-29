@@ -27,7 +27,7 @@ receive() {
     if e8_record_delivery "$kind" 100; then echo 'Accepted a mismatched project' >&2; exit 1; fi
     e8_record_delivery "$kind" "$project"
     jq -e --arg digest "${digest%% *}" '.payload_sha256==$digest and
-        (keys==["commit_sha","object_id","object_kind","payload_sha256","project_id","source_id"])' \
+        (keys==["commit_sha","journal_sha256","object_id","object_kind","payload_sha256","project_id","source_id"])' \
         "$E7_ROOT/$kind.delivery" >/dev/null
 }
 
@@ -35,11 +35,14 @@ receive push 13 11111111-1111-4111-8111-111111111111 \
     '{"ref":"refs/heads/e8-proof-a", "after":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","project_id":13,"project":{"id":13},"object_kind":"push","text":"café"}'
 receive issue 11 22222222-2222-4222-8222-222222222222 \
     '{"object_attributes":{"id":7,"project_id":11},"project":{"id":11},"object_kind":"issue","text":"private fixture"}'
+journal=$(jq -cS '.[0].request_data' "$E7_ROOT/response" | sha256sum)
 e8_hash_checkpoint
 (
     cd "$E8_CHECKPOINT"
     sha256sum --quiet -c SHA256SUMS
     grep -Eq '^[0-9a-f]{64}  forge-deliveries.json$' SHA256SUMS
+    jq -e --arg digest "${journal%% *}" '.[0].journal_sha256==$digest and .[1].journal_sha256==null' \
+        forge-deliveries.json >/dev/null
     jq -e 'map([.object_kind,.object_id,.project_id,.commit_sha])==
         [["issue_hooks",7,11,null],["push_hooks",13,13,("a"*40)]]' forge-deliveries.json >/dev/null
 )
