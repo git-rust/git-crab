@@ -94,3 +94,56 @@ importer on a generated project. It earns zero behavioral passes and leaves
 `conversion_verified` and `release` false. Original Git histories, live
 download permissions, both full conversion legs and paired replay still
 require separate evidence.
+
+## Rehearse the registry project's Git LFS import
+
+Use a fresh, trusted round A checkpoint with both namespace ID receipts,
+plain PostgreSQL dumps and the [pinned account import prerequisites](conversion_stages.md#check-the-round-a-account-and-ssh-key-import).
+Use a short private `TMPDIR` outside the checkout. Keep the candidate binary
+outside the capture. This mode imports the captured registry Git history.
+Run the generated four-project rehearsal with `--project-grants` separately.
+
+```bash
+umask 077
+python3 -B tests/compat/benchmark/conversion_keys.py \
+  --source "$SOURCE_SHA" --binary "$BINARY_SHA256" --driver "$DRIVER_SHA" \
+  --attempt "$ATTEMPT_ID" --e8 "$ROUND_A_INPUT" "$ROUND_A_SHA256" \
+  --checkpoint "$FENCED_CAPTURE" --executable "$FORGE_BIN" --project-lfs
+python3 -B scripts/compat.py run compat.benchmark.test_conversion_lfs --timeout 120
+```
+
+The basic copy check verifies the 65,536 bytes in each archive. Those bytes
+alone cannot distinguish two GitCrab repository UUIDs. This probe uses only
+a verified clone and reads both dumps as COPY text. It checks each registry
+project and its owner against the API, locates CE's hashed repository and
+GitCrab's UUID and matches the CE object and project link to the
+[manifest](../../../scripts/export-lfs-manifest.sql). Both histories must
+resolve the [round A commit](../../../tools/e8/lfs.sh) on `main`, with its
+exact attributes and pointer to the same payload. Moving an unchanged
+object to a foreign UUID, changing just the project's link or supplying
+valid replacement commits for a different payload must fail before import,
+even after refreshing the outer hashes.
+
+Only the single initial SHA-1 commit with four loose objects or one
+version 2 pack of four small, non-delta objects is supported. The probe
+checks lengths before asking Git to regenerate the pack index and run
+`fsck` in new bare repositories. It reads a loose or packed main ref,
+ignores captured hooks and configuration and refuses unsupported refs
+and alternate stores. It never restores SQL or unpacks an entire tar.
+Selected COPY rows must fit in 64 KiB.
+
+After the account check, import the CE history under the original project
+ID using a dry-run snapshot digest. Reapply the memberships and compare
+receipts and all three effective grants against SQL. In this disposable
+target only, check for missing bytes, an unrelated manifest and a
+single-byte source change. Run [import-lfs](../../../src/lfs/import.rs)
+twice using the GitLab layout. Require one reachable pointer, stable
+target file identity, complete byte equality and a matching
+[check-lfs](../../../src/lfs/audit.rs) result. Flip one stored byte,
+require both native commands to refuse it, then restore and check again.
+
+Exit 0 adds aggregate `project_lfs` evidence. Exit 2 rejects inconsistent
+inputs, unsupported layouts or a failed rehearsal. This checks both source
+histories and the local forward importer. Live CE, reverse import, LFS
+network transfers, authorization through a client and converted round B
+still need separate evidence. Behavioral credit remains zero.

@@ -10,6 +10,7 @@ import tempfile
 import conversion
 import conversion_grants as grants
 import conversion_copies as copies
+import conversion_lfs as lfs
 import conversion_upload as upload
 import fixtures_local as lab
 import lab_driver
@@ -109,7 +110,8 @@ def imports(home, env, binary, folder, raw, plan):
 
 
 def exercise(checkpoint, executable, e8, source, binary, driver, attempt, *,
-             project_grants=False, project_upload=False):
+             project_grants=False, project_upload=False, project_lfs=False):
+    ledger.require(not (project_lfs and project_grants), "choose one registry history")
     ledger.require(not project_upload or project_grants, "project upload requires project grants")
     raw, _, _ = copies.stages.read_e8(source, binary, e8)
     sqlx = lab_driver.sqlx_digest(source)
@@ -121,6 +123,7 @@ def exercise(checkpoint, executable, e8, source, binary, driver, attempt, *,
         folder = destination/"inputs/ce"
         plan = expected(folder, raw)
         attachment = upload.plan(folder.parent, raw, plan) if project_upload else None
+        registry = lfs.plan(root, folder.parent, raw, plan) if project_lfs else None
         # Only execute the operator-selected build, never a file from the checkpoint.
         path = executable.resolve(strict=True)
         ledger.require(path.is_file() and not path.is_relative_to(checkpoint.resolve()), "invalid executable")
@@ -136,6 +139,8 @@ def exercise(checkpoint, executable, e8, source, binary, driver, attempt, *,
             mapping = imports(home, env, selected, folder, raw, plan)
             if project_grants:
                 result["project_grants"] = grants.exercise(home, env, selected, folder, raw, plan, mapping)
+            if registry is not None:
+                result["project_lfs"] = lfs.exercise(home, env, selected, folder, raw, plan, mapping, registry)
             if attachment is not None:
                 result["project_upload"] = upload.exercise(home, env, selected, attachment, mapping)
         copies.verify(destination/"inputs", e8, source, binary, driver, attempt)
@@ -154,11 +159,12 @@ def main(argv=None):
     parser.add_argument("--executable", type=Path, required=True)
     parser.add_argument("--project-grants", action="store_true", help="import grants on generated Git repositories")
     parser.add_argument("--project-upload", action="store_true", help="check the attachment with --project-grants")
+    parser.add_argument("--project-lfs", action="store_true", help="rehearse the frozen LFS registry history")
     args = parser.parse_args(argv)
     try:
         result = exercise(args.checkpoint, args.executable, copies.stages.read(args.e8),
                           args.source, args.binary, args.driver, args.attempt, project_grants=args.project_grants,
-                          project_upload=args.project_upload)
+                          project_upload=args.project_upload, project_lfs=args.project_lfs)
     except (OSError, KeyError, TypeError, ValueError, AttributeError, RuntimeError,
             snapshot.CheckpointError, subprocess.SubprocessError):
         print(json.dumps(dict(invalid=True, behavioral_passes=0, release=False)))
