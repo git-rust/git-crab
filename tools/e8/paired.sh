@@ -47,10 +47,15 @@ export CE_REVERSE_CONTAINER=$E8_DISPOSABLE_CE_ID CE_REVERSE_URL=http://127.0.0.1
 export E8_OUTPUT=$E8_LAB/converted FBASE=$E8_LAB/reverse E8_CE_HTTP_PORT=3457
 unset E8_TRACE_SUPPLEMENT E8_REPLAY PGOPTIONS E8_PAIR_ID
 source tools/e8/reverse/slot.sh
-docker exec "$E8_DISPOSABLE_CE_ID" test -f "/var/opt/gitlab/$e8_original/db.oid"
+# The checkpoint path keeps PostgreSQL online with all CE writers fenced.
+target_sql() {
+    docker exec "$CE_REVERSE_CONTAINER" gitlab-psql -XqAt -v ON_ERROR_STOP=1 -d gitlabhq_production "$@"
+}
+require_parked_slot
 if [[ $# == 0 ]]; then
     [[ ! -e $E8_LAB && ! -e $E8_CHECKPOINT ]]
-    [[ $(docker exec "$E8_DISPOSABLE_CE_ID" gitlab-psql -XAt -d gitlabhq_production -c 'SELECT count(*) FROM projects') == 0 ]]
+    projects=$(target_sql -c 'SELECT count(*) FROM projects')
+    [[ $projects == 0 ]]
     mkdir -m 700 "$E8_LAB"
     echo "Private paired run in $E8_LAB"
 

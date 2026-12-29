@@ -170,6 +170,39 @@ for input in "{\"environment\":{\"driver_revision\":\"$older\"}}" '{}' "$(cat or
 done
 mv original "$saved"
 
+# A stale receipt must stop the run before round A or a checkpoint conversion.
+cp "$driver/reverse/slot.sh" tools/e8/reverse/
+: > tools/e8/require-ce.sh
+(
+    export E7_CE_CONTAINER=model E8_DISPOSABLE_CE_ID
+    E8_DISPOSABLE_CE_ID=$(printf '%064d' 1)
+    export E7_CE_CREDS=model E8_CI_EXE=$FORGE_BIN E8_EXE=$FORGE_BIN E7_EXE=$FORGE_BIN
+    export E8_FORGE_SHA=$current PGOPTIONS=unexpected
+    unset E8_CHECKPOINT E8_LAB_SLOT
+    export PATH=$root:$PATH
+    cat > "$root/docker" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+    'inspect -f {{.Id}} model') echo "$E8_DISPOSABLE_CE_ID" ;;
+    "port $E8_DISPOSABLE_CE_ID 8080/tcp") echo 127.0.0.1:3457 ;;
+    *' cat /var/opt/gitlab/'*'/db.oid') printf 'gitlabhq_production|1\nregistry|2\n' ;;
+    *' test -f /var/opt/gitlab/'*'/db.oid') exit 0 ;;
+    *'SELECT count(*) FROM projects') echo 0 ;;
+    *' FROM pg_database'*)
+        [[ ! -v PGOPTIONS ]] || exit 1
+        printf 'gitlabhq_production|1\nregistry|3\n' ;;
+    *) exit 2 ;;
+esac
+STUB
+    chmod 700 "$root/docker"
+    if E8_LAB=$root/fresh E8_LAB_SLOT=e712345678 bash "$driver/paired.sh" 2>error; then exit 1; fi
+    [[ ! -e $root/fresh ]]
+    grep -Fxq 'Missing or mismatched parked CE databases.' error
+    if bash "$driver/paired.sh" --from-checkpoint 2>error; then exit 1; fi
+    grep -Fxq 'Missing or mismatched parked CE databases.' error
+    [[ ! -e $E8_LAB/reverse ]]
+)
+
 # An in-place rebuild can replace the checked executable before launch.
 # Both entry points must refuse a server without CI preflight before lab setup.
 printf '%s\n' '#!/usr/bin/env bash' 'echo "  --dry-run"' > "$FORGE_BIN"
