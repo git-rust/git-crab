@@ -1,4 +1,4 @@
-"""Review T02 tag, signature and file metadata batches against exact F01 routes."""
+"""Review T02 repository read batches against exact F01 routes."""
 import argparse
 from collections import Counter
 import os
@@ -14,6 +14,7 @@ import rest
 import rest_client
 import rest_file_head as heads
 import rest_signatures as refs
+import rest_statuses as statuses
 import rest_tags
 import selector_inventory
 import ui_bindings
@@ -21,8 +22,9 @@ import ui_bindings
 PLAN = "3853037368309b12fe2985b207049c639574113ecd7a6a27ba51e09a2c8dc292"
 UNSIGNED = "cb3b3eee8029c6243b0d12c7c6557987e67faf2052ef11a1d8745da676a1fbee"
 FILE_HEAD = "b2e4941316211e9b8fcbd9c7f1d6f785997fb33f9d09eaa9478a3782597e8200"
+STATUSES = "7a26f4a6a2bbe366b0fdf06dc7386f6d84c8f85f664baf7d6dd7287389b63ba9"
 FIXTURE = "private-five-tags"
-SLUGS = {rest_tags.ROUTE: "tags",
+SLUGS = {rest_tags.ROUTE: "tags", statuses.ROUTE: "statuses",
          **{k: "signature." + v for k, v in refs.ROUTES.items()},
          **{k: "metadata." + v for k, v in heads.ROUTES.items()}}
 ROLES = ("reporter", "outsider", "anonymous")
@@ -46,8 +48,8 @@ def attempt(row, request):
                    "unexpected tag comparison")
 
 
-def replay(data, source, binary, driver, *, unsigned=False, file_head=False):
-    ledger.require(not (unsigned and file_head), "mixed T02 plans")
+def replay(data, source, binary, driver, *, unsigned=False, file_head=False, commit_statuses=False):
+    ledger.require(sum((unsigned, file_head, commit_statuses)) <= 1, "mixed T02 plans")
     pins = selector_inventory.pins("rest", data)
     ledger.require(pins == dict(driver_sha=driver, source_sha_declared=source, binary_sha256=binary),
                    "different T02 build")
@@ -55,7 +57,12 @@ def replay(data, source, binary, driver, *, unsigned=False, file_head=False):
                   "binary_sha256 driver_sha driver_dirty postgres commit initial reloaded unchanged format_version "
                   "request_plan_sha256".split())
     ledger.hexadecimal(data["commit"], 40)
-    if file_head:
+    if commit_statuses:
+        mode, routes, state = statuses.MODE, [statuses.ROUTE], statuses.STATE
+        planned = list(statuses.requests(1, data["commit"], 1))
+        check, size = statuses.attempt, 34
+        ledger.require(data["request_plan_sha256"] == statuses.digest() == STATUSES, "wrong status plan")
+    elif file_head:
         mode, routes, state = heads.MODE, list(heads.ROUTES), heads.STATE
         planned = list(heads.requests(1, data["commit"]))
         check, size = heads.attempt, 28
@@ -74,7 +81,7 @@ def replay(data, source, binary, driver, *, unsigned=False, file_head=False):
                    and data["mode"] == mode and data["routes"] == routes
                    and re.fullmatch(r"17\.[0-9]+", data["postgres"]) and type(data["unchanged"]) is bool,
                    "unexpected T02 capture")
-    fixture = heads.FIXTURE if file_head else FIXTURE
+    fixture = statuses.FIXTURE if commit_statuses else heads.FIXTURE if file_head else FIXTURE
     links, cases = [], {}
     for phase in BATCHES:
         batch = data[phase]
@@ -91,7 +98,9 @@ def replay(data, source, binary, driver, *, unsigned=False, file_head=False):
             case["steps"].append(dict(id=step, kind="read" if phase == "initial" else "readback"))
             links.append(dict(case_id=name, step=step, phase=phase, index=index,
                               status=row["status"], differences=row["differences"]))
-            if file_head:
+            if commit_statuses:
+                links[-1].update(route=row["id"], expected=request["expected"], body_ok=row["body_ok"])
+            elif file_head:
                 links[-1].update(route=row["id"], expected=request["expected"], metadata=row["metadata"])
             elif unsigned:
                 links[-1].update(route=row["id"], expected=request["expected"], observed=row["envelope"])
@@ -104,8 +113,12 @@ def replay(data, source, binary, driver, *, unsigned=False, file_head=False):
 
 def bind(row, cases, route=rest_tags.ROUTE):
     ledger.require(route in SLUGS, "unknown route")
-    fixture = heads.FIXTURE if route in heads.ROUTES else FIXTURE
-    state = heads.STATE if route in heads.ROUTES else refs.STATE if route in refs.ROUTES else "lightweight-tags"
+    if route == statuses.ROUTE:
+        fixture, state = statuses.FIXTURE, statuses.STATE
+    elif route in heads.ROUTES:
+        fixture, state = heads.FIXTURE, heads.STATE
+    else:
+        fixture, state = FIXTURE, refs.STATE if route in refs.ROUTES else "lightweight-tags"
     if route != rest_tags.ROUTE:
         expected = {f"t02.{SLUGS[route]}.{address}.{role}" for role in ROLES for address in ("id", "path")}
         ledger.require(len(cases) == len(expected) and {c["case_id"] for c in cases} == expected
@@ -137,7 +150,9 @@ def run(args):
         ledger.require(ledger.digest(ledger.read_file(ledger.ROOT, path)) == lock["inputs"][path],
                        "different scope compiler")
     rest.check_ce(args.ce_source)
-    if args.file_head:
+    if args.commit_statuses:
+        statuses.check_ce(args.ce_source)
+    elif args.file_head:
         heads.check_ce(args.ce_source)
     elif args.unsigned_refs:
         refs.check_ce(args.ce_source)
@@ -148,7 +163,7 @@ def run(args):
     prior = coverage_audit.pinned(args.profile.parent, args.profile.name, args.profile_receipt)
     data = coverage_audit.pinned(args.capture.parent, args.capture.name, args.receipt)
     cases, links = replay(data, args.source_sha, args.binary_sha256, args.driver_sha,
-                          unsigned=args.unsigned_refs, file_head=args.file_head)
+                          unsigned=args.unsigned_refs, file_head=args.file_head, commit_statuses=args.commit_statuses)
     routes = data["routes"]
     matches = {}
 
@@ -175,7 +190,7 @@ def run(args):
                    unchanged=data["unchanged"], outcome=data["outcome"], paired=False, approved=False,
                    behavioral_passes=0, blocked_legs=list(ledger.LEGS),
                    files={name: ledger.digest(raw) for name, raw in files.items()})
-    if args.unsigned_refs or args.file_head:
+    if args.unsigned_refs or args.file_head or args.commit_statuses:
         summary["routes"] = routes
     else:
         summary["route"] = rest_tags.ROUTE
@@ -193,6 +208,7 @@ def main():
         cli.add_argument("--" + key, required=True)
     plan = cli.add_mutually_exclusive_group()
     plan.add_argument("--unsigned-refs", action="store_true")
+    plan.add_argument("--commit-statuses", action="store_true")
     plan.add_argument("--file-head", action="store_true")
     args = cli.parse_args()
     try:

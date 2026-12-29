@@ -307,3 +307,35 @@ before interpreting a local difference.
 ```bash
 python3 -B scripts/compat.py run compat.benchmark.test_rest_file_head --timeout 90
 ```
+
+## External commit status history
+
+Pass `--commit-statuses` to the single-engine driver and to both binding
+commands above. Start with a fresh private project and output directory.
+The owner posts four terminal statuses on the same commit and pipeline.
+The final failed scan supersedes the first successful one. Stop before
+reading if the POSTs do not yield distinct increasing IDs and the expected
+pipeline, author, state, ref, timestamps and commit. These writes prepare
+the fixture only. They do not cover the POST route.
+
+For the numeric ID and escaped project path, read all pages of the three
+latest statuses in ascending order. Include retries and traverse all four
+attempts in reverse order with a pipeline ID tie. Filter the two scans
+before taking one row per page. Also check pipeline, ref and stage filters,
+a branch name instead of a literal SHA, malformed parameters, an unknown
+commit, outsider and anonymous access. Compare each body against the setup
+IDs and expected order. Never follow a response Link. Restart and repeat
+all 34 requests. The capture keeps only status codes, header difference
+names and body verdicts for each step.
+
+See CE 19.6.2 `lib/api/commit_statuses.rb:22-72`,
+`lib/api/entities/commit_status.rb:5-39` and
+`spec/requests/api/commit_statuses_spec.rb:142-196`. Link expectations
+use the request parameters including project ID, SHA and default
+`order_by` from `lib/gitlab/pagination/offset_header_builder.rb:59-66`
+and the route definition. Validate these source-derived expectations
+on the paired instance before attributing differences to either server.
+
+```bash
+python3 -B scripts/compat.py run compat.benchmark.test_rest_statuses --timeout 90
+```
