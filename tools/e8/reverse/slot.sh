@@ -12,3 +12,20 @@ else
     e8_converted=e8-324-converted
     e8_destination=e8_324_converted
 fi
+
+# fixture.sh records both OIDs before renaming the original databases. A
+# matching name alone could belong to an older rehearsal on the same host.
+require_parked_slot() {
+    local port original parked
+    port=$(docker port "$CE_REVERSE_CONTAINER" 8080/tcp) || return 1
+    [[ $port == "${CE_REVERSE_URL#http://}" ]] || return 1
+    original=$(docker exec "$CE_REVERSE_CONTAINER" cat "/var/opt/gitlab/$e8_original/db.oid") || return 1
+    parked=$(target_sql -c "SELECT CASE datname WHEN '${e8_previous}_gitlab' THEN 'gitlabhq_production'
+        ELSE 'registry' END,oid FROM pg_database
+        WHERE datname IN ('${e8_previous}_gitlab','${e8_previous}_registry') AND NOT datallowconn
+        ORDER BY 1") || return 1
+    [[ $parked == 'gitlabhq_production|'*$'\nregistry|'* && $parked == "$original" ]] || {
+        echo 'Missing or mismatched parked CE databases.' >&2
+        return 1
+    }
+}

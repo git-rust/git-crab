@@ -15,7 +15,8 @@ review_count=$(source_sql -c 'SELECT count(*) FROM reviews')
 comment_count=$(source_sql -c 'SELECT count(*) FROM review_comments')
 [[ $review_count == 1 && $comment_count == 1 ]]
 review=$(source_sql -c "SELECT json_build_object('uuid',r.project_id,'author',r.author,'id',r.id,'iid',r.iid,
-    'source_branch',r.source_branch,'target_branch',r.target_branch,'title',r.title,'description',r.description,
+    'source_branch',r.source_branch,'target_branch',r.target_branch,'title',r.title,'description',
+    CASE WHEN (to_jsonb(r)->>'description_is_null')::boolean THEN NULL ELSE r.description END,
     'remove_source_branch',r.remove_source_branch,'squash',r.squash,
     'note',n.body,'by',n.author,'note_id',n.id) FROM reviews r JOIN review_comments n ON r.id=n.review_id
     WHERE n.position IS NULL AND r.milestone_id IS NULL")
@@ -27,7 +28,8 @@ if [[ $mode == import && ! -e review-map ]]; then
     # Keep the request status even when a failed transfer prints an empty array.
     count=$(api "$role" GET "$path" | jq -se 'select(length==1) | .[0] | arrays | length')
     if [[ $count == 0 ]]; then
-        jq '{title,description,source_branch,target_branch,remove_source_branch,squash}' <<<"$review" |api "$role" POST "$path" --json @- |
+        jq '{title,description,source_branch,target_branch,remove_source_branch,squash}
+            | if .description==null then del(.description) else . end' <<<"$review" |api "$role" POST "$path" --json @- |
             jq -ce '{kind:"merge_requests",target:.id,project_id,iid}' >> estimate-created
     fi
 fi
@@ -38,7 +40,8 @@ mapping=$(api "$role" GET "$path/$iid" | jq -cse --argjson r "$review" --argjson
       .author.username==$r.author and .state=="opened" and .title==$r.title and
       .force_remove_source_branch==$r.remove_source_branch and .squash==$r.squash and
       .source_branch==$r.source_branch and .target_branch==$r.target_branch and
-      ($r.description|type)=="string" and .description==$r.description)
+      has("description") and ($r | has("description")) and
+      ($r.description==null or ($r.description|type)=="string") and .description==$r.description)
       | {iid,target:.id,source:$r.id,project_id}')
 # Check against the original ID before estimates or notes can change. A
 # failed comparison must leave the original receipt available for diagnosis.

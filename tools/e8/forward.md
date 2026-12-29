@@ -6,6 +6,28 @@ migration. GitCrab requires UUIDs.
 
 Version 1 of [the offline converter](forward.sh) reads a disposable copy of the CE 19.6.2 checkpoint and creates a fresh Forge database. It covers the four benchmark users and their four private personal projects. The original instance had 758 other projects outside this scope. Do not use this script on a production backup or an untrusted archive.
 
+## Account and member history
+
+For the pinned SQLx 387 rehearsal, keep the CE snapshot of the four users,
+project grants, creators and timestamps inside the private conversion
+directory. The converter requires existing user and repository mappings.
+It preserves the access levels and credentials created during provisioning.
+It verifies the history after restart and again after the API reads. A change
+to the UTC activity date during verification stops the rehearsal.
+
+Run `FORGE_BIN=/absolute/path/to/forge-server bash tools/e8/test-late-identity.sh`
+with PostgreSQL 17 to exercise the CLI import and a real database restart.
+
+## Daily fetches
+
+For SQLx 387, read each persisted project statistic and the matching increments
+from the isolated, stopped Redis copy. Each positive increment must have one
+scheduled `FlushCounterIncrementsWorker`. Interrupted flushes, duplicate or
+missing jobs, unknown projects and unsupported totals stop conversion. Replay
+checks all historical dates before verifying the recent owner and outsider
+views. Run `bash tools/e8/test-forward-fetches.sh` with PostgreSQL 17 and
+Redis for the local fixture.
+
 ## Prepare a reader
 
 [Initialize the CE helpers](../../tests/compat/README.md#set-up-the-ce-helpers) before starting the import.

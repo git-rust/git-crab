@@ -95,10 +95,14 @@ E8 lab. It reads the shared host cgroup and compares the limits inside the
 pinned CE container and on the host before and after each window. It needs
 readable cgroup v2 pressure counters, the local Docker socket at
 `/var/run/docker.sock` and working PostgreSQL statistics on both sides.
+Set the revision and binary SHA-256 from the independently verified build
+record before launching a fresh pair. A restart can use the values saved in A.
 
 ```sh
+export E8_CAPACITY=1
+export APPROVED_REVISION APPROVED_BINARY_SHA256
 bash tools/e8/paired.sh --check-candidate &&
-  E8_CAPACITY=1 bash tools/e8/paired.sh
+  bash tools/e8/paired.sh
 ```
 
 The observer opens one read-only psql session per instance before the E7

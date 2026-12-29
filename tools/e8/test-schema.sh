@@ -2,6 +2,8 @@
 # Check the migration boundary and reject a same-number, different-SQL snapshot.
 set -euo pipefail
 source tools/e8/reverse/schema.sh
+source tools/e8/reverse/early-state.sh
+source tools/e8/reverse/late-state.sh
 
 if [[ $# == 0 ]]; then
     : "${FORGE_BIN:?path to the current GitCrab server}"
@@ -230,7 +232,16 @@ for previous in 394 {392..383}; do
     current_count=$((current_count - 1))
     [[ $(check_sqlx_history migrations "$current_version") == "$current_count" ]]
     if check_schema migrations "$current_version" 2>"$root/error"; then exit 1; fi
-    grep -Fxq "Unsupported SQLx migration $current_version" "$root/error"
+    if [[ $current_version == 387 ]]; then
+        grep -Fxq 'Missing Git project ID for wiki verification' "$root/error"
+        (
+            source_sql -d template1 -c 'CREATE DATABASE late_state TEMPLATE postgres'
+            export PGDATABASE=late_state
+            source tools/e8/test-late-state.sh
+        )
+    else
+        grep -Fxq "Unsupported SQLx migration $current_version" "$root/error"
+    fi
 done
 [[ $current_count == 332 ]]
 source_sql -c 'DELETE FROM _sqlx_migrations WHERE version=363'
