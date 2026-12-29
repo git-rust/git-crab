@@ -165,26 +165,54 @@ def parse_time(raw):
     return value
 
 
+class ProvisionWindow:
+    """One UTC timeline and one elapsed-time budget shared by both origins."""
+
+    def __init__(self, clock):
+        self.clock = clock
+        self.started_ns = time.monotonic_ns()
+        self.start = self.last = self.utc()
+        self.same_day = False
+
+    def utc(self):
+        value = self.clock()
+        require(isinstance(value, datetime) and value.utcoffset() is not None, "invalid clock")
+        return value.astimezone(timezone.utc)
+
+    def sample(self):
+        now = self.utc()
+        elapsed = time.monotonic_ns() - self.started_ns
+        require(now >= self.last, "fixture clock moved backwards")
+        require(0 <= elapsed <= 600_000_000_000 and now-self.start <= timedelta(minutes=10), "fixture deadline")
+        require(not self.same_day or now.date() == self.start.date(), "UTC date changed")
+        self.last = now
+        return now
+
+
 class Tenant:
-    def __init__(self, origin, side, graph, start):
+    def __init__(self, origin, side, graph, window):
         self.origin = origin
         self.side = side
         self.graph = graph
-        self.start = start
-        self.expiry = str(start.date() + timedelta(days=2))
+        self.window = window
+        self.start = window.start
+        self.expiry = str(self.start.date() + timedelta(days=2))
         self.marker = checksum([side, graph["groups"]["root"]["path"]])
         self.tokens = dict(admin=origin.admin, anonymous="")
         self.ids = {family: {} for family in graph["counts"]}
         self.commits = []
         self.paths = {"owner": graph["users"]["owner"]}
-        self.latest_created = start
 
     def _exchange(self, role, method, path, body=None):
         try:
             current = self.origin.verify()
             require(isinstance(current, Lease) and positive(current.admin_id)
                     and current == self.origin.lease, "lease changed")
+            window = self.window
+            sent = window.sample() if window is not None else None
             code, _, data = client.request(self.origin.lease.base, self.tokens[role], method, path, body)
+            if window is not None:
+                self.request_window = sent, window.sample()
         except (OSError, ValueError, http.client.HTTPException):
             raise FixtureError("local REST unavailable") from None
         return code, data
@@ -218,6 +246,11 @@ class Tenant:
                 username=username, name=username, email=username+"@example.org",
                 password=secrets.token_urlsafe(34), skip_confirmation=True,
                 can_create_group=True, projects_limit=20), status=201)
+            sent, received = self.request_window
+            earliest, latest = sent-timedelta(seconds=5), received+timedelta(seconds=5)
+            reported = parse_time(user["created_at"]) if "created_at" in user else None
+            if reported is not None:
+                require(earliest <= reported <= latest, "clock outside user creation window")
             uid = self.assign("users", role, user)
             require(uid != self.origin.lease.admin_id and user.get("username") == username
                     and user.get("is_admin") is False, "unexpected user")
@@ -233,11 +266,9 @@ class Tenant:
                     and actor.get("username") == username and actor.get("is_admin", False) is False,
                     "swapped credential")
             created = parse_time(actor.get("created_at"))
-            require(self.start-timedelta(seconds=5) <= created <= self.start+timedelta(seconds=605),
-                    "clock outside fixture window")
-            if "created_at" in user:
-                require(parse_time(user["created_at"]) == created, "creation time mismatch")
-            self.latest_created = max(self.latest_created, created)
+            require(earliest <= created <= latest, "clock outside user creation window")
+            if reported is not None:
+                require(reported == created, "creation time mismatch")
 
     def topology(self):
         groups = self.ids["groups"]
@@ -492,10 +523,8 @@ def provision(reference, candidate, *, seed, profile="small", shard=0, clock=lam
     graph = plan(seed, profile, shard)
     origins = (reference, candidate)
     validate_pair(origins)
-    start = clock()
-    require(isinstance(start, datetime) and start.utcoffset() is not None, "invalid clock")
-    start = start.astimezone(timezone.utc)
-    pair = [Tenant(origin, side, graph, start) for origin, side in zip(origins, SIDES, strict=True)]
+    window = ProvisionWindow(clock)
+    pair = [Tenant(origin, side, graph, window) for origin, side in zip(origins, SIDES, strict=True)]
     for tenant in pair:
         tenant.empty()
     for tenant in pair:
@@ -515,10 +544,10 @@ def provision(reference, candidate, *, seed, profile="small", shard=0, clock=lam
     access = {tenant.side: tenant.project_access() for tenant in pair}
     if after_access is not None:
         after_access(pair)
-    end = clock()
-    require(isinstance(end, datetime) and end.utcoffset() is not None
-            and timedelta(0) <= end.astimezone(timezone.utc)-start <= timedelta(minutes=10), "fixture deadline")
-    require(max(t.latest_created for t in pair) <= end+timedelta(seconds=5), "clock ahead of completion")
+    window.sample()
+    # Checkpoint verification can reuse these tenants after provisioning has finished.
+    for tenant in pair:
+        tenant.window = None
     differences = access_differences(graph, access)
     if differences:
         raise AccessMismatch(graph, access, differences)

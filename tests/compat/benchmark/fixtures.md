@@ -92,11 +92,22 @@ The two installations must have empty project lists, different endpoints, indepe
 credentials and disjoint ownership and storage identities. The second origin must still
 be empty after the first is seeded. The client creates users and projects in different orders,
 checks that their physical IDs vary, and verifies distinct markers in each root description.
-Each generated token must resolve to its intended synthetic identity. The creation time
-read from `GET /user` must fall within the measured UTC provisioning interval with five seconds
-of tolerance and match any timestamp supplied by `POST /users`.
-Both sides use a single expiry two calendar days after the start. Runs longer than ten
-minutes fail the final clock check. Per-request timeouts remain active throughout.
+Each generated token must resolve to its intended synthetic identity. Measure the UTC
+interval for each `POST /users` from dispatch after the lease check through receipt
+of the response. The creation time read from `GET /user` must fall within that interval
+with five seconds of tolerance on either side and match any timestamp supplied by
+the creation response. For example, a creation time 20 seconds after the response
+fails even if later provisioning takes 30 seconds.
+
+Both origins share a ten-minute budget measured independently by the UTC clock
+and a monotonic timer. Check both before and after each REST request and once
+more after the final callback. A backwards UTC step blocks the run. Injected clocks
+must return an aware datetime on every sample. Per-request timeouts still apply
+while waiting for a response. These checks cover provisioning through the access
+cycle. Checkpoint readbacks after provisioning have their own lifecycle.
+
+Both sides use a single expiry two UTC calendar days after the start. Ordinary
+provisioning can cross midnight with that fixed expiry.
 
 On success the return value contains synthetic aliases, counts, plan and observation digests,
 markers, expiry, the access matrix and counts of differing IDs. A complete matrix with any
@@ -264,7 +275,13 @@ Use format 4 separately from the share and administrator cycles. The outsider
 first has no membership. The owner grants Reporter until two days after the
 fixture date, edits the expiry to the current UTC day, grants Reporter again
 and revokes it. GitCrab treats the current date as expired. The diagnostic
-uses only the membership API. It does not adjust clocks or edit database rows directly. If the UTC date changes during the cycle, discard the run.
+uses only the membership API. It does not adjust clocks or edit database rows
+directly. The same provisioning clock must still show the starting UTC date
+at every sample from the first expiry check through completion. A rollover
+stops further requests and the supervisor discards both disposable installations.
+Non-null expiry dates in direct and effective member records must be canonical
+`YYYY-MM-DD` dates. A value such as `2027-1-2` invalidates the run before
+conversion to relative days.
 
 On each of the five steps, check the actor identity, the direct and effective
 roster entries, the private project, its private fork and the main branch.

@@ -13,7 +13,7 @@ import tempfile
 import threading
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, unquote, urlsplit
 
 import fixtures
@@ -177,6 +177,10 @@ class Store:
         if admin and keys == ["users"] and method == "POST":
             uid = len(self.users)+1
             date = NOW + timedelta(hours=2) if self.fault == "clock" else NOW
+            if self.fault == "future_creation":
+                date += timedelta(seconds=20)
+            elif self.fault == "creation_offset":
+                date = (NOW+timedelta(seconds=5)).astimezone(timezone(timedelta(hours=9)))
             self.users[uid] = dict(id=uid, username=body["username"], is_admin=False, created_at=date.isoformat())
             if self.fault == "compact_creation":
                 return 201, dict(id=uid, username=body["username"], is_admin=False)
@@ -314,6 +318,10 @@ class Store:
                 if uid in self.dates:
                     member = 1 if self.fault == "expiry_identity" else uid
                     days = None if self.fault == "missing_date" else self.dates[uid]
+                    if self.fault == "short_date" and len(keys) == 4:
+                        days = "2027-1-2"
+                    if self.fault == "compact_date" and len(keys) == 5:
+                        days = "20270102"
                     return 200, dict(self.users[uid], id=member, access_level=20, expires_at=days)
                 if len(keys) == 4:
                     return absent
@@ -468,7 +476,7 @@ class TestPair(unittest.TestCase):
             install.assert_not_called()
             return result
 
-    def run_cycle(self, flag="--admin-cycle"):
+    def run_cycle(self, flag="--admin-cycle", *, clock=lambda: NOW):
         def invoke(store, binary, command, name):
             self.assertEqual(binary, str(Path(__file__).resolve()))
             return store.cli(command, name)
@@ -479,15 +487,14 @@ class TestPair(unittest.TestCase):
                    for origin, server in zip((self.a, self.b), self.servers, strict=True)]
         with patch.object(fixtures_local, "installation", side_effect=origins), \
                 patch.object(fixtures_local.local.snapshot, "invoke", side_effect=invoke), \
-                patch.object(fixtures, "provision", side_effect=lambda *a, **k: original(*a, clock=lambda: NOW, **k)):
+                patch.object(fixtures, "provision", side_effect=lambda *a, **k: original(*a, clock=clock, **k)):
             code, data, error = self.cli("--binary", __file__, flag)
         for private in ("private-", "http:", "/projects/", "password", "@example.org"):
             self.assertNotIn(private, data + error)
         return code, data, error
 
     def expiry_run(self):
-        with patch.object(fixtures_local.fixtures_expiry, "today", return_value=NOW.date()):
-            return self.run_cycle("--expiry-cycle")
+        return self.run_cycle("--expiry-cycle")
 
     def test_expiry_cycle_round_trip_at_year_boundary(self):
         code, data, error = self.expiry_run()
@@ -547,10 +554,31 @@ class TestPair(unittest.TestCase):
                 self.assertEqual((code, data), (2, ""))
 
     def test_expiry_invalid_on_utc_rollover(self):
-        with patch.object(fixtures_local.fixtures_expiry, "today",
-                          side_effect=[NOW.date(), NOW.date() + timedelta(days=1)]):
-            code, data, _ = self.run_cycle("--expiry-cycle")
+        def clock():
+            return NOW + timedelta(seconds=int(bool(self.servers[0].store.dates)))
+
+        code, data, error = self.run_cycle("--expiry-cycle", clock=clock)
         self.assertEqual((code, data), (2, ""))
+        self.assertIn("UTC date changed", error)
+        self.assertEqual(self.servers[0].store.changes, [("POST", "2027-01-02")])
+        self.assertFalse(self.servers[1].store.changes)
+
+    def test_expiry_rejects_noncanonical_direct_and_effective_dates(self):
+        for fault in ("short_date", "compact_date"):
+            self.reset_stores()
+            for server in self.servers:
+                server.store.fault = fault
+            code, data, error = self.expiry_run()
+            self.assertEqual((code, data), (2, ""))
+            self.assertIn("invalid expiry date", error)
+            self.assertNotIn("2027", error)
+
+    def test_expiry_cycle_uses_injected_utc_instead_of_local_calendar(self):
+        local = NOW.astimezone(timezone(timedelta(hours=9)))
+        code, data, error = self.run_cycle("--expiry-cycle", clock=lambda: local)
+        self.assertEqual((code, error), (0, ""))
+        self.assertEqual(json.loads(data)["behavioral_passes"], 0)
+        self.assertEqual(self.servers[0].store.changes[1], ("PUT", "2026-12-31"))
 
     def test_expiry_replay_rejects_changed_renewal_or_missing_phase(self):
         data = self.expiry_run()[1]
@@ -904,8 +932,9 @@ class TestPair(unittest.TestCase):
             self.run_pair()
 
     def test_capacity_across_midnight(self):
-        times = iter((NOW, NOW+timedelta(seconds=20)))
-        result = fixtures.provision(self.a, self.b, seed=35, profile="capacity", clock=lambda: next(times))
+        clock = Mock(return_value=NOW)
+        result = fixtures.provision(self.a, self.b, seed=35, profile="capacity", clock=clock,
+                                    after_access=lambda _: setattr(clock, "return_value", NOW+timedelta(seconds=20)))
         self.assertEqual(result["expires_at"], "2027-01-02")
         self.assertEqual(result["graph"]["counts"]["issues"], 101)
         self.assertEqual([len(server.store.issues) for server in self.servers], [101, 101])
@@ -961,9 +990,72 @@ class TestPair(unittest.TestCase):
         self.assertEqual(len(self.servers[0].store.users), 1)
 
     def test_clock_bounds(self):
-        times = iter((NOW, NOW+timedelta(seconds=601)))
+        clock = Mock(return_value=NOW)
         with self.assertRaisesRegex(fixtures.FixtureError, "deadline"):
-            fixtures.provision(self.a, self.b, seed=35, clock=lambda: next(times))
+            fixtures.provision(self.a, self.b, seed=35, clock=clock,
+                               after_access=lambda _: setattr(clock, "return_value", NOW+timedelta(seconds=601)))
+
+    def test_matching_future_creation_cannot_hide_behind_later_work(self):
+        for server in self.servers:
+            server.store.fault = "future_creation"
+        clock = Mock(return_value=NOW)
+        with self.assertRaisesRegex(fixtures.FixtureError, "clock"):
+            fixtures.provision(self.a, self.b, seed=35, clock=clock,
+                               after_access=lambda _: setattr(clock, "return_value", NOW+timedelta(seconds=30)))
+        self.assertFalse(self.servers[0].store.projects)
+
+    def test_stale_compact_creation_fails_on_delayed_candidate(self):
+        self.servers[1].store.fault = "compact_creation"
+
+        def clock():
+            return NOW+timedelta(seconds=6 if self.servers[0].store.projects else 0)
+
+        with self.assertRaisesRegex(fixtures.FixtureError, "clock"):
+            fixtures.provision(self.a, self.b, seed=35, clock=clock)
+        self.assertFalse(self.servers[1].store.projects)
+
+    def test_creation_offset_and_exact_five_second_tolerance(self):
+        self.servers[0].store.fault = "creation_offset"
+        self.assertEqual(self.run_pair()["expires_at"], "2027-01-02")
+
+    def test_delayed_response_can_confirm_creation_inside_the_request_window(self):
+        for server in self.servers:
+            server.store.fault = "future_creation"
+
+        def clock():
+            return NOW+timedelta(seconds=20 if len(self.servers[0].store.users) > 1 else 0)
+
+        result = fixtures.provision(self.a, self.b, seed=35, clock=clock)
+        self.assertEqual(result["expires_at"], "2027-01-02")
+
+    def test_checkpoint_readbacks_do_not_inherit_the_provision_deadline(self):
+        tenants = []
+        clock = Mock(return_value=NOW)
+        fixtures.provision(self.a, self.b, seed=35, clock=clock, after_access=tenants.extend)
+        clock.side_effect = AssertionError
+        self.assertEqual([tenant.project_access() for tenant in tenants], [fixtures.plan(35)["roles"]]*2)
+
+    def test_backwards_clock_between_origins_fails_before_next_write(self):
+        def clock():
+            count = self.servers[0].store.calls
+            return NOW+timedelta(seconds=int(count == 1))
+
+        with self.assertRaisesRegex(fixtures.FixtureError, "clock"):
+            fixtures.provision(self.a, self.b, seed=35, clock=clock)
+        self.assertEqual(len(self.servers[0].store.users), 1)
+
+    def test_frozen_utc_does_not_extend_monotonic_deadline_during_lease_check(self):
+        with patch.object(fixtures.time, "monotonic_ns", return_value=0) as elapsed:
+            def verify():
+                if self.servers[0].store.calls == 3:
+                    elapsed.return_value = 600_000_000_001
+                return self.a.lease
+
+            self.a = replace(self.a, verify=verify)
+            with self.assertRaisesRegex(fixtures.FixtureError, "deadline"):
+                self.run_pair()
+        self.assertEqual(len(self.servers[0].store.users), 1)
+        self.assertEqual(len(self.servers[1].store.users), 1)
 
     def test_profile_and_shard_boundaries(self):
         capacity = fixtures.plan(35, "capacity")
