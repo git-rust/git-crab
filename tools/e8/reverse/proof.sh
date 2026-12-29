@@ -70,7 +70,9 @@ pushes=$(source_sql -c 'SELECT count(*) FROM push_events')
 [[ $(target_sql -c 'SELECT count(*) FROM issues') == 3 ]]
 # Check source timestamps after the real restart, independent of receipt fields.
 source_sql -c "SELECT id, to_char(updated_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS.US') FROM issues ORDER BY id" >issue-times
-target_sql -v issues="$(<issue-map)" < "$base/issue-times.sql" | cmp issue-times -
+transitions=$(source_sql -f "$base/issue-event-digest.sql")
+[[ $transitions =~ ^[0-9a-f]{64}$ ]]
+target_sql -v issues="$(<issue-map)" -v transition_digest="$transitions" < "$base/issue-times.sql" | cmp issue-times -
 [[ $(target_sql -c 'SELECT NOT EXISTS (SELECT FROM release_links)') == t ]]
 [[ $(target_sql -c 'SELECT NOT EXISTS (SELECT FROM ci_group_variables)
     AND NOT EXISTS (SELECT FROM ci_variables)

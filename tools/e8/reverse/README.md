@@ -123,7 +123,10 @@ with the original author and timestamp. Earlier Forge snapshots lack this
 history, so recovery keeps the final title without recreating a note.
 
 Recover each issue's creation and modification times in UTC with the state
-events. A retry verifies these timestamps. If the stored times differ or an
+events. A retry verifies these timestamps. After restart, compare all 44
+transitions with the isolated source in event ID order for each issue. Check
+the mapped issue and namespace, author, state and instant to the microsecond.
+CE allocates its own event IDs. If the stored times differ or an
 older relations receipt lacks modification times, start a fresh disposable
 target from the original checkpoint. The [SQL regression](../test-issue-times.sql)
 exercises recovery and retry on temporary tables.
