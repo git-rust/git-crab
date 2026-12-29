@@ -1,6 +1,10 @@
 import json
+import os
+from pathlib import Path
+import tempfile
 import unittest
 from copy import deepcopy
+from unittest.mock import patch
 
 import report
 
@@ -59,18 +63,18 @@ class Report(unittest.TestCase):
     def test_zero_exit_requires_an_intact_pair(self):
         original = paired()
         for path, value in [
-                ("rounds.A", None), ("rounds.B.load.forge", {}), ("rounds.A.warm.ce", {}),
-                ("rounds.B.load.ce.ci.pipeline.n", 19), ("rounds.A.load.forge.git.ssh.push.errors", False),
-                ("rounds.A.load.ce.ci.pipeline.queue_ms.p95_ms", "private"),
-                ("rounds.B.resources.idle.forge.total.cpu_ms", -1),
-                ("rounds.A.resources.load.ce.total.mean_pss_bytes", 2**53),
-                ("budgets.B.skipped", True), ("budgets.A.misses", ["private"]),
-                ("exchange.resume.attempt", None), ("failures", ["private"])]:
+                ("rounds/A", None), ("rounds/B/load/forge", {}), ("rounds/A/warm/ce", {}),
+                ("rounds/B/load/ce/ci.pipeline/n", 19), ("rounds/A/load/forge/git.ssh.push/errors", False),
+                ("rounds/A/load/ce/ci.pipeline/queue_ms/p95_ms", "private"),
+                ("rounds/B/resources/idle/forge/total/cpu_ms", -1),
+                ("rounds/A/resources/load/ce/total/mean_pss_bytes", 2**53),
+                ("budgets/B/skipped", True), ("budgets/A/misses", ["private"]),
+                ("transfer_modes/forge_to_ce", "blocked"), ("direct_passed", True),
+                ("exchange/resume/attempt", None), ("failures", ["private"])]:
             row = source = deepcopy(original)
-            # Operation names contain dots.
-            keys = path.replace("ci.pipeline", "ci_pipeline").replace("git.ssh.push", "git_ssh_push").split(".")
+            keys = path.split("/")
             for key in keys[:-1]:
-                row = row[key.replace("_", ".") if key in ("ci_pipeline", "git_ssh_push") else key]
+                row = row[key]
             row[keys[-1]] = value
             with self.subTest(path), self.assertRaises(ValueError):
                 report.summarize("performance", PAIRED, False, json.dumps(source))
@@ -89,6 +93,43 @@ class Report(unittest.TestCase):
         self.assertNotIn("B", out["e8"])
         totals = out["e8"]["A"]["resources"]["load"]["ce"]
         self.assertTrue({"disk_write_bytes", "tcp_rx_bytes", "cpu_ms"}.isdisjoint(totals))
+
+    def test_driver_and_server_are_separately_bound(self):
+        source = paired()
+        with tempfile.TemporaryDirectory() as work:
+            base = Path(work) / "gc-hcloud"
+            base.mkdir()
+            (base / "stages").write_text("\n".join(PAIRED))
+            (base / "results").write_text(json.dumps(source))
+            from test_capacity import fixture
+            _, record = fixture()
+            for label, windows in record["rounds"].items():
+                for name, window in windows.items():
+                    window.update(round=label, window=name, database_includes_observer=True)
+            record["windows_sha256"] = report.capacity.windows_digest(record["input_sha256"], record["rounds"])
+            (base / "windows").write_text(json.dumps(record))
+            summary = Path(work) / "summary"
+            with patch.dict(os.environ, MODE="performance", GITHUB_SHA="a" * 40, CANDIDATE_SHA="b" * 40,
+                            RUNNER_TEMP=work, GITHUB_STEP_SUMMARY=str(summary)), \
+                    patch("sys.argv", ["report.py", "0", "c" * 64]), patch("sys.stdout"):
+                report.main()
+                result = json.loads((Path(work) / "benchmark.json").read_text())
+                self.assertEqual(len(result["observer"]["windows"]), 4)
+                self.assertEqual(result["observer"]["windows"][0]["database"]["ce"]["peak_active"], 3)
+                self.assertNotIn("host", result["observer"])
+                self.assertEqual(result["revision"], "a" * 40)
+                self.assertEqual(result["server_revision"], "b" * 40)
+                self.assertEqual(result["server_sha256"], "c" * 64)
+                self.assertIn("b" * 40, summary.read_text())
+                for key in ("GITHUB_SHA", "CANDIDATE_SHA"):
+                    with patch.dict(os.environ, {key: "d" * 40}), self.assertRaises(ValueError):
+                        report.main()
+                with patch("sys.argv", ["report.py", "0", "f" * 64]), self.assertRaises(ValueError):
+                    report.main()
+                record["rounds"]["A"]["idle"]["cgroup"]["oom"] = 1
+                (base / "windows").write_text(json.dumps(record))
+                with self.assertRaises(ValueError):
+                    report.main()
 
     def test_reject_stage_injection_or_skipped_work(self):
         for stages in [[], ["::warning::test"], ["cgroup", "completed"]]:

@@ -51,7 +51,9 @@ client private key goes to the VM.
 
 The seven-day `benchmark.json` artifact records the last workload stage and
 status. When available, it includes the candidate digest, E8 A/B latency,
-throughput, errors and recovery intervals. A failed gate stays red, even
+throughput, errors, resource use and recovery intervals. The E8 collector
+checks the four idle and load windows against the original process samples
+before the report includes database and cgroup counters. A failed gate stays red, even
 when measurements exist. A failed setup may have no report. Check the
 separate cleanup steps regardless of workload status. Raw captures, database
 dumps and credentials are discarded. The summary cannot establish complete

@@ -24,9 +24,9 @@ done
 [[ $ready == 1 ]] || { echo 'SSH host verification or connection failed'; exit 1; }
 remote 'timeout 180 cloud-init status --wait' </dev/null > "$base/cloud.log"
 echo 'Installing system packages'
-remote "bash -s -- $MODE" < tools/hetzner/install.sh > "$base/packages.log"
+remote "cat > /root/install.sh && bash /root/install.sh $MODE" < tools/hetzner/install.sh > "$base/packages.log"
 echo 'Preparing the pinned checkout and shared cgroup'
-remote "bash -s -- $GITHUB_SHA $CANDIDATE_SHA" < tools/hetzner/host.sh > "$base/host.log"
+remote "cat > /root/host.sh && bash /root/host.sh $GITHUB_SHA $CANDIDATE_SHA" < tools/hetzner/host.sh > "$base/host.log"
 digest=none
 if [[ $MODE == performance || $MODE == full ]]; then
     sha256sum --check "$RUNNER_TEMP/candidate.sha256"
@@ -45,10 +45,15 @@ remote "systemd-run --quiet --wait --collect --pipe --slice=gitcrab.slice \
   --setenv=CANDIDATE_SHA=$CANDIDATE_SHA --setenv=APPROVED_BINARY_SHA256=$digest /bin/bash tools/hetzner/run.sh \
   > /var/tmp/gc-run/workload.log 2>&1" </dev/null || status=$?
 remote 'head -c 1024 /var/tmp/gc-run/stages' > "$base/stages"
-if [[ $MODE == performance || $MODE == full ]]; then
+if grep -Fxq paired "$base/stages"; then
     remote 'cd /var/tmp/gc-run/paired && for f in b/results/report.json a/results/report.json; do
         if test -s "$f"; then head -c 8388608 "$f"; break; fi
-    done' > "$base/results" || status=1
+    done' > "$base/results" || { (( status != 0 )) || status=1; }
+    if ! remote 'cd /opt/gitcrab && runuser -u bench -- python3 -B tools/e8/capacity_sample.py \
+        --collect /var/tmp/gc-run/paired' > "$base/windows"; then
+        echo 'No complete set of four matched capacity windows.'
+        (( status != 0 )) || status=1
+    fi
 fi
 python3 -B tools/hetzner/report.py "$status" "$digest"
 exit "$status"
