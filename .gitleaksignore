@@ -2,6 +2,8 @@
 7ad11bb3e4a4bebb49764b8b09dacec658087d15:docs/quality/2026-11-26-portable-project-policies.json:generic-api-key:12
 # SHA-256 of the CE key inventory in the exchange report.
 7ad11bb3e4a4bebb49764b8b09dacec658087d15:docs/quality/e8-exchange.json:generic-api-key:4194
+# GitLab FOSS blob ID of lib/gitlab/graphql/authorize/authorize_resource.rb at 1d622aeef067af01274e9569ac3760c8c15c7e1d.
+e50375dd72c1cb51009cea5d5d61d09d5fa0b5c0:tests/compat/benchmark/graphql_mutation_finders.py:generic-api-key:20
 # Public WebSocket example nonce from RFC 6455.
 7ad11bb3e4a4bebb49764b8b09dacec658087d15:tests/ce_web_gateway.py:generic-api-key:124
 # Protected variable created inside a disposable test project.
