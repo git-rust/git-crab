@@ -22,6 +22,7 @@ sys.path.insert(0, str(schema.ROOT / "tests/compat/db_swap"))
 import exchange  # noqa: E402
 
 COPIES = ("ce_copy_one", "ce_copy_two")
+PROFILE = "ce-ddl-empty-git-v2"
 STEPS = ("existing_entities", "relationships", "historical_deletions", "protected_reads",
          "repository_bytes", "pending_effects", "writes", "git_push", "restart")
 
@@ -118,8 +119,9 @@ def boot(binary, env, work, repos):
     return result
 
 
-def observe(env):
-    rows = schema.inventory(env)
+def observe(env, rows=None):
+    if rows is None:
+        rows = schema.inventory(env)
     canonical = json.dumps(sorted(rows.items()), sort_keys=True, separators=(",", ":")).encode()
     present = sql(env, "SELECT to_regclass('public._sqlx_migrations') IS NOT NULL").strip() == b"t"
     history = schema.sqlx_history(env) if present else []
@@ -129,10 +131,65 @@ def observe(env):
                 postgres=rows[("database", "", "", "")]["version"], project_id=rows.get(("column", "public", "projects", "id"), {}).get("type"))
 
 
-def source_data(env):
-    return json.loads(sql(env, """SELECT json_build_object(
-        'projects',(SELECT count(*) FROM public.projects), 'issues',(SELECT count(*) FROM public.issues),
-        'users',(SELECT count(*) FROM public.users), 'versions',(SELECT count(*) FROM public.schema_migrations))"""))
+def sequence_digest(state):
+    require(len(state) == 2 and type(state[0]) is int and type(state[1]) is bool, "invalid sequence state")
+    return digest(json.dumps(state).encode())
+
+
+def data_plan(rows):
+    """The pinned DDL contains no rows or setval calls. Sequence starts can differ."""
+    plan = {"tables": {}, "sequences": {}}
+    for (kind, namespace, relation, item), facts in sorted(rows.items()):
+        if kind not in ("table", "sequence"):
+            continue
+        require(item == "" and all(re.fullmatch(r"[a-z_][a-z0-9_]{0,62}", name) for name in (namespace, relation)),
+                "unsupported CE identifier")
+        key = namespace+"."+relation
+        if kind == "table":
+            require(facts["kind"] in ("r", "p"), "unsupported CE storage")
+            plan["tables"][key] = 0
+        else:
+            plan["sequences"][key] = sequence_digest([facts["start"], False])
+    require(all(plan.values()), "incomplete CE storage")
+    return plan
+
+
+def data_summary(plan, observed):
+    require(plan.keys() == observed.keys() and all(plan[kind].keys() == observed[kind].keys() for kind in plan),
+            "incomplete CE readback")
+    changes = {kind: {name: value for name, value in values.items() if plan[kind][name] != value}
+               for kind, values in observed.items()}
+    return dict(tables=len(plan["tables"]), sequences=len(plan["sequences"]), changes=changes,
+                sha256=digest(json.dumps(observed, sort_keys=True, separators=(",", ":")).encode()))
+
+
+def read_data(env, plan, rows):
+    """Read only names taken from the pinned origin, never a receiver-supplied query."""
+    observed = {"tables": {}, "sequences": {}}
+    probes = []
+    for kind, catalog_kind in (("tables", "table"), ("sequences", "sequence")):
+        for key in plan[kind]:
+            namespace, relation = key.split(".")
+            obj = rows.get((catalog_kind, namespace, relation, ""))
+            if obj is None or kind == "tables" and obj["kind"] not in ("r", "p"):
+                observed[kind][key] = None
+                continue
+            query = "count(*) FROM ONLY" if kind == "tables" else "json_build_array(last_value,is_called) FROM"
+            probes.append((kind, key, f'SELECT {query} "{namespace}"."{relation}";'))
+    # Separate read-only statements release relation locks between probes. No writer
+    # is running while these thousands of physical relations are inspected.
+    private = dict(env, PGOPTIONS="-c default_transaction_read_only=on -c search_path=pg_catalog")
+    statements = "\n".join(query for _, _, query in probes)
+    samples = schema.run_sql(private, statements.encode()).splitlines()
+    require(len(samples) == len(probes), "missing storage observation")
+    for (kind, key, _), raw in zip(probes, samples, strict=True):
+        state = json.loads(raw)
+        if kind == "tables":
+            require(type(state) is int and state >= 0, "invalid row count")
+            observed[kind][key] = state
+        else:
+            observed[kind][key] = sequence_digest(state)
+    return data_summary(plan, observed)
 
 
 def native_control(binary, env, home):
@@ -148,7 +205,7 @@ def native_control(binary, env, home):
     return attempt
 
 
-def copy_attempt(binary, env, source, empty, name):
+def copy_attempt(binary, env, source, empty, name, plan):
     require(name in COPIES and empty.is_dir() and not any(empty.iterdir()), "unexpected source")
     size = int(sql(env, "SELECT pg_database_size('ce_origin')"))
     require(shutil.disk_usage(empty).free > 2*size + (192 << 20), "insufficient space for CE copy")
@@ -160,12 +217,16 @@ def copy_attempt(binary, env, source, empty, name):
     schema.run_sql(env, f"CREATE DATABASE {name} TEMPLATE ce_origin;".encode())
     try:
         clone = dict(env, PGDATABASE=name)
-        before = observe(clone)
-        require(before == source["schema"] and source_data(clone) == source["counts"], "wrong input copy")
+        rows = schema.inventory(clone)
+        before, data_before = observe(clone, rows), read_data(clone, plan, rows)
+        require(before == source["schema"] and data_before == source["data"], "wrong input copy")
         after_boot = boot(binary, clone, work, repos)
-        after = observe(clone)
+        rows = schema.inventory(clone)
+        after, data_after = observe(clone, rows), read_data(clone, plan, rows)
         after_boot.update(before=before, after=after, catalog_changed=before != after,
-                          repository_changed=bool(list(repos.iterdir())), counts_changed=source_data(clone) != source["counts"])
+                          data_before=data_before, data_after=data_after,
+                          repository_changed=bool(list(repos.iterdir())),
+                          counts_changed=bool(data_after["changes"]["tables"]))
         return after_boot
     finally:
         schema.run_sql(env, f"DROP DATABASE {name};".encode())
@@ -190,7 +251,8 @@ def verdict(control, attempts, unchanged):
     added = [a["after"]["sqlx"]["present"] for a in attempts]
     empty = all(a["after"]["sqlx"]["rows"] == 0 for a in attempts)
     regression = "reproduced" if all(added) and empty else "inconclusive" if any(added) else "not_observed"
-    changed = any(a["catalog_changed"] or a["counts_changed"] or a["repository_changed"] for a in attempts)
+    changed = any(a["catalog_changed"] or a["counts_changed"] or a["repository_changed"]
+                  or a["data_before"] != a["data_after"] for a in attempts)
     return ("refusal_with_changes" if changed else "refusal_unchanged"), regression, 1
 
 
@@ -213,21 +275,25 @@ def exercise(binary, structure):
         try:
             control = native_control(binary, env, home)
             schema.run_sql(ce, b"SET check_function_bodies=off; SET client_min_messages=warning;\n"+structure)
-            source = dict(schema=observe(ce), counts=source_data(ce))
-            require(not any(source["counts"].values()) and not source["schema"]["sqlx"]["present"], "nonempty origin")
+            rows = schema.inventory(ce)
+            plan = data_plan(rows)
+            source = dict(schema=observe(ce, rows), data=read_data(ce, plan, rows))
+            require(source["data"] == data_summary(plan, plan)
+                    and not source["schema"]["sqlx"]["present"], "nonempty origin")
             sql(env, "ALTER DATABASE ce_origin ALLOW_CONNECTIONS false")
             try:
                 require(sql(env, "SELECT datallowconn FROM pg_database WHERE datname='ce_origin'").strip() == b"f",
                         "source not isolated")
-                copies = [copy_attempt(binary, env, source, empty, name) for name in COPIES]
+                copies = [copy_attempt(binary, env, source, empty, name, plan) for name in COPIES]
             finally:
                 sql(env, "ALTER DATABASE ce_origin ALLOW_CONNECTIONS true")
-            after = dict(schema=observe(ce), counts=source_data(ce))
+            rows = schema.inventory(ce)
+            after = dict(schema=observe(ce, rows), data=read_data(ce, plan, rows))
             unchanged = after == source and not any(empty.iterdir())
         finally:
             schema.run_sql(env, b"CHECKPOINT;")
         state, regression, code = verdict(control, copies, unchanged)
-        return dict(profile="ce-ddl-empty-git-v1", source=source, source_after=after, source_unchanged=unchanged,
+        return dict(profile=PROFILE, source=source, source_after=after, source_unchanged=unchanged,
                     control=control, attempts=copies, outcome=state, issue_249=regression, exit=code,
                     phase_b="not_exercised", blocked={case: "no_populated_checkpoint" for case in STEPS})
 
