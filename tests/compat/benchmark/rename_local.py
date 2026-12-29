@@ -21,6 +21,7 @@ import rename_data as c
 import rename_events
 import rename_issues
 import rename_pending
+import rename_reclaim
 import rename_wiki
 import rest
 import rest_client as client
@@ -157,6 +158,8 @@ def verify_stage(journey, output, prefix, index):
         rename_events.observe(journey, output["control"] == "repeat-event-page")
     if output["git_access"]:
         rename_access.observe(journey, output["control"] == "wrong-git-actor")
+    if output.get("reclaim_path"):
+        rename_reclaim.retained(journey)
 
 
 def run(output, binary):
@@ -184,7 +187,11 @@ def run(output, binary):
             }
             tokens["anonymous"] = ""
             port = 0
-            for stage in ("initial", "restart"):
+            stages = ["initial", "restart"]
+            if output["reclaim_path"]:
+                stages.append("reclaimed")
+            processes = set()
+            for stage in stages:
                 output["stage"] = stage
                 with local.smoke.application(
                     root, env, with_process=True, binary=binary, port=port
@@ -197,7 +204,6 @@ def run(output, binary):
                     ids = local.check_actors(origin, tokens)
                     if stage == "initial":
                         port = client.endpoint(origin)
-                        previous = child.pid
                         journey = p.Journey(
                             transport.Client(origin, tokens, root),
                             ids,
@@ -222,13 +228,29 @@ def run(output, binary):
                     else:
                         ledger.require(
                             port == client.endpoint(origin)
-                            and previous != child.pid
+                            and child.pid not in processes
                             and ids == journey.ids,
                             "wrong restart",
                         )
                         journey.client = transport.Client(origin, tokens, root)
-                    verify_stage(journey, output, stage + ".verify", 2)
+                    processes.add(child.pid)
+                    if stage == "reclaimed":
+                        rename_reclaim.observe(journey, "reclaimed.restart", output["control"] == "wrong-retained-fetch")
+                    else:
+                        verify_stage(journey, output, stage + ".verify", 2)
+                        if stage == "restart" and output["reclaim_path"]:
+                            output["stage"] = "reclaim_path"
+                            rename_reclaim.create(journey)
+                            rename_reclaim.observe(journey, "reclaimed.initial", False)
                 ledger.require(child.poll() is not None, "child alive")
+    drift = lab.drift(output["steps"])
+    if output["reclaim_path"]:
+        output["stage"] = "reclaim_check"
+        fault = output["control"] == "wrong-retained-fetch"
+        drift.extend(rename_reclaim.check(output["steps"], fault))
+        output["server_starts"] = len(processes)
+        if fault:
+            output["reclaim_control_matched"] = True
     if output["pending_ci"]:
         output["stage"] = "pending_check"
         fault = output["control"] == "wrong-pending-job"
@@ -268,7 +290,7 @@ def run(output, binary):
     output.update(
         stage="finished",
         summary=summarize(output),
-        restart_drift=lab.drift(output["steps"]),
+        restart_drift=drift,
         requested_routes=sorted(
             {
                 step["route"]
@@ -288,6 +310,7 @@ def main():
     parser.add_argument(
         "--lfs", action="store_true", help="fetch the source and fork objects with Git LFS"
     )
+    parser.add_argument("--reclaim-path", action="store_true", help="reuse the old path and fetch across two restarts")
     parser.add_argument("--pending-ci", action="store_true", help="follow separate source and fork jobs")
     parser.add_argument("--fork-wiki", action="store_true", help="compare source and fork Wiki image reads")
     parser.add_argument("--fork-issues", action="store_true", help="check overlapping issue numbers in the fork")
@@ -296,11 +319,13 @@ def main():
     parser.add_argument("--disconnect-transfer", action="store_true", help="close the socket before reading status")
     parser.add_argument(
         "--fault",
-        choices=("none", "wrong-fork-lfs", "wrong-transfer-readback", "wrong-git-actor",
+        choices=("none", "wrong-fork-lfs", "wrong-retained-fetch", "wrong-transfer-readback", "wrong-git-actor",
                  "repeat-event-page", "wrong-fork-issue", "wrong-pending-job", "wrong-fork-image"),
         default="none",
     )
     args = parser.parse_args()
+    if args.fault == "wrong-retained-fetch" and not args.reclaim_path:
+        parser.error("--fault wrong-retained-fetch requires --reclaim-path")
     if args.fault == "wrong-pending-job" and not args.pending_ci:
         parser.error("--fault wrong-pending-job requires --pending-ci")
     if args.fault == "wrong-fork-image" and not args.fork_wiki:
@@ -334,6 +359,7 @@ def main():
         component_votes=0,
         with_lfs=args.lfs,
         git_access=args.git_access,
+        reclaim_path=args.reclaim_path,
         event_pages=args.event_pages,
         fork_wiki=args.fork_wiki,
         fork_issues=args.fork_issues,
@@ -361,7 +387,7 @@ def main():
             driver_dirty=bool(dirty),
         )
         output.update(register(args.ce_source, args.scope))
-        if args.lfs or args.git_access:
+        if args.lfs or args.git_access or args.reclaim_path:
             matrix = clients.compile_matrix(args.ce_source)
             for name, version in matrix["clients"]["git.lfs" if args.lfs else "git.http"]["tools"].items():
                 tool = matrix["tools"][name]
