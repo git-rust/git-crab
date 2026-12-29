@@ -304,6 +304,8 @@ compat.benchmark.test_rest	tests/compat/benchmark/test_rest.py	pr	19	benchmark-r
 compat.benchmark.samples	tests/compat/benchmark/samples.py	helper	0	benchmark-samples	fixture	python	compat.db_swap.bench	-
 compat.benchmark.test_rest_client	tests/compat/benchmark/test_rest_client.py	pr	13	benchmark-rest	fixture	python	-	-
 compat.benchmark.test_rest_tags	tests/compat/benchmark/test_rest_tags.py	pr	9	benchmark-rest	fixture	python	-	-
+compat.benchmark.rest_tag_bindings	tests/compat/benchmark/rest_tag_bindings.py	manual	1	benchmark-rest	files	ce-source,git,python	-	--help
+compat.benchmark.test_rest_tag_bindings	tests/compat/benchmark/test_rest_tag_bindings.py	pr	8	benchmark-rest	fixture	python	-	-
 compat.benchmark.test_rest_review	tests/compat/benchmark/test_rest_review.py	pr	15	benchmark-inventory	fixture	python	-	-
 compat.benchmark.users	tests/compat/benchmark/users.py	helper	0	benchmark-users	fixture	python	compat.benchmark.test_users	-
 compat.benchmark.users_local	tests/compat/benchmark/users_local.py	manual	1	benchmark-users	temp	local,ce-source,git,python	-	--binary <forge-server> --binary-sha256 <digest> --source-sha <commit> --ce-source <checkout> --out <new-directory>
