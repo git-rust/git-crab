@@ -59,7 +59,7 @@ def check_settings(settings, remote, store):
                    "unexpected LFS endpoint or storage")
 
 
-def inspect_store(store, *, empty):
+def inspect_store(store, *, empty, expected=None):
     """Require a private regular file at the canonical path and no other media."""
     media = store / "objects"
     ledger.require(store.resolve() == store and store.is_dir(), "indirect storage")
@@ -78,7 +78,8 @@ def inspect_store(store, *, empty):
     if empty:
         ledger.require(not files, "warm LFS store")
         return None
-    expected = payload(SELECTED)
+    if expected is None:
+        expected = payload(SELECTED)
     oid = ledger.digest(expected)
     target = media / oid[:2] / oid[2:4] / oid
     ledger.require(files == [target] and target.is_file() and target.stat().st_nlink == 1

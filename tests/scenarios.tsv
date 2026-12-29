@@ -154,12 +154,14 @@ compat.benchmark.test_mail_effects	tests/compat/benchmark/test_mail_effects.py	p
 compat.benchmark.test_effects	tests/compat/benchmark/test_effects.py	pr	15	benchmark-effects	fixture	python	-	-
 compat.benchmark.contributor_browser	tests/compat/benchmark/contributor_browser.py	helper	0	benchmark-effects	fixture	python	compat.benchmark.test_contributor_browser	-
 compat.benchmark.test_contributor_browser	tests/compat/benchmark/test_contributor_browser.py	pr	12	benchmark-effects	fixture	python	-	-
+compat.benchmark.contributor_access	tests/compat/benchmark/contributor_access.py	helper	0	benchmark-effects	fixture	python	compat.benchmark.contributor_hook	-
 compat.benchmark.contributor_ci	tests/compat/benchmark/contributor_ci.py	helper	0	benchmark-effects	fixture	python	compat.benchmark.contributor_hook	-
 compat.benchmark.contributor_oci	tests/compat/benchmark/contributor_oci.py	helper	0	benchmark-effects	fixture	python	compat.benchmark.contributor_hook	-
 compat.benchmark.test_contributor_ci	tests/compat/benchmark/test_contributor_ci.py	pr	13	benchmark-effects	fixture	python	-	-
 compat.benchmark.test_contributor_oci	tests/compat/benchmark/test_contributor_oci.py	pr	10	benchmark-effects	fixture	python	-	-
 compat.benchmark.contributor_mail	tests/compat/benchmark/contributor_mail.py	helper	0	benchmark-effects	fixture	python	compat.benchmark.contributor_hook	-
 compat.benchmark.contributor_hook	tests/compat/benchmark/contributor_hook.py	manual	1	benchmark-effects	temp	local,ce-source,git,postgres,python	-	--binary <forge-server> --binary-sha256 <digest> --source-sha <commit> --ce-source <checkout> --out <new-file> --lfs
+compat.benchmark.test_contributor_access	tests/compat/benchmark/test_contributor_access.py	pr	9	benchmark-effects	fixture	python	-	-
 compat.benchmark.test_contributor_hook	tests/compat/benchmark/test_contributor_hook.py	pr	21	benchmark-effects	fixture	python	-	-
 compat.benchmark.clients	tests/compat/benchmark/clients.py	manual	1	benchmark-clients	files	ce-source,git,python	-	--ce-source <checkout> --out <new-file>
 compat.benchmark.test_oci_local	tests/compat/benchmark/test_oci_local.py	pr	12	benchmark-clients	fixture	python	-	-

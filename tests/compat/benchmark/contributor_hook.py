@@ -13,6 +13,7 @@ import time
 import ce_sources
 import clients
 import contributor as c
+import contributor_access as member
 import contributor_browser as visual
 import contributor_ci as protocol
 import contributor_local as local
@@ -239,6 +240,8 @@ class Observer:
 
 def complete(result):
     hooks = result["hooks"]
+    if "member_reads" in result:
+        member.complete(result)
     selectors = [f"hook.{phase}.{action}" for phase in PHASES for action in ACTIONS[phase]]
     c.check([row["selector"] for row in hooks["steps"]] ==
             [f"{key}.{i}" for i, key in enumerate(selectors, 1)], "W10", "callback_sequence")
@@ -338,6 +341,9 @@ def run(args, result):
             if browser_lock is not None:
                 scan = visual.browser.observer(binary, result["browser"])
                 visit = visual.combine(scan, observer, result)
+            if getattr(args, "member_reads", False):
+                result["member_reads"] = []
+                visit = member.combine(visit)
             local.exercise(root, env, binary, result, observer=visit)
             # Bound the no-extra-event assertion by the final application shutdown.
             observer.queue((0, 2))
@@ -361,6 +367,7 @@ def main():
     parser.add_argument("--source-sha", required=True)
     parser.add_argument("--binary-sha256", required=True)
     parser.add_argument("--lfs", action="store_true", help="Include an inert attachment via the pinned git-lfs.")
+    parser.add_argument("--member-reads", action="store_true", help="check contributor LFS reads from empty stores")
     parser.add_argument("--publication", action="store_true", help="bind the event to a released package file")
     parser.add_argument("--mail", action="store_true", help="check a local mention before and after revocation")
     parser.add_argument("--browser-scope", type=Path, help="use a private F01 scope for Chromium reads")
@@ -379,6 +386,8 @@ def main():
             or args.browser_scope is not None and (not args.publication or args.out.resolve().is_relative_to(
                 args.browser_scope.resolve()))):
         parser.error("use --browser-scope with --scope-receipt, --publication and output outside the scope")
+    if args.member_reads and not (args.publication and args.lfs):
+        parser.error("use --member-reads with --publication and --lfs")
     if args.mail and not args.publication or args.fault == "wrong-mail" and not args.mail:
         parser.error("use --publication with --mail and --fault wrong-mail")
     if args.protocol_ci and not args.publication or args.fault == "wrong-ci" and not args.protocol_ci:
