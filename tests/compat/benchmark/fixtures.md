@@ -454,8 +454,23 @@ Write a different issue and branch in the restored installation. Restart
 it, then reopen the original separately. Each owner must see only its own
 branch and the expected issue title, even if both databases allocated the
 same issue IID. Recheck unaffected shards and the checkpoint bytes.
-The private version 2 report binds six observations to the two cluster
+The private version 4 report binds six observations to the two cluster
 identities. It stores no credentials, account IDs or raw responses.
+
+Before creating either issue and branch, verify both the private project's
+direct and effective member lists. Read both lists again at every phase,
+including the two restarts, before any optional Git write. Match the numeric
+ID and username of each member to its original local actor. A repeated,
+unknown or expiring grant blocks the check. The report retains role aliases
+and access levels. Guest (10) and Maintainer (40) must remain direct members,
+Owner (50) must remain effective, and the revoked outsider must stay absent.
+Reporter (20) and Developer (30) follow the transitions below.
+
+The Maintainer also reads each issue and branch using its own credential.
+The branch must advertise push access. For example, downgrading Maintainer
+to Reporter after restarting the restored copy can leave project reads at
+HTTP 200 while removing push access. This blocks the run even if the two
+actors undergoing the planned revocations still have the expected rights.
 
 | Phase | Reporter | Developer |
 | --- | --- | --- |
@@ -465,10 +480,11 @@ identities. It stores no credentials, account IDs or raw responses.
 | Restored write and subsequent restart | Read | Read and push |
 | Original restart | Hidden | Hidden |
 
-Format 2 records the branch API's `can_push` value. For actual Git HTTP
+Format 4 records the branch API's `can_push` value. For actual Git HTTP
 operations add `--git-cycle` to **both** commands, including verification.
-This requires a format 3 report. All five installations are discarded
-after the run.
+This requires a format 5 report. Older formats 2 and 3 lack the complete
+membership evidence and require a fresh run. All five installations are
+discarded after the run.
 
 For each of the six phases the Reporter and Developer fetch the marker
 and prior writes into separate empty repositories. A hidden fetch must
