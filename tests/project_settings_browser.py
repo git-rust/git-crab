@@ -139,6 +139,19 @@ def project_members(page, call, api, path):
     assert all(member["username"] != "colleague" for member in call(api + "/members/all"))
 
 
+def upload_avatar(page, base, path, content):
+    return page.request.post(
+        path + "/-/settings/general", headers={"Origin": base}, max_redirects=0,
+        multipart={
+            "update_section": "js-general-settings",
+            "project[name]": "Invalid change",
+            "project[description]": "This edit must not persist",
+            "project[topics]": "",
+            "project[avatar]": {"name": "photo.png", "mimeType": "image/png", "buffer": content},
+        },
+    )
+
+
 def exercise(root, env):
     with smoke.cluster(root, env) as db:
         env = env | {"DATABASE_URL": db}
@@ -209,6 +222,10 @@ def exercise(root, env):
             assert response.headers["x-content-type-options"] == "nosniff"
             assert "no-store" in response.headers["cache-control"]
             assert smoke.api(base, api + "/avatar", "Bearer " + tokens["outsider"])[0] == 404
+            for rejected in (b"<svg/>", png + bytes(200 * 1024)):
+                assert upload_avatar(page, base, path, rejected).status == 400
+                assert page.request.get(avatar).body() == png
+                assert call(api)["name"] == saved["name"]
             expect(page.locator('.js-general-settings-form img[src*="/avatar"]')).to_be_visible()
             expect(page.get_by_test_id("save-naming-topics-avatar-button")).to_be_disabled()
             page.locator("#project_description").fill("Second edit without a new file")
@@ -292,6 +309,8 @@ def exercise(root, env):
             sign_in(outsider, base, "outsider", password(env, "outsider"))
             for suffix in ("/edit", "/-/settings/merge_requests", "/-/settings/ci_cd"):
                 assert outsider.goto(path + suffix).status == 404
+            assert upload_avatar(outsider, base, path, png).status == 404
+            assert call(api)["avatar_url"] is None
             project_members(page, call, api, path)
             assert not errors, errors
             browser.close()
