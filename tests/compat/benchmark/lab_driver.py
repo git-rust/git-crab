@@ -270,10 +270,15 @@ def review(args, scratch, raw, saved, markdown_sha256):
     if (ledger.encode(result) != ledger.encode(saved)
             or markdown_sha256 != digest(scratch / "recheck/compat_report.md")):
         raise ValueError("report mismatch")
+    clusters = set()
     for origin in ("rust", "ce"):
         run = raw["runs"][origin]
         if "runtime" in run or result["passed"]:
             runtime_probe.verify(run["runtime"], origin)
+            cluster = run["runtime"]["postgres"]["cluster_sha256"]
+            if cluster in clusters:
+                raise ValueError("shared origin database")
+            clusters.add(cluster)
             if origin == "rust" and run["runtime"]["postgres"]["sqlx_sha256"] != sqlx_digest(args.candidate):
                 raise ValueError("unexpected SQLx history")
     if result["passed"]:

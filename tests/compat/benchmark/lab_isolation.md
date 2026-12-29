@@ -54,7 +54,11 @@ python3 -B tests/compat/benchmark/lab_isolation.py \
 Exit 0 confirms consistent evidence. The verifier requires the reviewed plan,
 client versions and source pins across all three preflights. Only available
 memory and free scratch and Docker space can vary, each above or at its minimum.
-Both completed runs must agree on origin runtime metadata, including locale,
+Both completed runs must report four distinct PostgreSQL system identifier
+digests across the two pairs. The interrupted run stops before readiness.
+Older captures without database digests cannot establish this property.
+The comparison removes only the checked identifier from each origin's
+metadata. All remaining runtime fields must agree between runs, including locale,
 services, extensions and migrations. Native history length must match the source
 count. The two direct verdicts can differ. The summary retains each leg.
 

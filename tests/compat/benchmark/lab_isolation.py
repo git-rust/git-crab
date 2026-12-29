@@ -66,7 +66,7 @@ def preflight(args, raw):
     return facts
 
 
-def completed(args, raw, owner, migrations):
+def completed(args, raw, owner, migrations, clusters):
     results = ledger.decode(raw["db_swap/results.json"])
     ledger.require(results["origin_label"] == owner["label"], "unrelated workload")
     runtime = {}
@@ -79,6 +79,11 @@ def completed(args, raw, owner, migrations):
         legs, passed = driver.review(args, Path(directory), results, ledger.decode(raw["db_swap/diff.json"]),
                                      ledger.digest(raw["db_swap/compat_report.md"]))
     ledger.require(all(legs[k]["startup"] != "blocked" for k in ("B", "C")), "missing exchange leg")
+    # Only the independently checked cluster identifier may vary between runs.
+    for item in runtime.values():
+        cluster = item["postgres"].pop("cluster_sha256")
+        ledger.require(cluster not in clusters, "reused origin database")
+        clusters.add(cluster)
     return dict(exit=int(not passed), legs=legs, blockers=[], container="stopped"), ledger.digest(ledger.encode(runtime))
 
 
@@ -87,7 +92,7 @@ def check(args):
     ledger.hexadecimal(args.binary_sha256)
     ledger.require(args.samples >= 4 and args.samples % 4 == 0, "invalid samples")
     identities, labels, cids, ports, metadata, runtimes = (set() for _ in range(6))
-    runs = []
+    runs, clusters = [], set()
     for source, interrupted in ((args.first, False), (args.second, False), (args.interrupted, True)):
         raw = capture(source, interrupted, identities)
         facts = preflight(args, raw)
@@ -104,7 +109,7 @@ def check(args):
             expected = dict(interruption, legs={},
                             blockers=["container_stopped_before_ready", "incomplete_evidence", "interrupted"])
         else:
-            expected, runtime = completed(args, raw, owner, facts["migrations"])
+            expected, runtime = completed(args, raw, owner, facts["migrations"], clusters)
             runtimes.add(runtime)
             runs.append(expected)
         ledger.require(stop == expected["container"] and ledger.encode(status) == ledger.encode(expected),

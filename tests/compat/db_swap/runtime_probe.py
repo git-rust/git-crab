@@ -10,14 +10,17 @@ import lab
 
 SERVICES = {"gitaly", "gitlab-workhorse", "nginx", "postgresql", "puma", "redis", "sidekiq"}
 DATABASES = {"ce": lab.DB, "rust": "postgres"}
-QUERY = """
+CLUSTER = """(SELECT encode(sha256(convert_to(system_identifier::text, 'UTF8')), 'hex')
+              FROM pg_catalog.pg_control_system())"""
+QUERY = f"""
 SELECT json_build_object(
+    'cluster_sha256', {CLUSTER},
     'database', current_database(),
     'server_version_num', current_setting('server_version_num')::integer,
     'encoding', current_setting('server_encoding'),
     'collate', datcollate, 'ctype', datctype, 'timezone', current_setting('TimeZone'),
     'projects', to_regclass('public.projects') IS NOT NULL,
-    'extensions', (SELECT coalesce(json_object_agg(extname, extversion ORDER BY extname), '{}'::json)
+    'extensions', (SELECT coalesce(json_object_agg(extname, extversion ORDER BY extname), '{{}}'::json)
                    FROM pg_catalog.pg_extension),
     'migrations', history.entries, 'latest', history.latest, 'successful', history.successful%s)
 FROM pg_catalog.pg_database CROSS JOIN (
@@ -36,8 +39,15 @@ NATIVE_QUERY = QUERY % (
 )
 
 
+def cluster_id(value):
+    if not isinstance(value, str) or not re.fullmatch("[0-9a-f]{64}", value) or value == "0"*64:
+        raise ValueError("invalid PostgreSQL system identifier digest")
+    return value
+
+
 def verify(item, origin):
     pg = item["postgres"]
+    cluster_id(pg.get("cluster_sha256"))
     services = item["services"]
     expected = SERVICES if origin == "ce" else set()
     if (item["origin"] != origin or item["ssh"] is not True or not isinstance(services, dict)
@@ -89,10 +99,27 @@ def omnibus(ce):
     return capture("ce", sql, services, ce.ssh)
 
 
-def native(env, port):
-    sql = subprocess.run(["psql", "-XAtq", "-v", "ON_ERROR_STOP=1", env["DATABASE_URL"], "-c", NATIVE_QUERY],
-                         env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=20, check=True)
-    item = capture("rust", sql.stdout, {}, port)
+def query(env, statement):
+    return subprocess.run(["psql", "-XAtq", "-v", "ON_ERROR_STOP=1", env["DATABASE_URL"], "-c", statement],
+                         env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=20, check=True).stdout
+
+
+def separate(env, ce_run, ce, *, expected=None):
+    other = cluster_id(ce_run["runtime"]["postgres"]["cluster_sha256"])
+    if cluster_id(ce.pg("SELECT " + CLUSTER)) != other:
+        raise ValueError("CE PostgreSQL cluster changed")
+    current = cluster_id(query(env, "SELECT " + CLUSTER).decode("ascii").strip())
+    if expected is not None and current != expected:
+        raise ValueError("native PostgreSQL cluster changed")
+    if current == other:
+        raise ValueError("shared PostgreSQL cluster")
+    return current
+
+
+def native(env, port, *, expected=None):
+    item = capture("rust", query(env, NATIVE_QUERY), {}, port)
+    if expected is not None and item["postgres"]["cluster_sha256"] != expected:
+        raise ValueError("native PostgreSQL cluster changed")
     # The supervisor computes this from the immutable candidate before allocation.
     # Standalone bench.py has no supervised source pin, but still saves the digest.
     if "SWAP_LAB_JOURNAL" in os.environ and item["postgres"]["sqlx_sha256"] != os.environ.get("SWAP_SQLX_SHA256"):

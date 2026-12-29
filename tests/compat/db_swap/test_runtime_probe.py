@@ -13,7 +13,7 @@ def captured(origin):
     return dict(database="gitlabhq_production" if ce else "postgres", server_version_num=170003,
                 encoding="UTF8", collate="C", ctype="C", timezone="UTC", projects=True,
                 migrations=3, latest="20260101000000" if ce else "3", successful=True,
-                extensions={"plpgsql": "1.0"}, **({} if ce else {"sqlx_sha256": "e"*64}))
+                cluster_sha256=("1" if ce else "2")*64, extensions={"plpgsql": "1.0"}, **({} if ce else {"sqlx_sha256": "e"*64}))
 
 
 def receipt(origin):
@@ -71,6 +71,33 @@ class Runtime(unittest.TestCase):
                 else:
                     with self.assertRaisesRegex(ValueError, "SQLx history"):
                         probe.native({"DATABASE_URL": "local"}, 2223)
+
+    def test_database_identity_required_and_must_not_overlap(self):
+        for origin in ("ce", "rust"):
+            for bad in (None, "", "A"*64, "0"*63, "0"*64):
+                item = receipt(origin)
+                item["postgres"]["cluster_sha256"] = bad
+                with self.assertRaises(ValueError):
+                    probe.verify(item, origin)
+        self.ce.pg.return_value = "1"*64
+        for key in ("1", "2"):
+            with patch.object(subprocess, "run", return_value=Mock(stdout=(key*64+"\n").encode())):
+                args = {"DATABASE_URL": "local"}, {"runtime": receipt("ce")}, self.ce
+                if key == "1":
+                    with self.assertRaises(ValueError):
+                        probe.separate(*args)
+                else:
+                    self.assertEqual(probe.separate(*args), key*64)
+                    with self.assertRaisesRegex(ValueError, "native PostgreSQL cluster changed"):
+                        probe.separate(*args, expected="3"*64)
+                    self.ce.pg.return_value = "4"*64
+                    with self.assertRaisesRegex(ValueError, "CE PostgreSQL cluster changed"):
+                        probe.separate(*args)
+
+    def test_native_cluster_switch_after_bootstrap(self):
+        result = Mock(stdout=json.dumps(captured("rust")).encode())
+        with patch.object(subprocess, "run", return_value=result), self.assertRaisesRegex(ValueError, "changed"):
+            probe.native({"DATABASE_URL": "local"}, 2223, expected="9"*64)
 
     def test_fingerprint_belongs_only_to_the_native_origin(self):
         for value in ("", "A"*64, "0"*63):
