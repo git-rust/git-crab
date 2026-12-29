@@ -1,5 +1,6 @@
 """Reconcile a complete private HTTP shard delivery with the retained F02 ledger and public files."""
 import argparse
+from datetime import UTC, datetime
 import os
 from pathlib import Path
 import tempfile
@@ -54,6 +55,35 @@ def check_ledger(directory, run, profile, batches):
     ledger.require({p.name for p in (directory / "artifacts").iterdir()} == keys, "changed artifact set")
     members = {"run.json", "scope.json", "profile.json", "events.json", "events.csv", "receipt.json", "artifacts"}
     ledger.require({p.name for p in directory.iterdir()} == members, "unexpected ledger member")
+
+
+def instant(value):
+    moment = datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+    ledger.require(moment.strftime("%Y-%m-%dT%H:%M:%SZ") == value, "invalid UTC timestamp")
+    return int(moment.timestamp())
+
+
+def check_uploader(args, revision, started):
+    path = args.uploader
+    ledger.require(path.stat().st_size <= 1024 * 1024, "oversized uploader metadata")
+    raw = ledger.read_file(path.parent, path.name)
+    ledger.require(ledger.digest(raw) == args.uploader_sha256, "different uploader receipt")
+    metadata = ledger.decode(raw)
+    ledger.fields(metadata, ("run", "job"))
+    run, job = metadata["run"], metadata["job"]
+    for actual, expected in (
+        (run["repository"]["id"], args.repository_id), (run["head_repository"]["id"], args.repository_id),
+        (run["workflow_id"], args.workflow_id), (run["id"], args.workflow_run_id),
+        (job["id"], args.job_id), (job["run_id"], args.workflow_run_id),
+        (run["run_attempt"], args.run_attempt), (job["run_attempt"], args.run_attempt),
+    ):
+        ledger.require(type(actual) is int and actual > 0 and actual == expected, "unrelated upload attempt")
+    for item in (run, job):
+        ledger.require(item["head_sha"] == revision and item["status"] == "completed"
+                       and item["conclusion"] == "success", "unconfirmed uploader")
+    ledger.require(instant(run["run_started_at"]) <= instant(job["started_at"]) <= args.store_issued_at
+                   <= instant(job["completed_at"]) <= instant(run["updated_at"]) <= started,
+                   "artifact outside the pinned job interval")
 
 
 def retain(args, root, run, scope, profile, rules, batches, hashes):
@@ -138,6 +168,9 @@ def process(args):
 
     def checked(root):
         result = retain(args, root, run, scope, profile, rules, batches, hashes)
+        if args.uploader is not None:
+            check_uploader(args, run["gitcrab_sha"], started)
+            result.update(uploader_verified=True, uploader_sha256=args.uploader_sha256)
         completed = retention.now()
         check_window(args, completed)
         ledger.require(completed >= started, "clock moved backwards")
@@ -165,7 +198,14 @@ def main(argv=None):
     cli.add_argument("--schedule-sha256", required=True)
     cli.add_argument("--lock", required=True)
     cli.add_argument("--index-sha256")
+    cli.add_argument("--uploader", type=Path)
+    cli.add_argument("--uploader-sha256")
+    for name in ("workflow-id", "job-id", "run-attempt"):
+        cli.add_argument("--" + name, type=int)
     args = retention.parse_store(cli, argv, sharded=True)
+    pins = (args.uploader, args.uploader_sha256, args.workflow_id, args.job_id, args.run_attempt)
+    if any(pin is not None for pin in pins) and (args.mode != "verify-store" or None in pins):
+        cli.error("supply all uploader pins together with verify-store")
     if (args.mode != "issue") != (args.index_sha256 is not None):
         cli.error("--index-sha256 is required only for verification")
     try:
