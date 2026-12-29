@@ -110,6 +110,21 @@ class Isolation(fixture.Laboratory):
         self.assertNotIn("b"*64, json.dumps(result))
         self.popen.assert_not_called()
 
+    def test_optional_build_pin_binds_all_three_preflights(self):
+        self.args_cli.extend(["--build-receipt", "8"*64])
+        self.audit()
+        for index, root in enumerate(self.roots):
+            path = root/"preflight.json"
+            metadata = ledger.decode(path.read_bytes())
+            metadata["facts"]["build_receipt"] = "8"*64
+            path.write_bytes(ledger.encode(metadata))
+            self.args_cli[self.hashes[index]] = receipt(root, index == 2)
+        self.audit(0)
+        for index in range(3):
+            self.alter(index, "preflight.json", lambda row: row["facts"].update(build_receipt="9"*64))
+        del self.args_cli[-2:]
+        self.audit()
+
     def test_cluster_reuse_across_runs_cannot_hide_behind_new_container_ids(self):
         for origin in ("ce", "rust"):
             for previous in ("1", "2"):

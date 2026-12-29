@@ -21,6 +21,12 @@ a Docker double. The second keeps a failed B startup alongside a started C.
 The third interrupts allocation before readiness. Reusing the first ID in
 the third journal and creator file fails verification even with a new hash.
 
+For runs prepared by the [release builder](lab.md), pass the same
+`--build-receipt` digest to the driver and the isolation verifier. All
+three preflights must record that exact digest. A missing or different
+digest blocks review. Run the builder's verify command separately to
+check the original binary and log.
+
 ## Keep independent receipts
 
 On a dedicated, isolated host follow the [driver prerequisites](lab.md).

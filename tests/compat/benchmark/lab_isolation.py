@@ -62,6 +62,9 @@ def preflight(args, raw):
                     migrations_tree=facts["migrations_tree"], validator=facts["validator"],
                     sqlx_sha256=driver.sqlx_digest(args.candidate),
                     scratch_shortfall=0, memory_shortfall=0, docker_shortfall=0)
+    if args.build_receipt is not None:
+        ledger.hexadecimal(args.build_receipt)
+        expected["build_receipt"] = args.build_receipt
     ledger.require(ledger.encode(facts) == ledger.encode(expected), "preflight mismatch")
     return facts
 
@@ -128,6 +131,7 @@ def main(argv=None):
         parser.add_argument("--"+name, nargs=2, metavar=("DIRECTORY", "SHA256"), required=True)
     parser.add_argument("--candidate", required=True)
     parser.add_argument("--binary-sha256", required=True)
+    parser.add_argument("--build-receipt", help="same build receipt checked in all three preflights")
     parser.add_argument("--samples", type=int, default=100)
     try:
         report = check(parser.parse_args(argv))

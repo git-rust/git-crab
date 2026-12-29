@@ -21,22 +21,46 @@ Port probes release their sockets before the services start.
 
 Use a clean checkout with the pinned `tools/ce` submodule and an unchanged GitLab FOSS checkout
 at `1d622aeef067af01274e9569ac3760c8c15c7e1d`. The FOSS checkout may be sparse with the
-REST schemas under `spec/fixtures/api/schemas`. Build from the reviewed revision and retain the
-build log separately. The driver checks the binary against the supplied checksum. Proving its
-build provenance still requires the build log.
+REST schemas under `spec/fixtures/api/schemas`. Use only a trusted checkout,
+toolchain and preloaded Cargo cache. Set `CARGO_HOME` and `RUSTUP_HOME`
+explicitly when the worker uses those directories. Keep the build output
+and log private. Store the returned receipt digest independently before
+provisioning either origin.
 
 ```bash
 git submodule update --init tools/ce
-cargo build --release --locked --bin forge-server
+set -euo pipefail
+umask 077
+build="$(mktemp -d /tmp/ce-build-XXXXXXXX)/candidate"
+candidate="$(git rev-parse HEAD)"
+builder=tests/compat/benchmark/lab_build.py
+report="$(python3 -B "$builder" build --candidate "$candidate" --out "$build")"
+receipt="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["receipt"])' <<< "$report")"
+binary_sha="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["binary_sha256"])' <<< "$report")"
+python3 -B "$builder" verify --candidate "$candidate" --out "$build" --receipt "$receipt"
 unset BASE_URL DATABASE_URL DOCKER_CONTEXT DOCKER_HOST FORGE_REPOS SWAP_LAB_JOURNAL
-bin="$PWD/target/release/forge-server"
+bin="$build/forge-server"
 dest="$(mktemp -d /tmp/ce-pair-XXXXXXXX)/run"
-inputs=(--candidate "$(git rev-parse HEAD)" --ce-source ../gitlab-foss
-        --binary "$bin" --binary-sha256 "$(sha256sum "$bin" | cut -d' ' -f1)"
+inputs=(--candidate "$candidate" --ce-source ../gitlab-foss
+        --binary "$bin" --binary-sha256 "$binary_sha" --build-receipt "$receipt"
         --out "$dest" --samples 100 --timeout 3600)
 python3 -B tests/compat/benchmark/lab_driver.py preflight "${inputs[@]}" &&
 python3 -B tests/compat/benchmark/lab_driver.py run --disposable "${inputs[@]}"
 ```
+
+The builder stages the pinned tree through a separate Git index, excluding
+ignored build products. It runs `cargo build --release --frozen --bin forge-server`
+under a temporary home. A changed checkout, changed tracked export, missing
+lockfile, failed compilation or timeout prevents a receipt. Keep any failure
+log for diagnosis and use a fresh destination on retry. The receipt binds
+the command, commit, tree, lockfile, compiler versions, log and binary.
+It records a local build. It cannot authenticate the worker or the toolchain.
+Use a dedicated worker with egress blocked even with Cargo offline.
+
+The `--build-receipt` option checks the original private bundle before
+allocation and records the pin for [isolation review](lab_isolation.md).
+Existing checksum-only diagnostics can still run without it. They cannot
+establish how the binary was built.
 
 Preflight uses a temporary home and queries only local tools, sources, capacity and Docker metadata.
 It leaves the output path unallocated. The run repeats the checks, creates a new private directory

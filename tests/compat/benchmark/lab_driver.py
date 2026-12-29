@@ -16,6 +16,7 @@ import sys
 import tempfile
 import time
 
+import lab_build
 import ledger
 import schema
 from snapshot import CheckpointError
@@ -173,12 +174,22 @@ def check_engine(env, facts):
     return None
 
 
+def check_build(args, facts):
+    if args.build_receipt is not None:
+        if (args.binary.name != "forge-server"
+                or lab_build.verify(args.candidate, args.binary.parent, args.build_receipt) != args.binary_sha256):
+            return "candidate_build"
+        facts["build_receipt"] = args.build_receipt
+    return None
+
+
 def preflight(args, env):
     facts = dict(gitcrab=args.candidate, binary_sha256=args.binary_sha256, arch=platform.machine(),
                  locale=env["LC_ALL"], timezone=env["TZ"])
     blockers = []
     for label, check in (("runtime", lambda: check_runtime(env, facts)),
                          ("sources", lambda: check_sources(args, env, facts)),
+                         ("build", lambda: check_build(args, facts)),
                          ("capacity", lambda: check_capacity(env, facts)),
                          ("engine", lambda: check_engine(env, facts))):
         try:
@@ -373,6 +384,7 @@ def main(argv=None):
         parser.add_argument("--candidate", required=True)
         parser.add_argument("--binary", type=Path, required=True)
         parser.add_argument("--binary-sha256", required=True)
+        parser.add_argument("--build-receipt", help="independent digest of the private lab_build receipt")
         parser.add_argument("--timeout", type=int, default=3600)
         if mode == "run":
             parser.add_argument("--disposable", action="store_true", required=True)
