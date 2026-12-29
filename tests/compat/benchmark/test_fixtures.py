@@ -128,6 +128,7 @@ class Store:
         self.groups = {}
         self.projects = {}
         self.direct = {}
+        self.dates = {}
         self.inherited = {}
         self.sibling = {}
         self.share = None
@@ -291,6 +292,31 @@ class Store:
                 return 200, project
             return absent
         if keys[2] == "members":
+            if method in ("POST", "PUT") and "expires_at" in body:
+                uid = body["user_id"] if method == "POST" else int(keys[3])
+                expiry = body["expires_at"]
+                self.changes.append((method, expiry))
+                if method == "PUT" and uid not in self.direct:
+                    return absent
+                if expiry == "2026-12-31":
+                    self.direct.pop(uid, None)
+                    if self.fault != "expired_roster":
+                        self.dates.pop(uid, None)
+                elif expiry == "2027-01-02":
+                    self.direct[uid] = body["access_level"]
+                    self.dates[uid] = expiry
+                else:
+                    return 400, {}
+                return (201 if method == "POST" else 200), dict(self.users[uid], access_level=body["access_level"],
+                                                              expires_at=None if self.fault == "lost_date" else expiry)
+            if method == "GET" and keys[-1].isdigit():
+                uid = int(keys[-1])
+                if uid in self.dates:
+                    member = 1 if self.fault == "expiry_identity" else uid
+                    days = None if self.fault == "missing_date" else self.dates[uid]
+                    return 200, dict(self.users[uid], id=member, access_level=20, expires_at=days)
+                if len(keys) == 4:
+                    return absent
             if keys[3:4] == ["all"] and len(keys) == 5:
                 uid = int(keys[4])
                 if not granted or uid not in self.sibling:
@@ -304,6 +330,7 @@ class Store:
             if method == "DELETE":
                 if self.fault != "revoke":
                     del self.direct[int(keys[3])]
+                    self.dates.pop(int(keys[3]), None)
                 return 204, None
             levels = self.direct | self.inherited if keys[3:] == ["all"] else self.direct
             if "forked_from_project" in project:
@@ -322,6 +349,9 @@ class Store:
                 return 200, self.issues[:1]
             return 200, self.issues[(page-1)*size:page*size]
         if keys[2] == "repository" and project["path"] == "private":
+            if actor in self.dates and keys[3:] == ["branches", "main"]:
+                return 200, dict(name="main", commit=dict(id=self.repository.refs["main"]),
+                                 can_push=self.fault == "expiry_push")
             if shared and keys[3:] == ["branches", "main"]:
                 tip = "0"*40 if self.fault == "wrong_branch" else self.repository.refs["main"]
                 return 200, dict(name="main", commit=dict(id=tip), can_push=self.fault == "push_allowed")
@@ -348,7 +378,7 @@ class Handler(BaseHTTPRequestHandler):
         if code != 204:
             self.wfile.write(json.dumps(data).encode())
 
-    do_GET = do_POST = do_DELETE = handle_api
+    do_GET = do_POST = do_PUT = do_DELETE = handle_api
 
 
 class TestPair(unittest.TestCase):
@@ -396,7 +426,7 @@ class TestPair(unittest.TestCase):
     def test_local_diagnostic_never_credits_a_ce_pair(self):
         binary = Path(__file__)
         args = SimpleNamespace(binary=binary, binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),
-                               profile="small", seed=35, shard=0, admin_cycle=False, share_cycle=False)
+                               profile="small", seed=35, shard=0, admin_cycle=False, share_cycle=False, expiry_cycle=False)
         result = self.run_pair()
         with patch.object(fixtures_local, "installation", side_effect=[nullcontext(self.a), nullcontext(self.b)]), \
                 patch.object(fixtures, "provision", return_value=result) as provision:
@@ -426,13 +456,14 @@ class TestPair(unittest.TestCase):
             code = fixtures_local.main()
         return code, out.getvalue(), err.getvalue()
 
-    def replay(self, data, receipt=None, *, cycle=False, share=False):
+    def replay(self, data, receipt=None, *, cycle=False, share=False, expiry=False):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / "visibility.json"
             path.write_bytes(data.encode())
             with patch.object(fixtures_local, "installation", side_effect=AssertionError) as install:
                 result = self.cli("--verify", str(path), "--sha256", receipt or hashlib.sha256(data.encode()).hexdigest(),
-                                  *(["--admin-cycle"] if cycle else []), *(["--share-cycle"] if share else []))
+                                  *(["--admin-cycle"] if cycle else []), *(["--share-cycle"] if share else []),
+                                  *(["--expiry-cycle"] if expiry else []))
             install.assert_not_called()
             return result
 
@@ -452,6 +483,86 @@ class TestPair(unittest.TestCase):
         for private in ("private-", "http:", "/projects/", "password", "@example.org"):
             self.assertNotIn(private, data + error)
         return code, data, error
+
+    def expiry_run(self):
+        with patch.object(fixtures_local.fixtures_expiry, "today", return_value=NOW.date()):
+            return self.run_cycle("--expiry-cycle")
+
+    def test_expiry_cycle_round_trip_at_year_boundary(self):
+        code, data, error = self.expiry_run()
+        self.assertEqual((code, error), (0, ""))
+        row = json.loads(data)
+        self.assertEqual(row["format_version"], 4)
+        self.assertFalse(row["paired"])
+        self.assertEqual(row["behavioral_passes"], 0)
+        self.assertNotIn("2027-01-02", data)
+        denied = dict(private=404, personal=404, main=404, can_push=None,
+                      direct=404, direct_level=None, direct_days=None,
+                      effective=404, effective_level=None, effective_days=None)
+        allowed = dict(private=200, personal=404, main=200, can_push=False,
+                       direct=200, direct_level=20, direct_days=2,
+                       effective=200, effective_level=20, effective_days=2)
+        for side, server in zip(fixtures.SIDES, self.servers, strict=True):
+            self.assertEqual(row["expiry_cycle"][side], dict(before=denied, active=allowed, expired=denied,
+                                                             renewed=allowed, revoked=denied))
+            self.assertEqual(server.store.changes, [("POST", "2027-01-02"), ("PUT", "2026-12-31"),
+                                                     ("POST", "2027-01-02")])
+            self.assertFalse(server.store.dates)
+        self.assertEqual(self.replay(data, expiry=True)[0], 0)
+        self.assertEqual(self.replay(data, share=True)[0], 2)
+        self.assertEqual(self.replay(data)[0], 2)
+
+    def test_expiry_does_not_hide_baseline_failures(self):
+        for server in self.servers:
+            server.store.fault = "non_member_admin"
+        code, data, _ = self.expiry_run()
+        self.assertEqual(code, 1)
+        row = json.loads(data)
+        self.assertEqual(len(row["differences"]), 4)
+        self.assertEqual(set(row["expiry_cycle"]), set(fixtures.SIDES))
+        self.assertEqual(self.replay(data, expiry=True)[0], 1)
+
+    def test_expiry_preserves_matching_faults_on_both_sides(self):
+        for fault, phase, probe in (("expired_roster", "expired", "effective"),
+                                    ("missing_date", "renewed", "direct_days"),
+                                    ("expiry_push", "active", "can_push")):
+            with self.subTest(fault=fault):
+                self.reset_stores()
+                for server in self.servers:
+                    server.store.fault = fault
+                code, data, _ = self.expiry_run()
+                self.assertEqual(code, 1)
+                row = json.loads(data)
+                self.assertEqual([e["side"] for e in row["differences"]
+                                  if e["phase"] == phase and e["probe"] == probe], list(fixtures.SIDES))
+                self.assertEqual(self.replay(data, expiry=True)[0], 1)
+
+    def test_expiry_cannot_accept_a_missing_date_or_wrong_identity_on_grant(self):
+        for fault in ("lost_date", "expiry_identity"):
+            with self.subTest(fault=fault):
+                self.reset_stores()
+                self.servers[0].store.fault = fault
+                code, data, _ = self.expiry_run()
+                self.assertEqual((code, data), (2, ""))
+
+    def test_expiry_invalid_on_utc_rollover(self):
+        with patch.object(fixtures_local.fixtures_expiry, "today",
+                          side_effect=[NOW.date(), NOW.date() + timedelta(days=1)]):
+            code, data, _ = self.run_cycle("--expiry-cycle")
+        self.assertEqual((code, data), (2, ""))
+
+    def test_expiry_replay_rejects_changed_renewal_or_missing_phase(self):
+        data = self.expiry_run()[1]
+        for key, value in (("direct_days", True), ("effective_days", "2"), ("effective_level", 10),
+                           ("main", 404), ("can_push", 0), ("personal", 200)):
+            with self.subTest(key=key):
+                row = json.loads(data)
+                row["expiry_cycle"]["candidate"]["renewed"][key] = value
+                self.assertEqual(self.replay(json.dumps(row), expiry=True)[0], 2)
+        row = json.loads(data)
+        del row["expiry_cycle"]["reference"]["expired"]
+        self.assertEqual(self.replay(json.dumps(row), expiry=True)[0], 2)
+        self.assertEqual(self.replay(data, "0"*64, expiry=True)[0], 2)
 
     def test_share_cycle_requires_effective_role_and_isolated_fork(self):
         code, data, error = self.run_cycle("--share-cycle")

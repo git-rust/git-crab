@@ -258,6 +258,47 @@ python3 -B tests/compat/benchmark/fixtures_local.py --share-cycle \
   --binary-sha256 "$DIGEST" --profile small --seed 35
 ```
 
+## Check a direct grant across the UTC expiry boundary
+
+Use format 4 separately from the share and administrator cycles. The outsider
+first has no membership. The owner grants Reporter until two days after the
+fixture date, edits the expiry to the current UTC day, grants Reporter again
+and revokes it. GitCrab treats the current date as expired. The diagnostic
+uses only the membership API. It does not adjust clocks or edit database rows directly. If the UTC date changes during the cycle, discard the run.
+
+On each of the five steps, check the actor identity, the direct and effective
+roster entries, the private project, its private fork and the main branch.
+A visible branch must have the expected tip and exclude push permission.
+Only the two active steps allow reading the private project. The fork stays
+private throughout. Capture expiry relative to the fixture date in days.
+Never include actual account IDs, dates or tokens in the report.
+
+```sh
+(
+  umask 077
+  set -C
+  test -n "$work" || exit 2
+  rc=0
+  python3 -B tests/compat/benchmark/fixtures_local.py --expiry-cycle \
+    --binary "$BIN" --binary-sha256 "$DIGEST" --profile small --seed 35 \
+    > "$work/expiry.json" || rc=$?
+  test -s "$work/expiry.json" || exit 2
+  sha256sum "$work/expiry.json" || exit 2
+  exit "$rc"
+)
+```
+
+Inspect `expiry_cycle[side][phase]` and retain the checksum for offline replay.
+Baseline differences remain visible even when all ten steps match. The same
+exit codes apply as for the share cycle. This checks local grant semantics
+at the UTC boundary. Scheduled deletion and paired CE behavior remain open.
+
+```sh
+python3 -B tests/compat/benchmark/fixtures_local.py --expiry-cycle \
+  --verify "$work/expiry.json" --sha256 "$RECEIPT" \
+  --binary-sha256 "$DIGEST" --profile small --seed 35
+```
+
 ## Replay the access decision
 
 Retain the printed file checksum independently as `RECEIPT`. Supply the original

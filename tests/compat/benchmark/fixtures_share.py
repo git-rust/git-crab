@@ -24,7 +24,18 @@ def identity(tenant, row):
     uid = tenant.ids["users"]["outsider"]
     fixtures.require(isinstance(row, dict) and fixtures.positive(row.get("id")) and row["id"] == uid
                      and row.get("username") == tenant.graph["users"]["outsider"]
-                     and row.get("is_admin", False) is False, "wrong share identity")
+                     and row.get("is_admin", False) is False, "wrong outsider identity")
+
+
+def branch_access(tenant):
+    main, branch = tenant._exchange("outsider", "GET", tenant.project + "/repository/branches/main")
+    can_push = None
+    if main == 200:
+        fixtures.require(isinstance(branch, dict) and branch.get("name") == "main"
+                         and isinstance(branch.get("commit"), dict)
+                         and branch["commit"].get("id") == tenant.commits[-1], "wrong outsider branch")
+        can_push = branch.get("can_push")
+    return main, can_push
 
 
 def observe(tenant, phase):
@@ -64,13 +75,7 @@ def observe(tenant, phase):
     else:
         fixtures.require(phase == "blocked", "lost share actor")
     projects = tenant.project_access({"outsider": {key: want[key] for key in ("private", "personal")}})
-    main, branch = tenant._exchange("outsider", "GET", tenant.project + "/repository/branches/main")
-    can_push = None
-    if main == 200:
-        fixtures.require(isinstance(branch, dict) and branch.get("name") == "main"
-                         and isinstance(branch.get("commit"), dict)
-                         and branch["commit"].get("id") == tenant.commits[-1], "wrong shared branch")
-        can_push = branch.get("can_push")
+    main, can_push = branch_access(tenant)
     return dict(account=account["state"], group_level=want["group_level"], share_level=want["share_level"],
                 effective=effective, effective_level=level, user=user, main=main, can_push=can_push,
                 **projects["outsider"])
