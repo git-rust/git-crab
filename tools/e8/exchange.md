@@ -125,6 +125,22 @@ The restored checkpoint must always pass the full migration checksum and
 data inventory checks. Run `bash tools/e8/test-paired-schema.sh` to exercise
 both startup paths with synthetic migration histories.
 
+## Freeze the scope before round A
+
+Keep CE authoritative. After the candidate check, save the full
+[inventory and plan](#check-a-candidate-against-the-pinned-inventory)
+unchanged. For [each scope](#record-each-decision), record the required
+IDs, actors, routes, operations, volumes and exclusions. Retain the full
+denominators alongside any subset. Include the four-project workload and
+both rollback points. Leave `target_ms` null until the operator approves
+a downtime target.
+
+Record the clean server and driver commits, binary digest, CE revision and
+image digest, enabled services, topology, host limits and actual client
+versions. Save the SHA-256 of the frozen scope record with the run ID.
+Keep it separate from `candidate.fixtures_sha256`, which uses identities
+created in round A. A changed scope or build requires a new run.
+
 ## Configure the workload
 
 On a shared host, set `E8_BROWSER_CPUS=0,1` to pin the two UI workload clients
@@ -451,6 +467,30 @@ Each side must record at least 60 seconds. E8 also checks for a process observat
 Under load, both samplers must cover the timed work before the barrier. E8 sums the slower side’s active time for each workload family and truncates the total to whole milliseconds. The [capacity check](capacity.md) also includes the waits between paired Registry operations.
 
 Coverage credits only the explicitly mapped operations. The inventory counts form a lower bound. Passing a single wiki transaction, for example, leaves the rest of the wiki surface untested. The `missing` list names areas where full coverage still needs work. An omitted test, an observed incompatibility and a skipped round have distinct outcomes. Never approve a switch on a partial report.
+
+## Record each decision
+
+Keep a versioned report per run and scope digest. Preserve earlier release
+reports. Give each row its own GO, NO-GO or blocked decision and link the
+first unresolved mismatch to its issue. A preflight stop leaves the
+affected phases unmeasured.
+
+| Scope | Evidence to review |
+| --- | --- |
+| Empty evaluation | Installation and client checks on a disposable instance with no imported data |
+| Selected migration | Every selected object, permission and external store after conversion, restart and both rollbacks |
+| Direct exchange | Native startup against independent copies in each direction without conversion |
+| Full replacement | All CE requirements, including [browser](https://github.com/git-rust/git-crab/issues/20) and [GraphQL](https://github.com/git-rust/git-crab/issues/42) gaps |
+
+Report passed, failed, skipped and missing counts against each phase's
+required total. Keep client parity separate from storage recovery. Include
+the observed downtime, objective status, acknowledged writes, first
+bottleneck and reasons for API or visual differences. Recompute the report
+from the same immutable evidence in a clean checkout. Missing mandatory
+evidence, lost writes, unauthorized access, duplicate effects, failed
+required samples and unexplained differences each block approval. Keep the
+[existing CE installation](../../docs/compatibility.md#6-migration-decision)
+authoritative regardless of the rehearsal result.
 
 ## Teardown
 
