@@ -71,11 +71,11 @@ the same read-only account. Run each applicable query from the repository root
 in a separate transaction. The following example assumes SQLx 387.
 
 ```bash
-for query in source-note-ids source-list-iids source-ci-385-387; do
-    psql -XqAt -1 -v ON_ERROR_STOP=1 \
-        -c 'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY' \
-        -f "tools/e8/reverse/$query.sql" || exit 1
-done
+psql -XqAt -v ON_ERROR_STOP=1 -f tools/e8/reverse/source-note-ids.sql || exit 1
+psql -XqAt -v ON_ERROR_STOP=1 -f tools/e8/reverse/source-list-iids.sql || exit 1
+psql -XqAt -1 -v ON_ERROR_STOP=1 \
+    -c 'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY' \
+    -f tools/e8/reverse/source-ci-385-387.sql || exit 1
 ```
 
 Compare the [note ID](source-note-ids.sql), [list](source-list-iids.sql)
