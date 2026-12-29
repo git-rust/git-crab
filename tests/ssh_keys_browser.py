@@ -86,7 +86,12 @@ def exercise(root, env):
                         page = session.new_page()
                         work_item_session.sign_in(page, base, "alice", password)
                         assert page.goto(settings).status == 200
-                        expect(page.get_by_text("There are no SSH keys with access to your account")).to_be_visible()
+                        search = page.get_by_placeholder("Search settings")
+                        expect(search).to_be_visible()
+                        expect(search).to_be_disabled()
+                        expect(page.get_by_role(
+                            "heading", name="There are no SSH keys with access to your account", level=1,
+                        )).to_be_visible()
                         expect(page.locator("#ssh-key-empty-illustration")).to_have_js_property("complete", True)
                         capture(page, f"empty-{size}")
                         new_key = page.get_by_role("button", name="Add new key")

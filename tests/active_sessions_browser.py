@@ -14,6 +14,9 @@ SESSIONS = "/-/user_settings/active_sessions"
 
 def check_active_sessions(page, second, peer, base):
     page.goto(base + SESSIONS)
+    search = page.get_by_placeholder("Search settings")
+    expect(search).to_be_visible()
+    expect(search).to_be_disabled()
     expect(page.get_by_role("listitem").filter(has_text="Chrome on GNU/Linux")).to_have_count(2)
     expect(page.get_by_text("Last accessed on")).to_be_visible()
     page.get_by_role("link", name="Revoke").click()

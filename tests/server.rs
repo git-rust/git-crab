@@ -624,6 +624,13 @@ impl<'a> Api<'a> {
     }
 
     #[track_caller]
+    fn graphql(self, query: &str, variables: Value) -> serde_json::Result<Value> {
+        let payload = json!({"query":query,"variables":variables});
+        let body = self.expect("POST", "/api/graphql", Some(payload), 200);
+        serde_json::from_str(&body)
+    }
+
+    #[track_caller]
     fn put(self, path: &str, payload: Value) -> Value {
         serde_json::from_str(&self.expect("PUT", path, Some(payload), 200)).unwrap()
     }

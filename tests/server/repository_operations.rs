@@ -127,10 +127,15 @@ fn repository_graph_uses_visible_refs_and_follows_the_selected_revision() {
         assert_eq!(status, 200);
         assert!(page.contains("pages.projects.network.show"));
         assert!(page.contains(&format!("data-commit-id=\"{tip}\"")));
-        let read = |path| {
-            let (status, body) = get(p.owner, path);
-            assert_eq!(status, 200);
-            serde_json::from_str::<Value>(&body).expect("repository data")
+        let read = |path: &str| {
+            api(
+                p.base,
+                &format!("/owner/repository-ops/-/{path}"),
+                p.owner,
+                "GET",
+                None,
+                200,
+            )
         };
         assert_eq!(read("files/main"), json!(["docs/qa scenario.txt"]));
         assert_eq!(read("files/main.json"), read("files/main"));
@@ -140,16 +145,10 @@ fn repository_graph_uses_visible_refs_and_follows_the_selected_revision() {
         assert_eq!(graph["commits"][1]["refs"], "main");
         assert_eq!(graph["days"].as_array().map(Vec::len), Some(2));
         let subset = read("network/feature?extended_sha1=main&filter_ref=1&format=json");
-        let commits = subset["commits"].as_array().expect("commits before cutoff");
-        assert_eq!(commits.last().expect("main included")["id"], root);
-        assert_eq!(
-            commits.len(),
-            if graph["commits"][0]["date"] == graph["commits"][1]["date"] {
-                2
-            } else {
-                1
-            }
-        );
+        let same_second = graph["commits"][0]["date"] == graph["commits"][1]["date"];
+        let count = if same_second { 2 } else { 1 };
+        assert_eq!(subset["commits"].as_array().map(Vec::len), Some(count));
+        assert_eq!(subset["commits"][count - 1]["id"], root);
         assert_eq!(
             read("graphs/feature.json").as_array().map(Vec::len),
             Some(2)

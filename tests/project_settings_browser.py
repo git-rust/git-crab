@@ -140,7 +140,10 @@ def exercise(root, env):
             page.goto(path + "?view=settings")
             expect(page).to_have_url(base + path + "/edit")
             expect(page.locator("body")).to_have_attribute("data-page", "projects:edit")
+            expect(page.get_by_test_id("breadcrumb-links")).to_contain_text("General Settings")
             expect(page.get_by_test_id("project-name-field")).to_have_value("demo")
+            permissions = page.get_by_test_id("visibility-features-permissions-content")
+            expect(permissions.locator(".settings-content")).to_have_css("max-height", "1px")
             expect(page.locator("#project_description")).to_have_value("Original description")
             expect(page.locator('.js-general-settings-form > .gl-mt-3:has(input[type=file])')).to_be_hidden()
             page.get_by_test_id("project-name-field").fill("Example project")
@@ -151,6 +154,7 @@ def exercise(root, env):
             assert saved["name"] == "Example project" and saved["topics"] == ["rust"]
             expect(page.locator("#project_description")).to_have_value(saved["description"])
             page.get_by_role("button", name="Expand Visibility", exact=False).click()
+            expect(permissions.locator(".settings-content")).to_have_css("max-height", "none")
             expect(page.locator('label[for="forking_access_level"]')).to_be_hidden()
             expect(page.locator('label[for="repository_access_level"]')).to_be_visible()
             page.get_by_role("switch", name="Git Large File Storage (LFS)").click()

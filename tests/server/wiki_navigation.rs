@@ -105,8 +105,8 @@ impl Browser<'_> {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
-fn project_overview_offers_wiki_creation_only_to_writers() {
-    let temp = tempfile::tempdir().expect("temporary wiki project");
+fn project_overview_offers_wiki_creation_only_to_writers() -> std::io::Result<()> {
+    let temp = tempfile::tempdir()?;
     let root = temp.path();
     let postgres = Postgres::start(root);
     let (_app, base) = serve(postgres.forge(), root);
@@ -161,8 +161,7 @@ fn project_overview_offers_wiki_creation_only_to_writers() {
                 nodes { auxiliaryViewer { type } }
             } }
         } }"#;
-        let response = api.expect("POST", "/api/graphql", Some(json!({"query":doc})), 200);
-        let result: Value = serde_json::from_str(&response).expect("GraphQL response");
+        let result = api.graphql(doc, json!({}))?;
         assert_eq!(
             result["data"]["project"]["repository"]["blobs"]["nodes"][0]["auxiliaryViewer"]["type"],
             "auxiliary"
@@ -176,6 +175,7 @@ fn project_overview_offers_wiki_creation_only_to_writers() {
             .expect("GET", readme, None, 200)
             .contains("the wiki</a>")
     );
+    Ok(())
 }
 
 #[test]

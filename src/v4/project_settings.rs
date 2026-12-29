@@ -22,6 +22,8 @@ use axum::{
     routing::{get, post},
 };
 
+const SETTINGS_STYLE: &str = r#"<link rel="stylesheet" href="/assets/page_bundles/settings-0a85475764aef5d8a80b73119c49c8580f964282e87b0e6ba3802792c53f78e9.css">"#;
+
 pub(crate) fn routes() -> Router<App> {
     Router::new()
         .route(
@@ -75,6 +77,7 @@ async fn general(
     let (actor, project) = access(&app, &headers, &owner, &slug).await?;
     let body = general::body(&app, &headers, &actor, &project).await?;
     let mut assets = stock_shell::scripts(&["pages.projects.edit"]);
+    assets.push_str(SETTINGS_STYLE);
     assets.push_str(r#"<link rel="stylesheet" href="/assets/page_bundles/projects_edit-08fb81083268f8761e84ff0df43dbdf9de81636e9f371d6ace96533769c1ec5c.css"><link rel="stylesheet" href="/assets/project-settings.css">"#);
     stock_shell::render(
         &app,

@@ -61,7 +61,7 @@ pub(super) async fn page(
         }
     );
     let mut assets = stock_shell::scripts(&["pages.projects.settings.ci_cd.show"]);
-    assets.push_str(r#"<link rel="stylesheet" href="/assets/page_bundles/settings-0a85475764aef5d8a80b73119c49c8580f964282e87b0e6ba3802792c53f78e9.css">"#);
+    assets.push_str(super::SETTINGS_STYLE);
     stock_shell::render(
         &app,
         &p,

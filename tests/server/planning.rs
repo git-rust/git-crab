@@ -757,11 +757,9 @@ fn merge_request_sidebar_edits_use_project_scoped_choices_and_require_write_acce
             &format!("{project}/labels"),
             json!({"name":"Guide","color":"#fefefe"}),
         );
-        let change = |actor: Api<'_>, field: &str, values: Value| {
-            let mut input = json!({"projectPath":"almanac/leaf","iid":mr["iid"].to_string()});
-            for (key, value) in values.as_object().expect("sidebar attributes") {
-                input[key] = value.clone();
-            }
+        let change = |actor: Api<'_>, field: &str, mut input: Value| {
+            input["projectPath"] = json!("almanac/leaf");
+            input["iid"] = json!(mr["iid"].to_string());
             let query = format!(
                 "mutation($input: MergeRequestSet{field}Input!) {{
                 change: mergeRequestSet{field}(input: $input) {{
@@ -770,13 +768,7 @@ fn merge_request_sidebar_edits_use_project_scoped_choices_and_require_write_acce
                 }}
             }}"
             );
-            let response = actor.expect(
-                "POST",
-                "/api/graphql",
-                Some(json!({"query":query,"variables":{"input":input}})),
-                200,
-            );
-            serde_json::from_str::<Value>(&response).expect("sidebar response")
+            graphql(actor, &query, json!({"input":input}))
         };
         let labels = json!({"labelIds":[format!("gid://gitlab/ProjectLabel/{}", label["id"])],
                             "operationMode":"REPLACE"});

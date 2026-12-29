@@ -134,7 +134,12 @@ def exercise(root, env):
                 choose = form.get_by_role("button", name="Choose file")
                 expect(choose).to_be_visible()
                 assert choose.bounding_box()["x"] > avatar.bounding_box()["x"]
-                expect(page.locator("main").get_by_placeholder("Search page")).to_be_visible()
+                search = page.locator("main").get_by_placeholder("Search page")
+                search.fill("Time settings")
+                expect(form.get_by_role("heading", name="Time settings")).to_be_visible()
+                expect(choose).to_be_hidden()
+                search.clear()
+                expect(choose).to_be_visible()
                 expect(form.locator("#user_avatar-trigger")).to_be_enabled()
                 choose_zone(form, "New York")
                 form.get_by_label("Include private contributions on your profile").check()

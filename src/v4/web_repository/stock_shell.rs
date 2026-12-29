@@ -856,6 +856,8 @@ async fn project(
         breadcrumbs.push(json!({"text":repository,"href":file_root,"avatarPath":null}));
     } else if active == "boards" {
         breadcrumbs.push(json!({"text":text("Issue Boards","Доски задач"),"href":format!("{path}/-/boards"),"avatarPath":null}));
+    } else if page.id == "projects:edit" {
+        breadcrumbs.push(json!({"text":text("General Settings","Общие настройки"),"href":format!("{path}/edit"),"avatarPath":null}));
     } else if page.id == "projects:forks:new" {
         breadcrumbs.push(json!({"text":text("Fork project", "Создать форк проекта"),"href":format!("{path}/-/forks/new"),"avatarPath":null}));
     } else if active != "project_overview"

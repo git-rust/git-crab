@@ -240,6 +240,21 @@ pub(crate) async fn render(
     let entry = page.entry.map_or_else(String::new, |entry| {
         format!(r#"<script defer src="{ASSET_PREFIX}{entry}"></script>"#)
     });
+    let search =
+        if page.path == PAT.path || page.path == INTEGRATION_ACCOUNTS.path || page.id == PASSKEY.id
+        {
+            String::new()
+        } else {
+            let label = if lang == "ru" {
+                "Поиск настроек"
+            } else {
+                "Search settings"
+            };
+            format!(
+                include_str!("../../web/settings/search.html"),
+                label = label
+            )
+        };
     let preview = if page.id == PROFILE.id { " blob:" } else { "" };
     let policy = HeaderValue::from_str(&format!(
         "default-src 'none'; script-src 'self' 'nonce-{nonce}'; style-src 'self' {STYLE_HASHES}; style-src-attr 'unsafe-inline'; img-src 'self' data:{preview}; connect-src 'self'; font-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
@@ -265,6 +280,7 @@ pub(crate) async fn render(
         csrf_token = body.csrf_token.map_or_else(|| nonce.to_string(), escape),
         locale_tag = locale_tag,
         entry = entry,
+        search = search,
         sidebar = sidebar,
         breadcrumbs = breadcrumbs,
         content = body.html,
