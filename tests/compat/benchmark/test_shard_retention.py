@@ -79,6 +79,56 @@ class ShardRetention(unittest.TestCase):
             options[name] = path.rename(args["out"].parent / path.name)
         return dict(args, **options, store_issued_at=1000, store_expires_at=2000)
 
+    def uploader(self, status="match"):
+        args = dict(self.prepare(["match", status]), issued_at=850, expires_at=2500)
+        receipt = self.execute(args, 0 if status == "match" else 1)["index_sha256"]
+        store = self.store(args)
+        revision = ledger.decode(store["metadata"].read_bytes())["workflow_run"]["head_sha"]
+        common = dict(head_sha=revision, status="completed", run_attempt=2, conclusion="success")
+        run = dict(common, id=7, workflow_id=98, repository=dict(id=42), head_repository=dict(id=42),
+                   run_started_at="1970-01-01T00:15:00Z", updated_at="1970-01-01T00:17:30Z")
+        job = dict(common, id=56, run_id=7, name="canary", started_at="1970-01-01T00:16:30Z",
+                   completed_at="1970-01-01T00:16:41Z")
+        data = dict(run=run, job=job)
+        path = store["metadata"].with_name("uploader.json")
+        path.write_bytes(ledger.encode(data))
+        return dict(store, uploader=path, uploader_sha256=ledger.digest(path.read_bytes()), workflow_id=98,
+                    run_attempt=2, job_id=56), receipt, data
+
+    def test_exact_uploader_attempt_does_not_override_a_negative_decision(self):
+        for status, code in (("match", 0), ("difference", 1), ("blocked", 1)):
+            args, receipt, _ = self.uploader(status)
+            result = self.execute(args, code, receipt=receipt, now=1500, stored=True)
+            self.assertIs(result["uploader_verified"], True)
+            self.assertEqual(result["uploader_sha256"], args["uploader_sha256"])
+            self.assertIs(result["compatible"], code == 0)
+
+    def test_wrong_or_superseded_uploader_even_after_rehash(self):
+        args, receipt, data = self.uploader()
+        for field, key, value in (
+            ("run", "run_attempt", 3), ("job", "run_attempt", 1), ("job", "run_attempt", True),
+            ("run", "workflow_id", 1), ("job", "id", 3), ("job", "run_id", 99),
+            ("run", "id", 8), ("run", "head_repository", {"id": 88}), ("run", "repository", {"id": 99}),
+            ("run", "head_sha", "0"*40), ("job", "head_sha", "f"*40), ("job", "conclusion", "skipped"),
+            ("run", "status", "queued"), ("job", "status", "waiting"), ("run", "conclusion", "cancelled"),
+            ("job", "started_at", "1970-01-01T00:16:41Z"), ("job", "completed_at", "1970-01-01T00:16:39Z"),
+            ("run", "updated_at", "1970-01-01T00:30:00Z"), ("run", "run_started_at", "1970-01-01T00:16:31Z"),
+        ):
+            with self.subTest(field=field, key=key):
+                edited = deepcopy(data)
+                edited[field][key] = value
+                raw = ledger.encode(edited)
+                args["uploader"].write_bytes(raw)
+                self.execute(dict(args, uploader_sha256=ledger.digest(raw)), 2, now=1500, receipt=receipt)
+
+    def test_missing_and_substituted_uploader_snapshot(self):
+        args, receipt, _ = self.uploader()
+        for key in ("workflow_id", "run_attempt", "job_id", "uploader_sha256"):
+            self.execute(dict(args, **{key: 42 if key != "uploader_sha256" else "0"*64}),
+                         2, now=1500, receipt=receipt)
+        args["uploader"].unlink()
+        self.execute(args, 2, now=1500, receipt=receipt)
+
     def test_store_round_trip_retains_independent_windows_and_negative_comparison(self):
         for status, code in (("match", 0), ("difference", 1), ("blocked", 1)):
             with self.subTest(status=status):

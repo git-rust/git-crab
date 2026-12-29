@@ -178,3 +178,44 @@ python3 -B scripts/compat.py run compat.benchmark.test_retention --timeout 90
 ```
 
 These synthetic tests exercise a successful round trip, a prior matching report substituted for a current difference, both time boundaries, expiry during reconstruction, clock and policy changes, a missing primary observation, missing and extra public files, altered content and indirect manifest paths. The artifact store's actual retention and deletion behavior still require separate CI verification.
+
+## Check the Actions attempt for a sharded artifact
+
+A rerun can reuse a workflow run ID and a candidate SHA. For the optional
+attempt check, the controller must retain the intended workflow ID, run
+attempt number and uploader job ID independently. Capture a **fresh** run
+record from the Actions run endpoint (latest attempt) and the job record
+from the Actions job endpoint. Keep them private. No credentials, logs or
+job steps are needed. A controller can reduce the records locally.
+
+```bash
+umask 077
+jq -s '{
+  run: (.[0] | {id, workflow_id, run_attempt, head_sha, status, conclusion,
+        repository: {id: .repository.id}, head_repository: {id: .head_repository.id},
+        run_started_at, updated_at}),
+  job: (.[1] | {id, run_id, run_attempt, head_sha, status, conclusion,
+        started_at, completed_at})
+}' "$RUN_JSON" "$JOB_JSON" > "$PRIVATE/uploader.json"
+sha256sum "$PRIVATE/uploader.json"
+```
+
+Keep that receipt separately. Add all five arguments to the sharded
+`verify-store` invocation above.
+
+```bash
+attempt=(--uploader "$PRIVATE/uploader.json" --uploader-sha256 "$UPLOADER_SHA256"
+         --workflow-id "$WORKFLOW_ID" --run-attempt "$RUN_ATTEMPT" --job-id "$JOB_ID")
+```
+
+Require `uploader_verified=true` together with `store_verified=true` when
+checking attempt identity. Both records must be successful and agree on
+the pinned run, attempt and revision. The artifact creation time must fall
+inside the uploader job interval, and that interval inside the completed
+workflow. An older artifact, a superseded attempt or an incomplete job
+cannot receive confirmation. A successful uploader still preserves a
+negative benchmark decision.
+
+This offline check cannot discover a later rerun from stale snapshots,
+prove which step uploaded the bytes or authorize a release. Without the
+extra pins, the original store check covers the archive and run ID only.
