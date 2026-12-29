@@ -76,14 +76,14 @@ def exercise(target, base, credentials, ssh, work, samples, memory):
         session.skip("perf.success", "No authenticated private fixture")
 
 
-def rust_run(target, root, env, fixtures, samples, admin=None, credentials=None, *, expiry=None):
+def rust_run(target, root, env, fixtures, samples, admin=None, credentials=None, *, expiry=None, native_cluster=None):
     target["started"] = False
     try:
         with smoke.application(root, env, with_process=True) as (base, proc):
             target["started"] = True
             ssh = int((root/"app.log").read_text().split("SSH listening on 127.0.0.1:")[1].split()[0])
             if admin:
-                target["runtime"] = runtime_probe.native(env, ssh)
+                target["runtime"] = runtime_probe.native(env, ssh, expected=native_cluster)
                 credentials = client.token_set(base, admin, expiry=expiry)
             exercise(target, base, credentials, ssh, fixtures, samples,
                      lambda: pss(Path(f"/proc/{proc.pid}/smaps_rollup").read_bytes()))
@@ -169,6 +169,14 @@ def run(ce, out, admin, samples, data):
         for path in (native, clone, ce_work, rust_work):
             path.mkdir(mode=0o700)
         env = native_environment()
+        try:
+            env["HOME"] = str(native)
+            dsn = stack.enter_context(smoke.cluster(native, env))
+            env["DATABASE_URL"] = dsn
+            native_cluster = runtime_probe.separate(env, runs["ce"], ce)
+        except Exception as exc:
+            error(runs["rust"], "origin isolation", exc)
+            return save(data, out)
         # Sequential provisioning can straddle UTC midnight.
         expiry = client.token_expiry()
         try:
@@ -181,16 +189,15 @@ def run(ce, out, admin, samples, data):
         save(data, out)
         try:
             print("A / GitCrab", flush=True)
-            env["HOME"] = str(native)
-            dsn = stack.enter_context(smoke.cluster(native, env))
-            env["DATABASE_URL"] = dsn
             token = smoke.run(smoke.BINARY, "create-user", "swapadmin", env=env).stdout.decode().strip()
             smoke.run(smoke.BINARY, "grant-instance-admin", "swapadmin", env=env)
-            rust_keys = rust_run(runs["rust"], native, env, rust_work, samples, admin=token, expiry=expiry)
+            rust_keys = rust_run(runs["rust"], native, env, rust_work, samples, admin=token,
+                                 expiry=expiry, native_cluster=native_cluster)
         except Exception as exc:
             error(runs["rust"], "GitCrab seed", exc)
         save(data, out)
         try:
+            runtime_probe.separate(env, runs["ce"], ce, expected=native_cluster)
             print("Fencing CE writers", flush=True)
             exchange.fence(ce)
         except Exception as exc:

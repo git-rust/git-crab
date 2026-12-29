@@ -57,7 +57,13 @@ include the observed PostgreSQL version number, encoding, collation, character t
 timezone and installed extension versions. Each database must have a projects table and
 nonempty migration history. Rails supplies the count and latest version. SQLx also
 requires every migration to have succeeded with a 48-byte checksum.
-Phase B and C reuse the exchanged stores and make no new origin claims.
+Both probes require access to PostgreSQL's `pg_control_system()` on the
+disposable clusters. The reports contain SHA-256 digests of the decimal
+system identifiers. Before either workload seed, the driver checks the CE
+digest again and requires a different native digest. Native startup checks
+that identity before creating workload tokens. Both digests are checked again
+before fencing writers. A changed or shared cluster blocks the exchange.
+Phases B and C reuse the exchanged stores and make no new origin claims.
 
 Before allocating the pair, the supervisor reads the selected commit's migration
 blobs and computes `sqlx_sha256`. Each line contains the decimal version, a colon

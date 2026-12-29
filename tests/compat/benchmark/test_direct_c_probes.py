@@ -202,6 +202,7 @@ class ProbeControls(unittest.TestCase):
 
         with (contextlib.redirect_stdout(io.StringIO()), patch.object(bench, "save"),
               patch.object(bench.client, "token_set", return_value={"origin": "ce"} if b_credentials else None),
+              patch.object(bench.runtime_probe, "separate", return_value="2"*64),
               patch.object(bench.smoke, "cluster", return_value=contextlib.nullcontext("fixture")),
               patch.object(bench.smoke, "run", return_value=Mock(stdout=b"fixture")),
               patch.object(bench, "rust_run", return_value={"origin": "rust"}),

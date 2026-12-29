@@ -61,6 +61,8 @@ class Isolation(fixture.Laboratory):
             return outcome
         out = root / "db_swap"
         raw = json.loads((out / "results.json").read_text())
+        for origin, marker in (("ce", "3"), ("rust", "4")):
+            raw["runs"][origin]["runtime"]["postgres"]["cluster_sha256"] = marker*64
         raw["runs"]["B"] = dict(phase="replay", started=False, errors=["startup failed"])
         (out / "results.json").write_bytes(ledger.encode(raw))
         self.assertFalse(compare.report(raw, out)["passed"])
@@ -107,6 +109,13 @@ class Isolation(fixture.Laboratory):
         self.assertEqual([c.args[-1] for c in before if c.args[0] == "stop"], [c*64 for c in "bcd"])
         self.assertNotIn("b"*64, json.dumps(result))
         self.popen.assert_not_called()
+
+    def test_cluster_reuse_across_runs_cannot_hide_behind_new_container_ids(self):
+        for origin in ("ce", "rust"):
+            for previous in ("1", "2"):
+                def reuse(raw):
+                    raw["runs"][origin]["runtime"]["postgres"]["cluster_sha256"] = previous*64
+                self.alter(1, "db_swap/results.json", reuse)
 
     def test_three_distinct_outputs_required(self):
         self.args_cli[self.hashes[1]-1:self.hashes[1]+1] = self.args_cli[self.hashes[0]-1:self.hashes[0]+1]

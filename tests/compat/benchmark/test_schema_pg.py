@@ -32,6 +32,11 @@ class PostgreSQL(unittest.TestCase):
                          INSERT INTO _sqlx_migrations VALUES (1,true),(2,false);""")
         ce = json.loads(sql(self.env, runtime_probe.CE_QUERY))
         rust = json.loads(sql(self.env, runtime_probe.NATIVE_QUERY))
+        self.assertEqual(ce["cluster_sha256"], rust["cluster_sha256"])
+        with tempfile.TemporaryDirectory(prefix="s02-other-") as tmp, cluster(Path(tmp)) as other:
+            identity = sql(other, "SELECT " + runtime_probe.CLUSTER).decode().strip()
+            self.assertRegex(identity, r"^[0-9a-f]{64}$")
+            self.assertNotEqual(identity, ce["cluster_sha256"])
         self.assertEqual((ce["migrations"], ce["latest"]), (1, "20260101000000"))
         self.assertEqual((rust["migrations"], rust["latest"]), (2, "2"))
         self.assertIn("plpgsql", rust["extensions"])

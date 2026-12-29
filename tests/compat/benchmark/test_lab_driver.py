@@ -245,7 +245,7 @@ class Fixture(Laboratory):
                     self.assertIn("incomplete_evidence", status["blockers"])
 
     def test_passing_report_requires_both_origin_probes(self):
-        for mutation in ("omit", "swap", "worker", "history"):
+        for mutation in ("omit", "swap", "worker", "history", "cluster"):
             def edited(*args):
                 self.child(*args)
                 path = self.out / "db_swap" / "results.json"
@@ -253,6 +253,8 @@ class Fixture(Laboratory):
                 runs = raw["runs"]
                 if mutation == "omit":
                     del runs["rust"]["runtime"]
+                elif mutation == "cluster":
+                    runs["rust"]["runtime"]["postgres"]["cluster_sha256"] = "1"*64
                 elif mutation == "history":
                     runs["rust"]["runtime"]["postgres"]["sqlx_sha256"] = "1"*64
                 elif mutation == "swap":
