@@ -130,3 +130,29 @@ as `--previous`. The diff should contain only the proposed file or method keys
 under `remapped`. Keep all existing scenarios, profile bytes, roles and
 six required legs. This records source provenance, with zero requests,
 zero behavioral passes and no approval.
+
+## Review direct CE query resolvers
+
+Use the same inputs as the mutation review, with a fresh output directory.
+
+```bash
+args=(--scope "$SCOPE" --scope-receipt "$SCOPE_RECEIPT" --ce-source "$CE"
+      --reviews "$REVIEWS" --e8 "$E8" --profile "$PROFILE"
+      --profile-receipt "$PROFILE_RECEIPT" --out "$PRIVATE/query-links")
+python3 -B "$b/graphql_queries.py" write "${args[@]}"
+python3 -B "$b/graphql_queries.py" verify "${args[@]}"
+python3 -B scripts/compat.py run compat.benchmark.test_graphql_queries --timeout 90
+```
+
+Review the literal field declaration in `app/graphql/types/query_type.rb`,
+the resolver class and the introspection field under `Query`. A proposal
+requires a unique direct field and resolver, a simple symbol name, literal
+nullability matching the pinned schema and the same T03 domain. The parser
+skips block declarations, dynamic resolver expressions, ambiguous names
+and unsupported options. A separate method link requires exactly one
+direct `def resolve` at the line recorded in the source inventory.
+
+Verify the new review file against the original inputs before compiling
+the next draft. Check that the profile is byte-identical. These links show
+source locations only. They do not execute a request, check dynamic Ruby
+dispatch or complete a behavioral contract.

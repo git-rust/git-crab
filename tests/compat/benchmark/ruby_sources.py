@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+import ce_sources
 import coverage_audit
 import inventory
 import ledger
@@ -33,6 +34,15 @@ def parse(sources, blobs, suffix):
     trees = dict(zip(inputs, ledger.decode(result.stdout), strict=True))
     ledger.require(all(tree and tree[0] == "program" for tree in trees.values()), "invalid Ruby syntax")
     return trees
+
+
+def trees(repo, sources):
+    """Read small batches of pinned Ruby files without loading the application."""
+    paths = sorted(sources)
+    for start in range(0, len(paths), 16):
+        group = {p: sources[p] for p in paths[start:start+16]}
+        blobs = ce_sources.blobs(repo, {p: row["ce_blob"] for p, row in group.items()})
+        yield from parse(group, blobs, ".rb").items()
 
 
 def classes(nodes, prefix=""):
