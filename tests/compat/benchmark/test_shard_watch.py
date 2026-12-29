@@ -327,3 +327,32 @@ class DeliveryWatch(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.run_watch(lambda _: self.path("prepare").symlink_to(other))
         self.assertTrue(other.is_file())
+
+    def test_timeout_diagnostics_distinguish_late_files_and_unscheduled_dependencies(self):
+        def late(poll):
+            self.clock += 60_000_000_000
+            self.submit("prepare")
+
+        with self.assertRaises(TimeoutError):
+            self.run_watch(late)
+        result = self.status()
+        self.assertEqual(result["pending"], [publication.alias("prepare")])
+        self.assertEqual(
+            result["unaccepted"],
+            [dict(wave=i, case=publication.alias(key), expected_observations=len(self.batches[key]["batch"]["records"]),
+                  missing_prerequisites=[publication.alias(p) for p in self.args[3][key]["needs"]])
+             for i, key in [(1, "prepare"), (2, "git"), (2, "rest"), (3, "readback")]],
+        )
+
+    def test_interrupted_diagnostics_do_not_count_previously_accepted_jobs(self):
+        def cancel(poll):
+            if self.path("prepare").exists():
+                raise KeyboardInterrupt
+            self.submit("prepare")
+
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_watch(cancel)
+        rows = self.status()["unaccepted"]
+        self.assertEqual([r["case"] for r in rows], list(map(publication.alias, ("git", "rest", "readback"))))
+        self.assertEqual([r["missing_prerequisites"] for r in rows], [[], [], [publication.alias("rest")]])
+        self.assertNotIn("readback", ledger.encode(rows).decode())

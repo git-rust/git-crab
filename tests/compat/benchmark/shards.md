@@ -130,7 +130,13 @@ the ledger before comparison.
 Exit 0 means collection finished, including when every observation is
 blocked. Exit 2 indicates invalid inputs, timeout or a failed check.
 SIGINT and SIGTERM request exit 130. Inspect `status.json` for the last
-wave, pending aliases and accepted file hashes. Retain partial attempts.
+wave, pending aliases and accepted file hashes. On failure, `unaccepted`
+covers the entire plan, including later waves. Each row has a private case
+alias, wave, observation budget and missing direct prerequisites. The list
+uses the collector's acceptance record. A file that arrives after its
+deadline remains unaccepted even if it is present on disk. An empty list
+does not confirm success. A ticket or the ledger may have failed after
+the final job arrived. Retain partial attempts.
 The controller must cancel its own workers on failure or interruption.
 This command has no service credentials and launches no workers. It
 cannot attest execution order on remote machines, authorize a release

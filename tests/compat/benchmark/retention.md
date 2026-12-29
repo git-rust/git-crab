@@ -77,6 +77,14 @@ Require `collector_verified=true` for this path. Without either flag, a
 standalone delivery uses the version 1 index and makes no collection claim.
 A single flag is invalid. A version 2 index cannot be verified as version 1.
 
+Keep standalone envelopes in their own directory. The parent must contain
+no `status.json` or `wave-*.json` collector markers. A stopped collector
+can have every file present after a timeout. It must remain a failed
+attempt. The standalone path checks for these markers before and after
+reconstruction and compares the complete delivery set and bytes again.
+It cannot establish provenance for files copied out of a collector.
+Require both original pins for every watched attempt.
+
 Seal the delivery after all jobs stop writing. Keep the original envelopes
 for verification. Use the same trusted UTC policy window described above.
 

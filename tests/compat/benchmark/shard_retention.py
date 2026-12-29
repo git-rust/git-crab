@@ -15,17 +15,16 @@ import shards
 import shard_watch
 
 
-def diagnostics(plan, bindings, missing):
-    result = []
-    for wave, jobs in enumerate(plan["waves"], 1):
-        for job in jobs:
-            key = job["case_id"]
-            if key in missing:
-                count = len(job["legs"]) * len(job["steps"]) * len(ledger.SIDES) * job["attempts"]
-                needed = missing.intersection(bindings[key]["needs"])
-                result.append(dict(wave=wave, case=publication.alias(key), expected_observations=count,
-                                   missing_prerequisites=sorted(map(publication.alias, needed))))
-    return result
+def standalone(incoming, expected=None):
+    """A watched spool cannot be reissued by omitting both collector pins."""
+    parent = incoming.resolve(strict=True).parent
+    ledger.require(not any(p.name == "status.json" or p.match("wave-*.json") for p in parent.iterdir()),
+                   "collector pins required")
+    if expected is not None:
+        ledger.require(incoming.is_dir() and not incoming.is_symlink()
+                       and {p.name for p in incoming.iterdir()} == expected.keys(), "changed delivery set")
+        for name, digest in expected.items():
+            ledger.require(ledger.digest(ledger.read_file(incoming, name)) == digest, "changed delivery")
 
 
 def instant(value):
@@ -144,9 +143,11 @@ def process(args):
         ledger.hexadecimal(args.collector_ledger_sha256)
         ledger.require(args.incoming.name == "incoming" and not out.resolve().is_relative_to(spool.resolve()),
                        "separate private collector and retention roots required")
+    else:
+        standalone(args.incoming)
     missing, batches, hashes = shard_watch.deliveries(args.incoming, plan, args.schedule_sha256)
     if missing:
-        return dict(current=False, release=False, store_verified=False, missing=diagnostics(plan, bindings, missing))
+        return dict(current=False, release=False, store_verified=False, missing=shard_watch.diagnostics(plan, bindings, missing))
 
     def confirm_collection():
         status = shard_watch.verify(spool, run, scope, profile, bindings, parallel=args.parallel,
@@ -165,6 +166,8 @@ def process(args):
         if watched:
             confirm_collection()
             result.update(collector_verified=True, collector_status_sha256=args.collector_status_sha256)
+        else:
+            standalone(args.incoming, hashes)
         completed = retention.now()
         check_window(args, completed)
         ledger.require(completed >= started, "clock moved backwards")

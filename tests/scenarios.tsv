@@ -116,7 +116,7 @@ compat.benchmark.publication	tests/compat/benchmark/publication.py	manual	1	benc
 compat.benchmark.retention	tests/compat/benchmark/retention.py	manual	1	benchmark-publication	files	python	-	--help
 compat.benchmark.test_retention	tests/compat/benchmark/test_retention.py	pr	14	benchmark-publication	fixture	python	-	-
 compat.benchmark.shard_retention	tests/compat/benchmark/shard_retention.py	manual	1	benchmark-publication	files	python	-	--help
-compat.benchmark.test_shard_retention	tests/compat/benchmark/test_shard_retention.py	pr	32	benchmark-publication	fixture	python	-	-
+compat.benchmark.test_shard_retention	tests/compat/benchmark/test_shard_retention.py	pr	36	benchmark-publication	fixture	python	-	-
 compat.benchmark.serial_report	tests/compat/benchmark/serial_report.py	helper	0	benchmark-publication	caller	python	-	-
 compat.benchmark.report_history	tests/compat/benchmark/report_history.py	helper	0	benchmark-publication	caller	python	-	-
 compat.benchmark.report_details	tests/compat/benchmark/report_details.py	helper	0	benchmark-publication	caller	python	-	-
@@ -168,7 +168,7 @@ compat.benchmark.test_shards	tests/compat/benchmark/test_shards.py	pr	15	benchma
 compat.benchmark.shard_focus	tests/compat/benchmark/shard_focus.py	manual	1	benchmark-shards	files	git,python	compat.benchmark.shards	--help
 compat.benchmark.test_shard_focus	tests/compat/benchmark/test_shard_focus.py	pr	9	benchmark-shards	fixture	git,python	-	-
 compat.benchmark.shard_watch	tests/compat/benchmark/shard_watch.py	manual	1	benchmark-shards	files	python	compat.benchmark.shards	--help
-compat.benchmark.test_shard_watch	tests/compat/benchmark/test_shard_watch.py	pr	30	benchmark-shards	fixture	python	-	-
+compat.benchmark.test_shard_watch	tests/compat/benchmark/test_shard_watch.py	pr	32	benchmark-shards	fixture	python	-	-
 compat.benchmark.releases_contracts	tests/compat/benchmark/releases_contracts.py	helper	0	benchmark-releases	fixture	python	compat.benchmark.test_releases	-
 compat.benchmark.releases_local	tests/compat/benchmark/releases_local.py	manual	1	benchmark-releases	temp	local,ce-source,git,python	-	--binary <forge-server> --binary-sha256 <digest> --source-sha <commit> --ce-source <checkout> --out <new-file>
 compat.benchmark.test_releases	tests/compat/benchmark/test_releases.py	pr	14	benchmark-releases	fixture	python	-	-
