@@ -78,7 +78,7 @@ def access_exports():
                 continue
             members.append(dict(id=len(members)+1, source_type="Project", source_id=pid, user_id=uid,
                                 access_level=level, expires_at=None, state=0, forge_import_restricted=False,
-                                created_at="2026-01-01T11:00:00"))
+                                created_at="2026-01-01T11:00:00+00:00"))
             grants.append((pid, names[uid], level))
     rows = [public_row(i, role) for i, role in enumerate(("developer", "reporter", "outsider"), 2)]
     return {"ce/keys": b"".join(map(ledger.encode, rows)),

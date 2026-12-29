@@ -201,3 +201,35 @@ Exit 0 means this subset matched. Exit 2 means the inputs, lab or readback
 failed verification. No dump is loaded, no project is converted and no
 authentication is attempted. The full forward and reverse legs, application
 restart and converted round B remain independent.
+
+### Rehearse project and membership import on generated Git histories
+
+Add `--project-grants` to the `conversion_keys.py` command above. Keep
+the same verified checkpoint, executable, identity and SQLx pins. The
+diagnostic consumes the account importer's mapping only after comparing
+all four source IDs and names. It generates four bare Git repositories
+with distinct content inside its private cluster directory. It never
+unpacks the archived repositories. For each project it uses the cloned
+branch rules and original API ID, requires a dry-run snapshot digest
+before import and verifies the target against that digest at the end.
+
+Run the membership importer twice per project, matching
+`tools/e8/forward-core.sh`. After each round the diagnostic checks these records.
+
+* Four project ID mappings, owners and local project names.
+* Four non-owner membership receipts with source IDs, access level,
+  user mapping and original creation instant at PostgreSQL precision.
+* Eight effective grants including the four personal namespace owners.
+  Neither an extra outsider grant nor a missing Reporter is acceptable.
+
+The synthetic membership export uses a UTC offset. CE 19.6.2 stores
+`members.created_at` without a time zone and the E8 query in
+`tools/e8/exchange.sh` applies `AT TIME ZONE 'UTC'`. A missing offset or
+a timestamp requiring rounding blocks this diagnostic.
+
+The output includes only counts and verification flags for this step.
+It leaves `archive_history_verified` and `conversion_verified` false.
+The original Git history, repository path remapping, web access, queued
+work, reverse conversion and converted replay still require separate
+checks. Run the offline controls with
+`python3 -B scripts/compat.py run compat.benchmark.test_conversion_grants --timeout 90`.
