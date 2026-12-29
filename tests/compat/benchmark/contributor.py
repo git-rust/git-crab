@@ -108,7 +108,8 @@ class Journey:
         check(len(set(self.actors.values())) == 2, "W01", "distinct_actors")
         item = self.call("W02", "project", OWNER, "POST", "/projects", dict(
             name=PROJECT, path=PROJECT, visibility="private", default_branch="main",
-            auto_devops_enabled=False, builds_access_level="disabled", initialize_with_readme=False), status=201)
+            auto_devops_enabled=False, builds_access_level="enabled" if "ci" in self.result else "disabled",
+            initialize_with_readme=False), status=201)
         check(reviews.number(item.get("id")), "W02", "project_id")
         self.values.update(id=item["id"], user_id=self.actors[DEV])
         member = self.call("W02", "grant", OWNER, "POST", BASE+"/members",
@@ -227,7 +228,7 @@ def timeline():
     }
 
 
-def finish(result):
+def validate(result):
     expected = [f"{stage}.{name}" for stage, names in timeline().items() for name in names]
     selectors = [f"{name}.{index}" for index, name in enumerate(expected, 1)]
     check([row["selector"] for row in result["steps"]] == selectors, "R00", "incomplete_http")
@@ -239,7 +240,10 @@ def finish(result):
             status = 404
         check(row["status"] == status, "R00", "unexpected_status")
     check(result["fault"] == "none", "R00", "accepted_broken_link")
-    check(result["no_ci"] == list(timeline()), "W07", "missing_ci_check")
+    if "ci" in result:
+        check(result["no_ci"] == [] and result["ci"]["checked"] == list(timeline()), "W07", "missing_job_check")
+    else:
+        check(result["no_ci"] == list(timeline()), "W07", "missing_ci_check")
     check(result["verified"] == ["merged", "reloaded", "after_restart", "after_revoked"],
           "R00", "incomplete_readback")
     git = result["git"]
@@ -260,5 +264,9 @@ def finish(result):
             expected.append(stage+"."+event+"_lfs_pull")
     check([row["selector"] for row in git] == expected
           and all(row["exit"] == 0 for row in git if not row["expected_denial"]), "R00", "incomplete_git")
+
+
+def finish(result):
+    validate(result)
     result["stage"] = "finished"
     result["outcome"] = "local_match"

@@ -13,6 +13,7 @@ import time
 import ce_sources
 import clients
 import contributor as c
+import contributor_ci as protocol
 import contributor_local as local
 import contributor_mail as notice
 import contributor_oci as registry
@@ -65,11 +66,13 @@ def history(rows, first, statuses, durable):
     return ids
 
 
-def start(fault, *, publication=False, mail=False, oci=False):
+def start(fault, *, publication=False, mail=False, oci=False, ci=False):
+    if ci and not publication or fault == "wrong-ci" and not ci:
+        raise ValueError("protocol CI requires publication")
     registry.requested(oci, oci, publication, fault)
     if mail and not publication or fault == "wrong-mail" and not mail:
         raise ValueError("mail requires publication")
-    if fault not in ("none", "wrong-issue", "wrong-mail") and not (publication and fault in ("wrong-file", "wrong-oci")):
+    if fault not in ("none", "wrong-issue", "wrong-mail") and not (publication and fault in ("wrong-file", "wrong-oci", "wrong-ci")):
         raise ValueError("unapproved callback control")
     result = c.start("none")
     result.update(mode="composed_contributor_hook", outcome="blocked",
@@ -77,6 +80,8 @@ def start(fault, *, publication=False, mail=False, oci=False):
     if publication:
         result["mode"] = "composed_publication_hook"
         result["hooks"]["delivered"] = {}
+    if ci:
+        result["ci"] = protocol.start()
     if oci:
         result["oci"] = registry.start()
     if mail:
@@ -106,6 +111,8 @@ def linked(result):
 
 def summarize(result):
     sections = [result, result["hooks"]]
+    if "ci" in result:
+        sections.append(result["ci"])
     if "publication" in result:
         sections.append(result["publication"])
     if "mail" in result:
@@ -246,6 +253,10 @@ def complete(result):
             registry.complete(result["oci"], result["publication"], PHASES)
             result["remaining"].remove("OCI")
             result["remaining"].append("GitLab_registry")
+        if "ci" in result:
+            # A failed handoff must not mask an incomplete contribution.
+            c.validate(result)
+            protocol.complete(result["ci"], result["publication"], result["commits"])
         result["remaining"].remove("release")
         result["remaining"].remove("packages")
         result["remaining"].extend(["other_package_formats", "release_policy", "restored_publication"])
@@ -257,6 +268,8 @@ def complete(result):
 
 def run(args, result):
     result["hooks"]["sources"] = anchors(args.ce_source)
+    if "ci" in result:
+        result["ci"]["sources"] = protocol.sources(args.ce_source)
     if "oci" in result:
         registry.oci.verify_tools(args)
     if args.mail:
@@ -334,9 +347,10 @@ def main():
     parser.add_argument("--lfs", action="store_true", help="Include an inert attachment via the pinned git-lfs.")
     parser.add_argument("--publication", action="store_true", help="bind the event to a released package file")
     parser.add_argument("--mail", action="store_true", help="check a local mention before and after revocation")
+    parser.add_argument("--protocol-ci", action="store_true", help="check a synthetic coordinator handoff")
     parser.add_argument("--distribution", type=Path)
     parser.add_argument("--skopeo", type=Path)
-    parser.add_argument("--fault", choices=("none", "wrong-issue", "wrong-file", "wrong-mail", "wrong-oci"),
+    parser.add_argument("--fault", choices=("none", "wrong-issue", "wrong-file", "wrong-mail", "wrong-oci", "wrong-ci"),
                         default="none")
     args = parser.parse_args()
     try:
@@ -345,6 +359,8 @@ def main():
         parser.error(str(exc))
     if args.mail and not args.publication or args.fault == "wrong-mail" and not args.mail:
         parser.error("use --publication with --mail and --fault wrong-mail")
+    if args.protocol_ci and not args.publication or args.fault == "wrong-ci" and not args.protocol_ci:
+        parser.error("use --publication with --protocol-ci and --fault wrong-ci")
     if args.fault == "wrong-file" and not args.publication:
         parser.error("use --publication with --fault wrong-file")
     if (args.out.resolve().is_relative_to(ledger.ROOT) or args.out.resolve().is_relative_to(args.ce_source.resolve())
@@ -353,7 +369,7 @@ def main():
         parser.error("use an isolated process and fresh output outside both source trees")
     os.umask(0o077)
     signal.signal(signal.SIGTERM, local.interrupt)
-    result = start(args.fault, publication=args.publication, mail=args.mail, oci=oci)
+    result = start(args.fault, publication=args.publication, mail=args.mail, oci=oci, ci=args.protocol_ci)
     with args.out.open("xb") as output:
         try:
             run(args, result)

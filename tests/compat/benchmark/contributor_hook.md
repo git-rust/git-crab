@@ -112,3 +112,33 @@ checkpoints should complete, followed by exit 1 at W08O `oci_to_package`.
 The report retains status codes, digests, the synthetic repository ID and
 phase outcomes. This local Distribution run gives no GitLab Registry,
 deployment, CI or paired compatibility credit.
+
+## Link the reviewed push job to the release
+
+Use the same private fixture as above with a different fresh output per run.
+Add `--publication --protocol-ci`, then repeat with `--fault wrong-ci`.
+Both accept `--lfs`, `--mail` and the pinned Distribution and Skopeo pair.
+
+Only this mode enables builds on the disposable project. Its contribution
+includes a fixed inert job filtered to the issue branch. The normal mode
+still requires zero pipelines and jobs. After the discussion, before merge,
+the [W07R protocol client](runner_protocol.md) registers a project runner,
+checks the pending push job and verifies its assignment against the exact
+project, topic ref, commit, pipeline and job. It uploads a synthetic trace,
+a ZIP containing the contributor's guide or LFS attachment, and a synthetic
+success update. It never executes a script or follows assignment URLs.
+
+Check all 38 coordinator operations. Before merge and at the four callback
+checkpoints, the owner reads the successful pipeline, job, trace, ZIP and
+member. The developer must get the same member three times, then 404 on
+removal and again on restart. There must be exactly one pipeline and one
+job through both restarts. The owner deletes the registration and checks
+the project runner list. The report keeps selectors, statuses, source pins
+and digests. Credentials, raw assignments and file contents stay private.
+
+For the control, the job succeeds with the **base** guide. Its trace,
+archive and five readbacks must still pass independently. The release
+continues to serve the merged file. Expect exit 1 at W07R
+`artifact_to_package` after all publication and callback checkpoints.
+A matching run exits 0. A blocked lab exits 2. The protocol exercise gives
+no Runner execution, paired CE, deployment or release credit.
