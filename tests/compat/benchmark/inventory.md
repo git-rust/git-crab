@@ -202,6 +202,46 @@ change. Leave the class, T01 request spec, prior route links, REST cases
 and profile intact. A source link records a static call site. It does
 not prove a branch ran or that a user could perform the operation.
 
+## Trace a granular permission pair to one reviewed T02 declaration
+
+Use a draft containing the original REST declaration reviews. Set the
+input paths and receipts as in the declaration review. Use a fresh private
+directory for each new proposal.
+
+```bash
+umask 077
+b=tests/compat/benchmark
+args=(--scope "$SCOPE" --scope-receipt "$SCOPE_RECEIPT" --ce-source "$CE"
+      --e8 "$E8" --reviews "$REVIEWS" --profile "$PROFILE"
+      --profile-receipt "$PROFILE_RECEIPT" --out "$PRIVATE/rest-permissions")
+python3 -B "$b/rest_permissions.py" write "${args[@]}"
+python3 -B "$b/rest_permissions.py" verify "${args[@]}"
+python3 -B scripts/compat.py run compat.benchmark.test_rest_permissions --timeout 90
+```
+
+Check the pinned CE loaders, validation task and both YAML blobs. The raw
+definition and its assignable group must agree on action, resource and name.
+Only a complete plain YAML record for one granular access token permission
+and one boundary qualifies. A reference elsewhere under `config/authz`,
+including another group or role, prevents both links. For example, the
+`share_group` group includes `unshare_group` and stays open.
+
+The permission must occur exactly once as a whole identifier across the
+Ruby and Rake files under `app/` and `lib/`. Even a second mention in a
+comment blocks the proposal. Ripper must place a literal
+`route_setting :authorization` immediately before the registered handler
+in the same scope. Check `setting_line`, `boundary` and `declaration` in
+`source-links.jsonl`. For example, `read_job_token_scope` applies to the
+project boundary at `lib/api/project_job_token_scope.rb#L26` for the
+GET on line 27. The replay checks the original mount, unique owner, exact
+path, verb and prior declaration review against the required REST key.
+
+Recompile the proposed reviews against the draft. Only the paired
+`ce_authorization` rows should change. Both keep their original T05 owner.
+Leave the T02 target, six required legs, profile and role checks intact.
+Static links cannot rule out dynamically constructed names, prove runtime
+authorization or supply a behavioral pass.
+
 ## Route CE source declarations
 
 Declarations inherit the driver of their source file. REST API and controller methods use T02.
