@@ -119,7 +119,10 @@ At startup and on `--from-checkpoint`, the driver checks the importer
 again. If its checkout lacks the server revision, it warns and defers
 only the schema check. To resume, use the driver commit recorded in
 round A. The driver checks this commit before contacting the lab on
-`--from-checkpoint` and again before round B. Keep the checkout clean
+`--from-checkpoint` and again before round B. A direct `resume.sh` also
+checks the server revision and executable digest against round A before
+checking clients. It rechecks the digest before starting the restored
+server and after the inherited reads. Keep the checkout clean
 because a commit ID cannot identify uncommitted changes.
 The restored checkpoint must always pass the full migration checksum and
 data inventory checks. Run `bash tools/e8/test-paired-schema.sh` to exercise

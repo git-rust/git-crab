@@ -213,6 +213,21 @@ for input in "{\"environment\":{\"driver_revision\":\"$older\"}}" '{}' "$(cat or
 done
 mv original "$saved"
 
+# A direct resume must reject a different build before even checking clients.
+# The matching build reaches the UI client stub and stops there.
+check_resume_build() {
+    local expected=$1 status=0
+    E7_RUN=$E8_LAB/b E8_A=$saved E8_OUTPUT=$E8_LAB/converted FBASE=$E8_LAB/reverse \
+        bash "$driver/resume.sh" 2>error || status=$?
+    [[ $status == "$expected" && ! -e $E8_LAB/b ]]
+    if [[ $expected == 1 ]]; then grep -Fq 'server build' error; fi
+}
+check_resume_build 42
+E8_FORGE_SHA=$current check_resume_build 1
+echo '# replaced before resume' >> "$FORGE_BIN"
+check_resume_build 1
+cp original-server "$FORGE_BIN"
+
 # A stale receipt must stop the run before round A or a checkpoint conversion.
 cp "$driver/reverse/slot.sh" tools/e8/reverse/
 : > tools/e8/require-ce.sh

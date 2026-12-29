@@ -8,11 +8,15 @@ source tools/e8/exchange.sh
 source tools/e8/replay.sh
 : "${E7_RUN:?fresh private directory}" "${E8_A:?original results/input.json}" "${E8_OUTPUT:?restored Forge}" "${FBASE:?restored CE}"
 e8_check_driver_revision "$E8_A"
+: "${FORGE_BIN:?}" "${E8_FORGE_SHA:?}"
+[[ $E8_FORGE_SHA =~ ^[0-9a-f]{40}$ && -x $FORGE_BIN ]]
+server_sha256=$(sha256sum < "$FORGE_BIN" | cut -d' ' -f1)
+e8_check_recorded_server "$server_sha256"
 e8_check_ui_clients "$E8_A"
 e8_check_transport_clients "$E8_A"
-: "${FORGE_BIN:?}" "${E7_EXE:?}" "${E8_EXE:?}" "${E8_FORGE_SHA:?}" "${GITLAB_RUNNER:?}" "${CHROMIUM:?}"
+: "${E7_EXE:?}" "${E8_EXE:?}" "${GITLAB_RUNNER:?}" "${CHROMIUM:?}"
 [[ $E7_RUN =~ ^/[a-zA-Z0-9._/-]+$ && ! -e $E7_RUN && ! -L $E7_RUN && $(realpath -m "$E7_RUN")/ != "$PWD/"* ]]
-[[ $E8_FORGE_SHA =~ ^[0-9a-f]{40}$ && -x $FORGE_BIN && -x $E7_EXE && -x $E8_EXE ]]
+[[ -x $E7_EXE && -x $E8_EXE ]]
 [[ $(sha256sum "$GITLAB_RUNNER") == "295f0d264b540286e1d1ede2bd572f890269e2a4977c7a656a3f71280845bc2f "* ]]
 [[ $(docker inspect -f '{{.Image}}' "$E7_CE_CONTAINER") == sha256:f0e3d703314267518b87f9b46d8065c51e4023d7769f255c1471d16a15922831 ]]
 limits=(/sys/fs/cgroup/{cpu.max,memory.max,cpuset.cpus.effective})
@@ -49,6 +53,7 @@ step=bridge
 # directory of this private converted service, even on an interrupted measurement.
 forward() { bash tools/e8/forward.sh "$1"; }
 launch() {
+    e8_check_unchanged_server "$server_sha256"
     forward replay-start
     running=1
     cp "$E8_OUTPUT/server.pid" "$E7_RUN/forge/forge.pid"
@@ -91,9 +96,10 @@ read_target forge ce "$FBASE/proof.json" &
 right=$!
 wait "$left"
 wait "$right"
+e8_check_unchanged_server "$server_sha256"
 jq --slurpfile ce "$E7_RUN/ce/evidence" --slurpfile forge "$E7_RUN/forge/evidence" \
    --slurpfile receipts "$e8_results/reconciliation.json" \
-   --arg rev "$E8_FORGE_SHA" --arg digest "$(sha256sum < "$FORGE_BIN" | cut -d' ' -f1)" --arg driver "$(git rev-parse HEAD)" '
+   --arg rev "$E8_FORGE_SHA" --arg digest "$server_sha256" --arg driver "$(git rev-parse HEAD)" '
     .exchange.reconciliation=$receipts[0] |
     .exchange.resume={forge_revision:$rev,forge_sha256:$digest,driver_revision:$driver,
         conversion_and_restart_ms:(env.E8_CONVERSION_MS | if .==null then null else tonumber end)} |
