@@ -412,14 +412,23 @@ async fn remove(
         return Err(issues::forbidden());
     }
     super::ci_visibility::existing_reader(&mut *tx, &project).await?;
+    let updated = sqlx::query_scalar(
+        "SELECT updated_at FROM ci_pipelines WHERE id=$1 AND project_id=$2 FOR UPDATE",
+    )
+    .bind(number)
+    .bind(project.id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(internal)?
+    .ok_or_else(missing)?;
+    super::require_unmodified_since(&headers, updated)?;
     // The foreign keys cascade through jobs and artifacts, leaving child pipelines intact.
-    sqlx::query("DELETE FROM ci_pipelines WHERE id=$1 AND project_id=$2 RETURNING id")
+    sqlx::query("DELETE FROM ci_pipelines WHERE id=$1 AND project_id=$2")
         .bind(number)
         .bind(project.id)
-        .fetch_optional(&mut *tx)
+        .execute(&mut *tx)
         .await
-        .map_err(internal)?
-        .ok_or_else(missing)?;
+        .map_err(internal)?;
     tx.commit().await.map_err(internal)?;
     Ok(StatusCode::NO_CONTENT)
 }

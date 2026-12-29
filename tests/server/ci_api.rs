@@ -1528,3 +1528,27 @@ fn project_pipeline_filters_apply_before_counting_and_pagination() {
         owner.expect("GET", &format!("{list}&ids=broken"), None, 400);
     });
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn stale_pipeline_delete_preserves_the_run_and_jobs() {
+    project(GATE, |owner, reporter, p| {
+        let path = pipeline(owner, p);
+        let jobs = format!("{path}/jobs");
+        let before = owner.get(&jobs);
+        let stale = "Sat, 01 Jan 2000 00:00:00 GMT";
+        assert_eq!(delete_unmodified(reporter, &path, stale), 403);
+        assert_eq!(delete_unmodified(owner, &path, stale), 412);
+        assert_eq!(owner.get(&path)["status"], "manual");
+        assert_eq!(owner.get(&jobs)[0]["id"], before[0]["id"]);
+        owner.expect("DELETE", &path, None, 204);
+        owner.expect("GET", &path, None, 404);
+        owner.expect("GET", &jobs, None, 404);
+        let other = pipeline(owner, p);
+        assert_eq!(
+            delete_unmodified(owner, &other, "Sun, 01 Jan 2040 00:00:00 GMT"),
+            204
+        );
+        owner.expect("GET", &other, None, 404);
+    });
+}
