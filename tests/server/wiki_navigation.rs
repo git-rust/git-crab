@@ -469,3 +469,56 @@ fn wiki_html_links_only_visible_issue_references_across_restarts() {
     let (_app, restarted) = serve(db.forge(), root);
     verify(&restarted);
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn nested_wiki_bookmark_follows_the_moved_page_identity() {
+    let dir = tempfile::tempdir().expect("wiki fixture");
+    let root = dir.path();
+    let db = Postgres::start(root);
+    let (app, base) = serve(db.forge(), root);
+    let owner = GitAccount::create(&db, root, &base, "owner");
+    let reader = GitAccount::create(&db, root, &base, "reader");
+    let api = Api::new(&base, &owner);
+    let project = api.post("/api/v4/projects", json!({"name":"manual"}));
+    let project = format!("/api/v4/projects/{}", project["id"]);
+    api.post(
+        &format!("{project}/members"),
+        json!({"user_id":Api::new(&base,&reader).get("/api/v4/user")["id"], "access_level":20}),
+    );
+    let pages = format!("{project}/wikis");
+    let original = api.post(&pages, json!({"title":"Docs/Start Here","content":"first"}));
+    api.put(
+        &format!("{pages}/Docs%2FStart-Here"),
+        json!({"title":"Guide/Install","content":"second"}),
+    );
+    api.post(&pages, json!({"title":"Unrelated","content":"second"}));
+    let old = "/owner/manual/-/wikis/Docs/Start-Here";
+    let verify = |base: &str| {
+        let browser = Browser {
+            api: Api::new(base, &reader),
+            root,
+        };
+        let moved = browser.location(old, &[], 302);
+        assert_eq!(
+            moved,
+            "/owner/manual/-/wikis/Guide/Install?redirected_from=Docs%2FStart-Here"
+        );
+        let page = browser.open(&moved);
+        assert!(page.contains("moved from Docs/Start-Here"));
+        assert_eq!(article(&page).expect("article")["content"], "second");
+        let current = browser.api.get(&format!("{pages}/Guide%2FInstall"));
+        assert_eq!(current["wiki_page_meta_id"], original["wiki_page_meta_id"]);
+        browser
+            .api
+            .expect("GET", "/owner/manual/-/wikis/Unknown", None, 404);
+    };
+    verify(&base);
+    drop(app);
+    let (_app, restarted) = serve(db.forge(), root);
+    verify(&restarted);
+    let api = Api::new(&restarted, &owner);
+    api.expect("DELETE", &format!("{pages}/Guide%2FInstall"), None, 204);
+    api.post(&pages, json!({"title":"Guide/Install","content":"second"}));
+    Api::new(&restarted, &reader).expect("GET", old, None, 404);
+}

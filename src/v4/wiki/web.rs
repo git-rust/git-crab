@@ -202,6 +202,25 @@ fn attr(key: &str, value: &Value) -> String {
     format!(r#" data-{key}="{encoded}""#)
 }
 
+/// A rename preserves the metadata ID. Reusing the destination slug after
+/// deleting the article must never redirect an old bookmark to a different page.
+async fn moved_page<'a>(
+    db: &mut sqlx::PgConnection,
+    project: Uuid,
+    slug: &str,
+    rows: &'a [Page],
+) -> WebResult<Option<&'a Page>> {
+    let latest: Option<(i64, bool)> = sqlx::query_as(
+        "SELECT page_id,removed FROM wiki_edits WHERE project_id=$1 AND slug=$2 ORDER BY seq DESC LIMIT 1"
+    ).bind(project).bind(slug).fetch_optional(db).await.map_err(internal)?;
+    Ok(match latest {
+        Some((id, true)) => rows
+            .iter()
+            .find(|row| row.page_id == id && row.slug != slug),
+        _ => None,
+    })
+}
+
 pub(crate) async fn show(
     app: &App,
     headers: &HeaderMap,
@@ -403,6 +422,17 @@ pub(crate) async fn show(
                 return Ok(Json(json!({"content":content})).into_response());
             }
             if row.is_none() && !has("view", "create") && !has("edit", "") {
+                if let Some(target) = moved_page(&mut db, repo.id, slug, &rows).await? {
+                    let path = article_path(app, owner, name, &target.slug)?;
+                    let query = url::form_urlencoded::Serializer::new(String::new())
+                        .append_pair("redirected_from", slug)
+                        .finish();
+                    return Ok((
+                        StatusCode::FOUND,
+                        [(axum::http::header::LOCATION, format!("{path}?{query}"))],
+                    )
+                        .into_response());
+                }
                 if !can_write {
                     return Err(missing());
                 }
@@ -503,7 +533,20 @@ pub(crate) async fn show(
                 .iter()
                 .map(|(k, v)| attr(k, v))
                 .collect::<String>();
-            format!(r#"<div id="js-vue-wiki-app" data-testid="wiki-app"{attrs}></div>"#)
+            let notice = if let Some(page) = row
+                && let Some((_, from)) = query.clone().find(|(k, _)| k == "redirected_from")
+                && moved_page(&mut db, repo.id, &from, &rows)
+                    .await?
+                    .is_some_and(|target| target.page_id == page.page_id)
+            {
+                format!(
+                    r#"<p class="gl-alert gl-alert-info" role="status">This page was moved from {}.</p>"#,
+                    escape(&from)
+                )
+            } else {
+                String::new()
+            };
+            format!(r#"{notice}<div id="js-vue-wiki-app" data-testid="wiki-app"{attrs}></div>"#)
         }
     };
     let body = if slug.is_some() {
