@@ -96,12 +96,17 @@ def sources(ce_repo, candidate):
             row.update(source=path, sha256=digest(content))
     require(rails and all(row.keys() == {"source", "marker", "sha256"} for row in rails.values()),
             "incomplete Rails source inventory")
+    return structure, dict(rails), native_sources(candidate)
+
+
+def native_sources(candidate):
+    require(re.fullmatch("[0-9a-f]{40}", candidate), "expected full candidate revision")
     expected = {}
     for path, content in blobs(ROOT, candidate, ["migrations"]):
         version = int(Path(path).name.split("_")[0])
         require(path.endswith(".sql") and version not in expected, "unknown or duplicate SQLx version")
         expected[version] = dict(source=path, sha384=hashlib.sha384(content).hexdigest())
-    return structure, dict(rails), expected
+    return expected
 
 
 def run_sql(env, statement, *, allow_failure=False):

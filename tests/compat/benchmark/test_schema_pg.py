@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from lab_driver import runtime_probe
+from lab_driver import runtime_probe, sqlx_digest
 import schema
 from snapshot import cluster, sql
 
@@ -27,7 +27,8 @@ class PostgreSQL(unittest.TestCase):
     def test_origin_inventory_uses_the_installed_migration_tables(self):
         sql(self.env, """CREATE TABLE schema_migrations(version varchar);
                          INSERT INTO schema_migrations VALUES ('20260101000000');
-                         CREATE TABLE _sqlx_migrations(version bigint, success boolean);
+                         CREATE TABLE _sqlx_migrations(version bigint, success boolean,
+                            checksum bytea DEFAULT decode(repeat('01',48),'hex'));
                          INSERT INTO _sqlx_migrations VALUES (1,true),(2,false);""")
         ce = json.loads(sql(self.env, runtime_probe.CE_QUERY))
         rust = json.loads(sql(self.env, runtime_probe.NATIVE_QUERY))
@@ -40,6 +41,22 @@ class PostgreSQL(unittest.TestCase):
         sql(self.env, "UPDATE _sqlx_migrations SET success=true WHERE version=2")
         item["postgres"] = json.loads(sql(self.env, runtime_probe.NATIVE_QUERY))
         runtime_probe.verify(item, "rust")
+
+    def test_origin_sqlx_digest_matches_the_checked_out_migration_blobs(self):
+        revision = schema.git(schema.ROOT, "rev-parse", "HEAD").decode().strip()
+        expected = schema.native_sources(revision)
+        values = ",".join(f"({v},true,decode('{expected[v]['sha384']}','hex'))" for v in sorted(expected, reverse=True))
+        sql(self.env, "CREATE TABLE _sqlx_migrations(version bigint PRIMARY KEY, success boolean, checksum bytea);"
+            + "INSERT INTO _sqlx_migrations VALUES " + values)
+        pin = sqlx_digest(revision)
+        pg = json.loads(sql(self.env, runtime_probe.NATIVE_QUERY))
+        self.assertEqual(pg["sqlx_sha256"], pin)
+        sql(self.env, "UPDATE _sqlx_migrations SET checksum=decode(repeat('ff',48),'hex') WHERE version=1")
+        changed = json.loads(sql(self.env, runtime_probe.NATIVE_QUERY))
+        self.assertEqual((pg["migrations"], pg["latest"]), (changed["migrations"], changed["latest"]))
+        self.assertNotEqual(changed["sqlx_sha256"], pin)
+        sql(self.env, "UPDATE _sqlx_migrations SET checksum=NULL WHERE version=1")
+        self.assertIs(json.loads(sql(self.env, runtime_probe.NATIVE_QUERY))["successful"], False)
 
     def test_sqlx_checksum_change_in_fixture(self):
         expected = {1: dict(sha384="01"*48)}

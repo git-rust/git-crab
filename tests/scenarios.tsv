@@ -384,7 +384,7 @@ compat.benchmark.conversion_copies	tests/compat/benchmark/conversion_copies.py	m
 compat.benchmark.test_conversion_copies	tests/compat/benchmark/test_conversion_copies.py	pr	16	database-exchange	fixture	python	-	-
 compat.benchmark.schema	tests/compat/benchmark/schema.py	manual	1	database-exchange	fixture	ce-source,git,local,python	-	--ce-source <checkout> --candidate <sha> --binary <binary> --binary-sha256 <digest> --out <new-directory>
 compat.benchmark.test_schema	tests/compat/benchmark/test_schema.py	pr	6	database-exchange	fixture	python	-	-
-compat.benchmark.test_schema_pg	tests/compat/benchmark/test_schema_pg.py	manual	4	database-exchange	fixture	git,postgres,python	-	-
+compat.benchmark.test_schema_pg	tests/compat/benchmark/test_schema_pg.py	manual	5	database-exchange	fixture	git,postgres,python	-	-
 compat.benchmark.schema_impact	tests/compat/benchmark/schema_impact.py	manual	1	database-exchange	files	git,postgres,python	-	capture --driver <sha> --out <new-report>
 compat.benchmark.test_schema_impact	tests/compat/benchmark/test_schema_impact.py	pr	12	database-exchange	fixture	git,python	-	-
 compat.benchmark.schema_receiver	tests/compat/benchmark/schema_receiver.py	manual	1	database-exchange	files	ce-source,git,python	-	--ce-source <checkout> --candidate <sha> --binary-sha256 <digest> --d02 <reports> --d03 <startup> --receipt <digest>
@@ -410,11 +410,11 @@ compat.benchmark.test_snapshot	tests/compat/benchmark/test_snapshot.py	pr	7	data
 compat.benchmark.test_snapshot_pg	tests/compat/benchmark/test_snapshot_pg.py	manual	3	database-exchange	fixture	git,postgres,python	-	-
 compat.benchmark.test_lab_driver	tests/compat/benchmark/test_lab_driver.py	pr	33	database-exchange	fixture	python	-	-
 compat.benchmark.lab_isolation	tests/compat/benchmark/lab_isolation.py	manual	1	database-exchange	files	python	-	--help
-compat.benchmark.test_lab_isolation	tests/compat/benchmark/test_lab_isolation.py	pr	11	database-exchange	fixture	python	-	-
+compat.benchmark.test_lab_isolation	tests/compat/benchmark/test_lab_isolation.py	pr	12	database-exchange	fixture	python	-	-
 compat.benchmark.seed	tests/compat/benchmark/seed.py	manual	1	database-exchange	files	python	-	--help
 compat.benchmark.test_seed	tests/compat/benchmark/test_seed.py	pr	6	database-exchange	fixture	python	-	-
 compat.db_swap.runtime_probe	tests/compat/db_swap/runtime_probe.py	helper	0	database-exchange	fixture	python	compat.db_swap.bench	-
-compat.db_swap.test_runtime_probe	tests/compat/db_swap/test_runtime_probe.py	pr	5	database-exchange	fixture	python	-	-
+compat.db_swap.test_runtime_probe	tests/compat/db_swap/test_runtime_probe.py	pr	7	database-exchange	fixture	python	-	-
 compat.db_swap.lab	tests/compat/db_swap/lab.py	helper	0	database-exchange	fixture	python	compat.db_swap.bench	-
 compat.db_swap.regression	tests/compat/db_swap/regression.py	manual	1	database-exchange	files	python	-	<before> <after>
 compat.db_swap.scope	tests/compat/db_swap/scope.py	manual	1	database-exchange	files	python	-	<results.json>

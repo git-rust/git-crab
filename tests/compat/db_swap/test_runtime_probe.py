@@ -1,5 +1,6 @@
 """Offline checks for the two origin probes."""
 import json
+import os
 import subprocess
 import unittest
 from unittest.mock import Mock, patch
@@ -12,7 +13,7 @@ def captured(origin):
     return dict(database="gitlabhq_production" if ce else "postgres", server_version_num=170003,
                 encoding="UTF8", collate="C", ctype="C", timezone="UTC", projects=True,
                 migrations=3, latest="20260101000000" if ce else "3", successful=True,
-                extensions={"plpgsql": "1.0"})
+                extensions={"plpgsql": "1.0"}, **({} if ce else {"sqlx_sha256": "e"*64}))
 
 
 def receipt(origin):
@@ -56,6 +57,31 @@ class Runtime(unittest.TestCase):
         self.assertIn("public._sqlx_migrations", args[0][-1])
         self.assertEqual(kwargs["env"], env)
         self.assertEqual(kwargs["timeout"], 20)
+
+    def test_supervised_seed_requires_a_matching_pin_before_token_creation(self):
+        result = subprocess.CompletedProcess([], 0, stdout=json.dumps(captured("rust")).encode())
+        with (patch.object(subprocess, "run", return_value=result),
+              patch.dict(os.environ, {"SWAP_LAB_JOURNAL": "private"}, clear=True)):
+            for value in (None, "0"*64, "e"*64):
+                if value is not None:
+                    os.environ["SWAP_SQLX_SHA256"] = value
+                self.channel.recv.side_effect = [b"SSH-2.0-test\r\n"]
+                if value == "e"*64:
+                    self.assertEqual(probe.native({"DATABASE_URL": "local"}, 2223), receipt("rust"))
+                else:
+                    with self.assertRaisesRegex(ValueError, "SQLx history"):
+                        probe.native({"DATABASE_URL": "local"}, 2223)
+
+    def test_fingerprint_belongs_only_to_the_native_origin(self):
+        for value in ("", "A"*64, "0"*63):
+            item = receipt("rust")
+            item["postgres"]["sqlx_sha256"] = value
+            with self.assertRaises(ValueError):
+                probe.verify(item, "rust")
+        item = receipt("ce")
+        item["postgres"]["sqlx_sha256"] = "e"*64
+        with self.assertRaises(ValueError):
+            probe.verify(item, "ce")
 
     def test_short_wrong_or_oversized_ssh_identification(self):
         for payload in (b"", b"SSH-2.0-", b"HTTP/1.1 200 OK\r\n", b"SSH-2.0-" + b"a"*300 + b"\n"):

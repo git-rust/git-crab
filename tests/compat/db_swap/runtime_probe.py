@@ -1,5 +1,6 @@
 """Measure runtime settings on the two fresh DB Swap origins before seeding."""
 import json
+import os
 import re
 import socket
 import subprocess
@@ -18,13 +19,21 @@ SELECT json_build_object(
     'projects', to_regclass('public.projects') IS NOT NULL,
     'extensions', (SELECT coalesce(json_object_agg(extname, extversion ORDER BY extname), '{}'::json)
                    FROM pg_catalog.pg_extension),
-    'migrations', history.entries, 'latest', history.latest, 'successful', history.successful)
+    'migrations', history.entries, 'latest', history.latest, 'successful', history.successful%s)
 FROM pg_catalog.pg_database CROSS JOIN (
-    SELECT count(*) AS entries, max(version)::text AS latest, %s AS successful FROM public.%s
+    SELECT count(*) AS entries, max(version)::text AS latest, %s AS successful%s FROM public.%s
 ) AS history WHERE datname=current_database()
 """
-CE_QUERY = QUERY % ("true", "schema_migrations")
-NATIVE_QUERY = QUERY % ("bool_and(success IS TRUE)", "_sqlx_migrations")
+CE_QUERY = QUERY % ("", "true", "", "schema_migrations")
+# One snapshot for history, status and fingerprint. Keep the same ordering and
+# delimiters as lab_driver.sqlx_digest. A gap in SQLx numbers can be intentional.
+NATIVE_QUERY = QUERY % (
+    ", 'sqlx_sha256', history.sqlx_sha256",
+    "bool_and(success IS TRUE AND checksum IS NOT NULL AND octet_length(checksum)=48)",
+    """, encode(sha256(convert_to(string_agg(version::text || ':' || encode(checksum,'hex'),
+                                chr(10) ORDER BY version), 'UTF8')), 'hex') AS sqlx_sha256""",
+    "_sqlx_migrations",
+)
 
 
 def verify(item, origin):
@@ -42,6 +51,10 @@ def verify(item, origin):
             or not isinstance(pg["extensions"], dict)
             or not all(name and isinstance(v, str) and v for name, v in pg["extensions"].items())):
         raise ValueError("invalid origin database")
+    if origin == "rust" and not re.fullmatch("[0-9a-f]{64}", pg.get("sqlx_sha256", "")):
+        raise ValueError("invalid SQLx fingerprint")
+    if origin == "ce" and "sqlx_sha256" in pg:
+        raise ValueError("unexpected SQLx fingerprint")
 
 
 def capture(origin, sql, services, port):
@@ -79,4 +92,9 @@ def omnibus(ce):
 def native(env, port):
     sql = subprocess.run(["psql", "-XAtq", "-v", "ON_ERROR_STOP=1", env["DATABASE_URL"], "-c", NATIVE_QUERY],
                          env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=20, check=True)
-    return capture("rust", sql.stdout, {}, port)
+    item = capture("rust", sql.stdout, {}, port)
+    # The supervisor computes this from the immutable candidate before allocation.
+    # Standalone bench.py has no supervised source pin, but still saves the digest.
+    if "SWAP_LAB_JOURNAL" in os.environ and item["postgres"]["sqlx_sha256"] != os.environ.get("SWAP_SQLX_SHA256"):
+        raise ValueError("native SQLx history differs from the selected revision")
+    return item

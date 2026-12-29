@@ -17,6 +17,8 @@ import tempfile
 import time
 
 import ledger
+import schema
+from snapshot import CheckpointError
 
 ROOT = Path(__file__).resolve().parents[3]
 SWAP = ROOT / "tests/compat/db_swap"
@@ -62,6 +64,15 @@ def probe(env, *command):
                           text=True, timeout=30, check=True).stdout.strip()
 
 
+def sqlx_digest(candidate):
+    """Bind each version to its recorded SHA-384, in numeric order without a trailing newline."""
+    try:
+        expected = schema.native_sources(candidate)
+    except CheckpointError as error:
+        raise ValueError("unavailable candidate migrations") from error
+    return ledger.digest("\n".join(f"{version}:{expected[version]['sha384']}" for version in sorted(expected)).encode())
+
+
 def check_sources(args, env, facts):
     def git(path, *command):
         return probe(env, "git", "-C", path, *command)
@@ -85,6 +96,7 @@ def check_sources(args, env, facts):
             or git(helper, "status", "--porcelain")):
         return "ce_validator_revision"
     facts["validator"] = expected
+    facts["sqlx_sha256"] = sqlx_digest(args.candidate)
     return None
 
 
@@ -262,6 +274,8 @@ def review(args, scratch, raw, saved, markdown_sha256):
         run = raw["runs"][origin]
         if "runtime" in run or result["passed"]:
             runtime_probe.verify(run["runtime"], origin)
+            if origin == "rust" and run["runtime"]["postgres"]["sqlx_sha256"] != sqlx_digest(args.candidate):
+                raise ValueError("unexpected SQLx history")
     if result["passed"]:
         for run in result["runs"].values():
             metrics = run["metrics"]
@@ -292,6 +306,7 @@ def execute(args, scratch):
     save(args.out / "preflight.json", checks)
     status = dict(blockers=checks["blockers"], container="not_requested", legs={}, exit=2)
     if not status["blockers"]:
+        env["SWAP_SQLX_SHA256"] = checks["facts"]["sqlx_sha256"]
         command = [sys.executable, "-B", str(SWAP / "bench.py"), "--out", str(args.out / "db_swap"),
                    "--samples", str(args.samples)]
         try:

@@ -4,6 +4,10 @@ Use [lab_isolation.py](lab_isolation.py) after two completed [direct runs](lab.m
 and one separate interruption before CE readiness. The verifier reads private
 files and regenerates comparison reports in disposable scratch space. It does
 not call Docker, start a service, attach to a fixture or perform cleanup.
+Keep the selected Git commit and its migration blobs available locally. Each
+preflight and both completed native probes must match the SQLx fingerprint
+recomputed from that commit. Older receipts lacking the fingerprint cannot
+satisfy this check. Preserve them separately.
 
 ## Offline controls
 
