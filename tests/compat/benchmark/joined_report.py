@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 
 import capacity_export
+import conversion_export
 import inventory_evidence
 import ledger
 import publication
@@ -78,6 +79,8 @@ def markdown(summary):
         lines.append("See [historical comparisons](http/history.csv).")
     if "capacity" in summary:
         lines.extend(capacity_export.markdown(summary["capacity"]))
+    if "conversion" in summary:
+        lines.extend(conversion_export.markdown(summary["conversion"]))
     if "inventory" in summary:
         totals = summary["inventory"]["totals"]
         lines.extend(["", "## Source inventory", "",
@@ -128,6 +131,10 @@ def rebuild(args):
     if capacity is not None:
         workload, groups["capacity"] = capacity
         complete = complete and workload["status"] == "consistent"
+    conversion = conversion_export.rebuild(args)
+    if conversion is not None:
+        diagnostics, groups["conversion"] = conversion
+        complete = complete and diagnostics["complete"]
     artifacts = {folder + "/" + name: ledger.digest(body)
                  for folder, files in groups.items() for name, body in files.items()}
     table = transfers(swap)
@@ -147,6 +154,8 @@ def rebuild(args):
         artifacts["recovery.csv"] = ledger.digest(root["recovery.csv"])
     if capacity is not None:
         summary.update(version=3, capacity=workload)
+    if conversion is not None:
+        summary.update(version=4, conversion=diagnostics)
     root.update({"compat_report.md": markdown(summary), "summary.json": ledger.encode(summary)})
     return root, groups, complete
 
@@ -180,6 +189,9 @@ def main(argv=None):
     cli.add_argument("--capacity-lock")
     cli.add_argument("--capacity-series", type=Path, help="private raw E8 trial directory")
     cli.add_argument("--capacity-receipt", help="independently retained SHA-256 of the E8 trial index")
+    for key in ("a", "final", "report"):
+        cli.add_argument("--conversion-" + key, type=Path, help="private D05 E8 " + key + " record")
+        cli.add_argument("--conversion-" + key + "-receipt", help="independently retained SHA-256")
     for key in rollback_budgets.LIMITS:
         cli.add_argument("--" + key + "-ns", type=int)
     args = cli.parse_args(argv)

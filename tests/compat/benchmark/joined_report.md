@@ -169,3 +169,56 @@ series prevents exit 0. A missing slot, an incomplete set of options or a
 different build is invalid and returns 2. A consistent series cannot satisfy
 a missing serial budget, change HTTP votes or establish capacity, rollback,
 conversion or release readiness.
+
+## Inspect a converted E8 exchange
+
+Add the following options to the two `check_transfer_evidence` commands
+above. Keep the SHA-256 of each private input independently. Use the
+original round A `results/input.json`, the resumed `results/final.json`
+and the E8 evaluator's `results/report.json` for that resumed exchange.
+
+```bash
+conversion=(--conversion-a "$ROUND_A" --conversion-a-receipt "$ROUND_A_SHA256"
+            --conversion-final "$FINAL" --conversion-final-receipt "$FINAL_SHA256"
+            --conversion-report "$REPORT" --conversion-report-receipt "$REPORT_SHA256")
+check_transfer_evidence write "${conversion[@]}"
+check_transfer_evidence verify "${conversion[@]}"
+python3 -B scripts/compat.py run compat.benchmark.test_joined_conversion --timeout 90
+```
+
+With only the round A file and receipt, both commands produce a version 4
+assessment with no replay or timing credit and return 1. This covers
+a run that stopped after the two isolated migration checks. Supply the
+final input and evaluator report together when a resumed run is available.
+Version 4 can also include the independent E8 capacity series and D07 control.
+
+* `conversion/stages.csv` lists each direction's migration, [D05 converter
+  checks](conversion_stages.md), missing stores and inherited reads, and the
+  transfer mode reported by the evaluator. Neither migration result decides
+  whether a converter ran.
+* `conversion/intervals.csv` measures elapsed milliseconds from the E8
+  write fence to verified reads and writes across **both** targets. The
+  third row gives the gap between the two verifications. These intervals
+  belong to the continuous converted exchange. They cannot establish
+  DB Swap downtime or a rollback time.
+* `summary.json` records the driver, input digests, conversion stages,
+  evaluator outcome and counts of matching fixture digests. The reader
+  checks the same run, build, source round, attempt, migration records and
+  original subset reports. It compares both evaluator states to the resumed
+  input and checks the SQL dump receipts and timing bounds.
+
+Only a complete two-way conversion can supply times. Check the inherited
+commit IDs and newer pipelines, changed refs, 88 events, fresh deletion,
+single delivery and durable edits and deletions. Reconstruct the expected
+final CI artifact digest from the pipeline ID and commit in each round on
+each side. Do the same for the deterministic generic package payloads
+`1.0.100` and `4.0.100` from `tools/e7/registry.sh`. These comparisons
+use recorded digests. The publisher does not download the original bytes,
+execute a converter or rerun the Rust evaluator.
+
+A failed evaluator still blocks exit 0 even if a separate workload failure
+left usable conversion times. An interrupted or blocked transfer without
+timings remains unverified. A mismatched receipt, substituted source,
+contradictory time or edited table returns 2. Conversion adds no HTTP votes.
+Independent object reconciliation, paired compatibility and release review
+remain outstanding even if the supplied records agree.
