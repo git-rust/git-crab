@@ -93,6 +93,8 @@ compat.benchmark.rest_declarations	tests/compat/benchmark/rest_declarations.py	m
 compat.benchmark.test_rest_declarations	tests/compat/benchmark/test_rest_declarations.py	pr	39	benchmark-inventory	fixture	python	-	-
 compat.benchmark.rest_file_links	tests/compat/benchmark/rest_file_links.py	manual	1	benchmark-inventory	files	ce-source,git,python,ruby	compat.benchmark.rest_declarations	<write|verify> --scope <inventory-dir> --scope-receipt <digest> --ce-source <checkout> --e8 <plan.tsv> --reviews <jsonl> --profile <json> --profile-receipt <digest> --out <new-directory>
 compat.benchmark.test_rest_file_links	tests/compat/benchmark/test_rest_file_links.py	pr	12	benchmark-inventory	fixture	python	-	-
+compat.benchmark.rest_helper_links	tests/compat/benchmark/rest_helper_links.py	manual	1	benchmark-inventory	files	ce-source,git,python,ruby	compat.benchmark.rest_file_links	<write|verify> --scope <inventory-dir> --scope-receipt <digest> --ce-source <checkout> --e8 <plan.tsv> --reviews <jsonl> --profile <json> --profile-receipt <digest> --out <new-directory>
+compat.benchmark.test_rest_helper_links	tests/compat/benchmark/test_rest_helper_links.py	pr	15	benchmark-inventory	fixture	python	-	-
 compat.benchmark.test_inventory	tests/compat/benchmark/test_inventory.py	pr	33	benchmark-inventory	fixture	python	-	-
 compat.benchmark.test_source_owners	tests/compat/benchmark/test_source_owners.py	pr	9	benchmark-inventory	fixture	python	-	-
 compat.benchmark.ui	tests/compat/benchmark/ui.py	manual	1	benchmark-ui	files	ce-source,git,python	-	--scope <lock-directory> --ce-source <checkout> --out <new-directory>

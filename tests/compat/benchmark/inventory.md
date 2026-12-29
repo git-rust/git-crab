@@ -163,6 +163,45 @@ Recompile the proposed reviews against the input scope. Only the proposed
 REST target, all six legs and profile stay unchanged. These file links
 record provenance. No requests or RSpec examples run in this pass.
 
+## Link a local T02 helper to its only direct caller
+
+Use a draft containing the reviewed `ce_api_route` links and the matching
+profile and receipts. This pass is independent of the file-level links.
+Set the input paths as in the declaration review and use a fresh output.
+
+```bash
+umask 077
+b=tests/compat/benchmark
+args=(--scope "$SCOPE" --scope-receipt "$SCOPE_RECEIPT" --ce-source "$CE"
+      --e8 "$E8" --reviews "$REVIEWS" --profile "$PROFILE"
+      --profile-receipt "$PROFILE_RECEIPT" --out "$PRIVATE/rest-helper-links")
+python3 -B "$b/rest_helper_links.py" write "${args[@]}"
+python3 -B "$b/rest_helper_links.py" verify "${args[@]}"
+python3 -B scripts/compat.py run compat.benchmark.test_rest_helper_links --timeout 90
+```
+
+Check the helper definition (`line`), its call (`call_line`) and the
+registered handler (`route_line`, `declaration_id`, `mounts`) in each
+`source-links.jsonl` record. The pass reads ten pinned API classes and
+their request specs. It counts literal references and Ruby identifiers
+across `lib/api` to rule out additional callers or definitions. Only a
+class-level `helpers do` method and one unqualified call of the same
+positional arity in a handler of that class can qualify. Calls inside
+nested blocks, optional parameters, keyword arguments, reopened owners
+and repeated mounts stay open.
+
+For example, the jobs index calls `filter_builds_by_ref` in
+`lib/api/ci/jobs.rb`. The definition, method call and registered GET
+must agree with the prior review and the literal request description
+under `API::Ci::Jobs`. A parameter renamed in the spec needs separate
+review. Check the CE source and spec blobs before expanding the list of
+audited classes, including imports and any dynamic dispatch.
+
+Recompile against the input draft. Only proposed `ce_method` IDs should
+change. Leave the class, T01 request spec, prior route links, REST cases
+and profile intact. A source link records a static call site. It does
+not prove a branch ran or that a user could perform the operation.
+
 ## Route CE source declarations
 
 Declarations inherit the driver of their source file. REST API and controller methods use T02.
