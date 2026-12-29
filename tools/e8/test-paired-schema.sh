@@ -15,7 +15,7 @@ echo 'exit 42' > tools/e8/require-ce.sh
 
 # 312 through 314 have no SQLx files. The next unsupported migration adds daily fetch counts.
 source tools/e8/reverse/schema.sh
-for version in 312 313 314 321 {383..386} {388..395}; do
+for version in 312 313 314 321 {383..386} {388..398}; do
     if check_schema_version "$version" 2>error; then exit 1; fi
     grep -Fxq "Unsupported SQLx migration $version" error
     grep -Fq '284-311 or 315-320' error
@@ -23,12 +23,12 @@ done
 # The driver and the restored ledger can lose the same file. Check the
 # known migration sequence separately from the supported replay boundary.
 printf '%s\n' "$driver"/../../migrations/*.sql | awk -F/ '{print $NF+0}' >complete
-[[ $(wc -l <complete) == 343 ]]
-check_sqlx_prefix 395 <complete
+[[ $(wc -l <complete) == 346 ]]
+check_sqlx_prefix 398 <complete
 for change in '/^321$/d' '/^363$/d' 's/^328$/329/' 's/^374$/375/' 's/^386$/385/' '/^387$/d' \
-    '/^388$/d' '/^392$/d' 's/^394$/393/' '/^394$/d' '/^395$/d'; do
+    '/^388$/d' '/^392$/d' 's/^394$/393/' '/^394$/d' '/^395$/d' '/^396$/d' '/^397$/d' '/^398$/d'; do
     sed "$change" complete >incomplete
-    if check_sqlx_prefix 395 <incomplete 2>error; then
+    if check_sqlx_prefix 398 <incomplete 2>error; then
         echo "Accepted an incomplete or substituted SQLx history ($change)" >&2
         exit 1
     fi
@@ -142,7 +142,7 @@ for mode in '' --from-checkpoint; do
     status=0
     E8_FORGE_SHA=$current bash "$driver/paired.sh" "${args[@]}" 2>error || status=$?
     [[ $status == 1 ]]
-    grep -Fxq 'Unsupported SQLx migration 395' error
+    grep -Fxq 'Unsupported SQLx migration 398' error
 done
 status=0
 E8_FORGE_SHA=0000000000000000000000000000000000000000 bash "$driver/paired.sh" 2>error || status=$?

@@ -2187,6 +2187,11 @@ pub(super) async fn closed_by(
         AND r.id IN (
             SELECT l.review_id FROM merge_closing_links l WHERE l.issue_id=$2
             UNION
+            SELECT w.review_id FROM review_work_items w
+            WHERE w.issue_id=$2 AND w.closes AND NOT EXISTS (
+                SELECT FROM review_activity a WHERE a.review_id=w.review_id AND a.action='accepted'
+            )
+            UNION
             SELECT c.review_id FROM review_closing_candidates c
             WHERE c.issue_id=$2 AND NOT EXISTS (
                 SELECT FROM review_activity a WHERE a.review_id=c.review_id AND a.action='accepted'
@@ -2282,7 +2287,8 @@ pub(super) async fn related_rows(
     let pattern = format!(r"(?<![[:alnum:]_./-])#{iid}(?![[:alnum:]_])");
     let filter = r"WHERE r.project_id=$1 AND (
         r.title ~ $2 OR r.description ~ $2 OR
-        r.id IN (SELECT review_id FROM merge_closing_links WHERE issue_id=$3) OR r.iid::text IN (
+        r.id IN (SELECT review_id FROM merge_closing_links WHERE issue_id=$3) OR
+        r.id IN (SELECT review_id FROM review_work_items WHERE issue_id=$3) OR r.iid::text IN (
           SELECT hit[1] FROM (
             SELECT title AS body FROM issues WHERE id=$3 UNION ALL
             SELECT description FROM issues WHERE id=$3 UNION ALL
@@ -2324,7 +2330,9 @@ pub(super) async fn related_issues(
     numbers.extend(crate::issue_closures::mentioned(&review.description));
     let linked: Vec<i64> = sqlx::query_scalar(
         "SELECT i.iid FROM merge_closing_links l JOIN issues i ON i.id=l.issue_id
-         WHERE l.review_id=$1 AND i.project_id=$2",
+         WHERE l.review_id=$1 AND i.project_id=$2
+         UNION SELECT i.iid FROM review_work_items w JOIN issues i ON i.id=w.issue_id
+         WHERE w.review_id=$1 AND i.project_id=$2",
     )
     .bind(review.id)
     .bind(project.id)
@@ -2359,7 +2367,7 @@ pub(super) async fn closes(
         &review.target_branch,
     )
     .await?;
-    let numbers: Vec<i64> = if status.archive.is_some() {
+    let mut numbers: Vec<i64> = if status.archive.is_some() {
         Vec::new()
     } else if status.state == "merged" {
         crate::issue_closures::settle(&app, &repo, review.id).await?;
@@ -2394,6 +2402,21 @@ pub(super) async fn closes(
     } else {
         vec![]
     };
+    if status.archive.is_none()
+        && status.state != "merged"
+        && review.target_branch == project.default_branch
+    {
+        let explicit: Vec<i64> = sqlx::query_scalar(
+            "SELECT i.iid FROM review_work_items w JOIN issues i ON i.id=w.issue_id
+             WHERE w.review_id=$1 AND w.closes AND i.project_id=$2",
+        )
+        .bind(review.id)
+        .bind(project.id)
+        .fetch_all(&app.db)
+        .await
+        .map_err(internal)?;
+        numbers.extend(explicit);
+    }
     issue_page(&app, project, &repo, page, &uri, numbers).await
 }
 

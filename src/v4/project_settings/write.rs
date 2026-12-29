@@ -6,7 +6,7 @@ use crate::{
         bad_request,
         input::NestedInput,
         lifecycle, portable,
-        project_creation::{self, WriteError},
+        project_creation::{self, AvatarChange, MergeSettings, WriteError},
         project_summary, transfer,
     },
 };
@@ -21,7 +21,7 @@ use std::collections::HashMap;
 
 type Fields = HashMap<String, String>;
 
-async fn fields(app: &App, req: Request) -> WebResult<Fields> {
+async fn fields(app: &App, req: Request) -> WebResult<(Fields, Option<AvatarChange>)> {
     let invalid = || bad_request("Invalid project settings form");
     if !req
         .headers()
@@ -31,21 +31,45 @@ async fn fields(app: &App, req: Request) -> WebResult<Fields> {
     {
         return Form::<Fields>::from_request(req, app)
             .await
-            .map(|f| f.0)
+            .map(|f| (f.0, None))
             .map_err(|_| invalid());
     }
     let mut parts = Multipart::from_request(req, app)
         .await
         .map_err(|_| invalid())?;
     let mut values = Fields::new();
+    let mut avatar = None;
     while let Some(field) = parts.next_field().await.map_err(|_| invalid())? {
-        if field.file_name().is_some_and(|name| !name.is_empty()) {
-            return Err(bad_request("Project avatar uploads are unavailable"));
-        }
         let name = field.name().ok_or_else(invalid)?.to_owned();
+        if name == "project[avatar]" {
+            if avatar.is_some() {
+                return Err(invalid());
+            }
+            // An untouched file picker sends filename="". CE removes a saved
+            // avatar via a separate hidden field with no filename parameter.
+            avatar = match field.file_name() {
+                Some("") => None,
+                Some(_) => {
+                    let bytes = field.bytes().await.map_err(|_| invalid())?;
+                    Some(AvatarChange::Set(
+                        crate::profile_settings::Avatar::parse(bytes).map_err(bad_request)?,
+                    ))
+                }
+                None => {
+                    if !field.bytes().await.map_err(|_| invalid())?.is_empty() {
+                        return Err(invalid());
+                    }
+                    Some(AvatarChange::Remove)
+                }
+            };
+            continue;
+        }
+        if field.file_name().is_some_and(|name| !name.is_empty()) {
+            return Err(invalid());
+        }
         values.insert(name, field.text().await.map_err(|_| invalid())?);
     }
-    Ok(values)
+    Ok((values, avatar))
 }
 
 fn permissions(input: &Fields, info: &Value) -> WebResult<Value> {
@@ -75,12 +99,14 @@ fn permissions(input: &Fields, info: &Value) -> WebResult<Value> {
             }
         }
     }
-    if let Some(value) = input.get("project[lfs_enabled]") {
-        let enabled = value
-            .parse::<bool>()
-            .map_err(|_| bad_request("Invalid LFS setting"))?;
-        if info["lfs_enabled"] != enabled {
-            changes["lfs_enabled"] = json!(enabled);
+    for key in ["lfs_enabled", "request_access_enabled"] {
+        if let Some(value) = input.get(&format!("project[{key}]")) {
+            let enabled = value
+                .parse::<bool>()
+                .map_err(|_| bad_request("Invalid project feature setting"))?;
+            if info[key] != enabled {
+                changes[key] = json!(enabled);
+            }
         }
     }
     Ok(changes)
@@ -103,13 +129,16 @@ pub(super) async fn save(
         return Err(missing().into());
     }
     let (actor, p) = access(&app, &headers, &owner, &slug).await?;
-    let input = fields(&app, req).await?;
+    let (input, avatar) = fields(&app, req).await?;
     let value = |name: &str| {
         input
             .get(name)
             .ok_or_else(|| bad_request("Missing project setting"))
     };
     let section = input.get("update_section").map(String::as_str);
+    if avatar.is_some() && section != Some("js-general-settings") {
+        return Err(bad_request("Unexpected avatar").into());
+    }
     let changes = match section {
         Some("js-general-settings") => json!({
             "name":value("project[name]")?,
@@ -118,6 +147,12 @@ pub(super) async fn save(
         }),
         Some("js-merge-request-settings") => json!({
             "merge_method":input.get("project[merge_method]"),
+            "remove_source_branch_after_merge":match input.get("project[remove_source_branch_after_merge]").map(String::as_str) {
+                None => None,
+                Some("1") => Some(true),
+                Some("0") => Some(false),
+                _ => return Err(bad_request("Invalid branch removal setting").into()),
+            },
             "squash_option":value("project[project_setting_attributes][squash_option]")?,
             "only_allow_merge_if_all_discussions_are_resolved":value("project[only_allow_merge_if_all_discussions_are_resolved]")?=="1"
         }),
@@ -130,7 +165,7 @@ pub(super) async fn save(
     if changes == json!({}) {
         return Ok(Redirect::to(&format!("/{}/{}/edit", p.owner, p.name)));
     }
-    let updated = change(app, headers, &p, changes).await?;
+    let updated = change(app, headers, &p, changes, avatar).await?;
     let path = updated["path_with_namespace"]
         .as_str()
         .ok_or_else(missing)?;
@@ -159,7 +194,7 @@ pub(super) async fn action(
             let _ = portable::start(State(app), Path(p.api_id.to_string()), req).await?;
         }
         "transfer" => {
-            let input = fields(&app, req).await?;
+            let (input, _) = fields(&app, req).await?;
             let namespace = input.get("new_namespace_id").cloned();
             let _guard = writable(&app, &p).await?;
             let updated = transfer::transfer(
@@ -207,10 +242,12 @@ pub(in crate::v4) async fn change(
     headers: HeaderMap,
     p: &super::Project,
     changes: Value,
+    avatar: Option<AvatarChange>,
 ) -> Result<Value, WriteError> {
     let _guard = writable(&app, p).await?;
-    let data =
+    let mut data: MergeSettings =
         serde_json::from_value(changes).map_err(|_| bad_request("Invalid project settings"))?;
+    data.avatar = avatar;
     Ok(project_creation::change(
         State(app),
         headers,

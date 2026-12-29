@@ -1,5 +1,6 @@
 """Submit stock CE project settings and confirm persisted values and access via REST."""
 
+import base64
 import json
 import os
 from pathlib import Path
@@ -95,12 +96,55 @@ def lifecycle(page, call, api, path):
     assert page.url.endswith(original + "/edit")
 
 
+def project_members(page, call, api, path):
+    source = call("/api/v4/projects", {"name": "Source project", "path": "source-project", "visibility": "internal"})
+    page.goto("/" + source["path_with_namespace"] + "/edit")
+    page.get_by_role("button", name="Expand Visibility", exact=False).click()
+    access = page.get_by_role("checkbox", name="Users can request access")
+    expect(access).to_be_checked()
+    page.get_by_text("Users can request access", exact=True).click()
+    with page.expect_navigation():
+        page.get_by_test_id("project-features-save-button").click()
+    assert call(f"/api/v4/projects/{source['id']}")["request_access_enabled"] is False
+    expect(access).not_to_be_checked()
+    call(f"/api/v4/projects/{source['id']}/members", {"username": "reader", "access_level": 20})
+    group = call("/api/v4/groups", {"name": "Invitees", "path": "invitees"})
+    call(f"/api/v4/groups/{group['id']}/members", {"username": "colleague", "access_level": 30})
+    page.goto(path + "/-/project_members")
+    page.get_by_role("button", name="Import from a project", exact=True).click()
+    dialog = page.get_by_role("dialog")
+    dialog.get_by_test_id("project-select-dropdown").locator("button").first.click()
+    dialog.get_by_role("option").filter(has_text="Source project").click()
+    with page.expect_navigation():
+        dialog.get_by_role("button", name="Import project members", exact=True).click()
+    expect(page.get_by_role("row").filter(has_text="@reader")).to_contain_text("Reporter")
+    assert any(member["username"] == "reader" and member["access_level"] == 20 for member in call(api + "/members"))
+
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.get_by_role("button", name="Invite a group", exact=True).click()
+    dialog.get_by_test_id("group-select-dropdown").locator("button").first.click()
+    dialog.get_by_role("option").filter(has_text="Invitees").click()
+    with page.expect_navigation():
+        dialog.get_by_test_id("invite-modal-submit").click()
+    assert [share["group_id"] for share in call(api)["shared_with_groups"]] == [group["id"]]
+    assert any(member["username"] == "colleague" and member["access_level"] == 10
+               for member in call(api + "/members/all"))
+    page.set_viewport_size({"width": 1440, "height": 900})
+    page.get_by_test_id("groups-list-tab").click()
+    row = page.get_by_role("row").filter(has_text="Invitees")
+    row.get_by_test_id("remove-group-link-button").click()
+    with page.expect_navigation():
+        dialog.get_by_role("button", name="Remove group", exact=True).click()
+    assert call(api)["shared_with_groups"] == []
+    assert all(member["username"] != "colleague" for member in call(api + "/members/all"))
+
+
 def exercise(root, env):
     with smoke.cluster(root, env) as db:
         env = env | {"DATABASE_URL": db}
         tokens = {
             user: smoke.run(smoke.BINARY, "create-user", user, env=env).stdout.decode().strip()
-            for user in ("owner", "outsider")
+            for user in ("owner", "outsider", "reader", "colleague")
         }
         with smoke.application(root, env) as base, sync_playwright() as driver:
             def call(path, body=None):
@@ -145,13 +189,38 @@ def exercise(root, env):
             permissions = page.get_by_test_id("visibility-features-permissions-content")
             expect(permissions.locator(".settings-content")).to_have_css("max-height", "1px")
             expect(page.locator("#project_description")).to_have_value("Original description")
-            expect(page.locator('.js-general-settings-form > .gl-mt-3:has(input[type=file])')).to_be_hidden()
+            expect(page.get_by_text("Project avatar", exact=True)).to_be_visible()
+            png = base64.b64decode(
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+            )
+            page.locator('input[name="project[avatar]"]').set_input_files(
+                {"name": "logo.png", "mimeType": "image/png", "buffer": png}
+            )
             page.get_by_test_id("project-name-field").fill("Example project")
             page.locator("#project_description").fill('New description <hello> & "world"')
             with page.expect_navigation():
                 page.get_by_test_id("save-naming-topics-avatar-button").click()
             saved = call(api)
             assert saved["name"] == "Example project" and saved["topics"] == ["rust"]
+            avatar = saved["avatar_url"]
+            response = page.request.get(avatar)
+            assert response.ok and response.body() == png
+            assert response.headers["content-type"] == "image/png"
+            assert response.headers["x-content-type-options"] == "nosniff"
+            assert "no-store" in response.headers["cache-control"]
+            assert smoke.api(base, api + "/avatar", "Bearer " + tokens["outsider"])[0] == 404
+            expect(page.locator('.js-general-settings-form img[src*="/avatar"]')).to_be_visible()
+            expect(page.get_by_test_id("save-naming-topics-avatar-button")).to_be_disabled()
+            page.locator("#project_description").fill("Second edit without a new file")
+            with page.expect_navigation():
+                page.get_by_test_id("save-naming-topics-avatar-button").click()
+            assert page.request.get(avatar).body() == png
+            page.locator("#project_description").fill(saved["description"])
+            page.get_by_role("button", name="Remove avatar", exact=True).click()
+            with page.expect_navigation():
+                page.get_by_test_id("save-naming-topics-avatar-button").click()
+            assert call(api)["avatar_url"] is None
+            assert page.request.get(avatar).status == 404
             expect(page.locator("#project_description")).to_have_value(saved["description"])
             page.get_by_role("button", name="Expand Visibility", exact=False).click()
             expect(permissions.locator(".settings-content")).to_have_css("max-height", "none")
@@ -164,12 +233,18 @@ def exercise(root, env):
 
             page.goto(path + "/-/settings/merge_requests")
             expect(page.locator("body")).to_have_attribute("data-page", "projects:settings:merge_requests:show")
+            removal = page.locator("#project_remove_source_branch_after_merge")
+            original = saved["remove_source_branch_after_merge"]
+            assert removal.is_checked() == original
+            page.locator('label[for="project_remove_source_branch_after_merge"]').click()
             for control in ("project_merge_method_rebase_merge", "project_project_setting_attributes_squash_option_always",
                             "project_only_allow_merge_if_all_discussions_are_resolved"):
                 page.locator(f'label[for="{control}"]').click()
             with page.expect_navigation():
                 page.get_by_test_id("save-merge-request-changes-button").click()
             updated = call(api)
+            assert updated["remove_source_branch_after_merge"] != original
+            assert removal.is_checked() != original
             assert updated["merge_method"] == "rebase_merge"
             assert updated["squash_option"] == "always"
             assert updated["only_allow_merge_if_all_discussions_are_resolved"]
@@ -217,6 +292,7 @@ def exercise(root, env):
             sign_in(outsider, base, "outsider", password(env, "outsider"))
             for suffix in ("/edit", "/-/settings/merge_requests", "/-/settings/ci_cd"):
                 assert outsider.goto(path + suffix).status == 404
+            project_members(page, call, api, path)
             assert not errors, errors
             browser.close()
     print("PASS: CE general, merge requests, CI/CD settings, project transfer, persistence and access")

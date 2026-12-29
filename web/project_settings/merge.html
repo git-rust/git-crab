@@ -44,6 +44,20 @@ Determine what happens to the commit history when you merge a merge request.
 <div aria-live="polite" class="js-fast-forward-container"></div>
 </fieldset>
 
+<fieldset aria-describedby="merge_options_description" class="form-group" id="project-merge-options">
+<legend class="gl-m-0 gl-heading-5 gl-border-0">
+Merge options
+</legend>
+<p class="gl-text-subtle" id="merge_options_description">
+Additional settings that influence how and when merges are done.
+</p>
+<div class="gl-form-checkbox custom-control custom-checkbox">
+<input name="project[remove_source_branch_after_merge]" type="hidden" value="0" autocomplete="off"><input class="custom-control-input" type="checkbox" value="1"{remove_source} name="project[remove_source_branch_after_merge]" id="project_remove_source_branch_after_merge">
+<label class="custom-control-label" for="project_remove_source_branch_after_merge"><span>Enable "Delete source branch" option by default</span><p class="help-text" data-testid="pajamas-component-help-text">Existing merge requests and protected branches are not affected.</p></label>
+</div>
+
+</fieldset>
+
 <fieldset aria-describedby="merge_request_squash_options_description" class="form-group">
 <legend class="gl-m-0 gl-heading-5 gl-border-0">
 Squash commits when merging

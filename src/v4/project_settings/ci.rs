@@ -107,7 +107,7 @@ pub(super) async fn save(
         "ci_forward_deployment_rollback_allowed":checked("project[ci_cd_settings_attributes][forward_deployment_rollback_allowed]"),
         "ci_separated_caches":checked("project[ci_separated_caches]"),
     });
-    write::change(app, headers, &p, changes).await?;
+    write::change(app, headers, &p, changes, None).await?;
     Ok(Redirect::to(&format!(
         "/{}/{}/-/settings/ci_cd#js-general-pipeline-settings",
         p.owner, p.name

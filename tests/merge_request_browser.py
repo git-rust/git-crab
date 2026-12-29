@@ -214,6 +214,13 @@ def exercise(root):
                 for name in ["notes-tab","commits-tab","diffs-tab"]:
                     expect(page.get_by_test_id(name)).to_be_visible()
                 expect(page.get_by_role("link", name="Pipelines 0", exact=True)).to_be_visible()
+                expect(page.get_by_test_id("related-work-items-container")).to_contain_text("Work items")
+                expect(page.get_by_text("No estimate or time spent", exact=True)).to_be_visible()
+                page.locator('a[data-action="reports"]').first.click()
+                expect(page.get_by_text("No pipeline results yet", exact=True)).to_be_visible()
+                page.reload()
+                expect(page.get_by_text("No pipeline results yet", exact=True)).to_be_visible()
+                page.get_by_test_id("notes-tab").get_by_role("link").click()
                 assert page.get_by_test_id("title-content").inner_text()=="Review documentation"
                 expect(page.get_by_test_id("description-content")).to_have_text("Describe the setup in plain English.")
                 expect(page.get_by_test_id("description-content").locator("strong")).to_have_text("setup")

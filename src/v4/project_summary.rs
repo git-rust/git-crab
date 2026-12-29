@@ -111,7 +111,6 @@ impl Meta {
         value["last_activity_at"] = json!(self.last_activity_at);
         value["star_count"] = json!(self.star_count);
         value["forks_count"] = json!(self.forks_count);
-        value["avatar_url"] = Value::Null;
     }
 }
 
@@ -314,6 +313,11 @@ pub(super) async fn page(
     let mut guests = Vec::new();
     for p in projects {
         let mut row = p.json(app);
+        row["avatar_url"] = json!(p.avatar_path().map(|path| format!(
+            "{}{}",
+            app.origin,
+            path.trim_start_matches('/')
+        )));
         let meta = by_id.remove(&p.id).ok_or_else(missing)?;
         if p.code_visible() {
             let repo = Repo::authorized(app, viewer.to_owned(), p.id, Permission::Read)?;

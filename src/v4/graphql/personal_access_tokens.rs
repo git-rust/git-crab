@@ -303,6 +303,35 @@ impl ScheduleOwner {
         })
     }
 
+    #[graphql(complexity = "10 + 10 * child_complexity")]
+    async fn recently_viewed_issues(
+        &self,
+        ctx: &Context<'_>,
+    ) -> Result<Vec<super::work_items::detail::WorkItem>> {
+        let request = ctx.data::<ApiRequest>()?;
+        if request.actor.is_empty() || request.actor != self.username {
+            return Ok(Vec::new());
+        }
+        let ids: Vec<i64> = sqlx::query_scalar(
+            "SELECT i.id FROM recently_viewed_items r
+             JOIN LATERAL forge_readable_issues($1,r.project_id) i ON i.iid=r.target_number
+             WHERE r.username=$1 AND r.kind='issue' AND forge_issues_available(r.project_id,$1)
+             ORDER BY r.viewed_at DESC,i.id LIMIT 10",
+        )
+        .bind(&request.actor)
+        .fetch_all(&request.app.db)
+        .await
+        .map_err(crate::access::internal)
+        .map_err(super::graphql_error)?;
+        let mut items = Vec::new();
+        for id in ids {
+            if let Some(item) = Box::pin(super::work_items::detail::read_global(ctx, id)).await? {
+                items.push(item);
+            }
+        }
+        Ok(items)
+    }
+
     async fn recently_viewed_items(
         &self,
         ctx: &Context<'_>,

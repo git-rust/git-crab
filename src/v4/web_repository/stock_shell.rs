@@ -717,7 +717,7 @@ async fn project(
     }
     let mut overview = item("project_overview", &project.display_name, path, active);
     overview["entity_id"] = json!(project.api_id);
-    overview["avatar"] = Value::Null;
+    overview["avatar"] = json!(project.avatar_path());
     let mut menu = vec![
         overview,
         group("plan_menu", text("Plan", "План"), "planning", plan),
@@ -851,7 +851,8 @@ async fn project(
             .push(json!({"text":names.next().unwrap_or(slug),"href":href,"avatarPath":null}));
         namespace.push('/');
     }
-    breadcrumbs.push(json!({"text":project.display_name,"href":path,"avatarPath":null}));
+    breadcrumbs
+        .push(json!({"text":project.display_name,"href":path,"avatarPath":project.avatar_path()}));
     if active == "files" {
         breadcrumbs.push(json!({"text":repository,"href":file_root,"avatarPath":null}));
     } else if active == "boards" {
@@ -937,7 +938,7 @@ async fn project(
         sidebar["current_context"] = json!({
             "namespace": "projects",
             "item": {"id":project.api_id,"name":project.display_name,
-                "namespace":project.namespace_full_name,"fullPath":full_path,"webUrl":path,"avatarUrl":null},
+                "namespace":project.namespace_full_name,"fullPath":full_path,"webUrl":path,"avatarUrl":project.avatar_path()},
         });
     }
     let command_palette = if repository_visible {

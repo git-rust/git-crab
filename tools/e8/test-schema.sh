@@ -121,11 +121,11 @@ PY
 DATABASE_URL="postgres://bench@localhost:$PGPORT/postgres?host=$root" "$FORGE_BIN" create-user tester >/dev/null
 # Test the real embedded SQLx history before simulating earlier prefixes.
 current_version=$(source_sql -c 'SELECT max(version) FROM _sqlx_migrations')
-[[ $current_version == 395 ]]
+[[ $current_version == 398 ]]
 current_count=$(check_sqlx_history migrations "$current_version")
-[[ $current_count == 343 ]]
+[[ $current_count == 346 ]]
 if check_schema migrations "$current_version" 2>"$root/error"; then exit 1; fi
-grep -Fxq 'Unsupported SQLx migration 395' "$root/error"
+grep -Fxq 'Unsupported SQLx migration 398' "$root/error"
 
 # Compare the current source and dump before simulating older prefixes. Keep
 # these projects in a separate database so they cannot affect the wiki tests.
@@ -279,7 +279,7 @@ if check_sqlx_history "$root/missing363" 383 2>"$root/error"; then
     exit 1
 fi
 grep -Fxq 'Expected SQLx migration 363, found 364.' "$root/error"
-echo 'Verified 343 SQLx rows through 0395, prefixes down to 0383, and rejection of invalid histories.'
+echo 'Verified 346 SQLx rows through 0398, prefixes down to 0383, and rejection of invalid histories.'
 reject_snapshot() {
     if check_schema migrations "$version" "${git_id:-}" "${wiki_head:-}" 2>"$root/error"; then
         echo "Accepted $version with $1" >&2

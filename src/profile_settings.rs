@@ -165,15 +165,15 @@ async fn show(
     page(&app, &headers, &actor, notice).await
 }
 
-struct Avatar {
-    content_type: &'static str,
-    content: Bytes,
+pub(crate) struct Avatar {
+    pub(crate) content_type: &'static str,
+    pub(crate) content: Bytes,
 }
 
 impl Avatar {
-    fn parse(content: Bytes) -> Result<Self, String> {
+    pub(crate) fn parse(content: Bytes) -> Result<Self, &'static str> {
         if content.len() > 200 * 1024 {
-            return Err("The maximum avatar file size allowed is 200 KiB.".into());
+            return Err("The maximum avatar file size allowed is 200 KiB.");
         }
         let content_type = match content.as_ref() {
             [137, 80, 78, 71, 13, 10, 26, 10, ..] => "image/png",
@@ -197,7 +197,7 @@ impl Avatar {
                 b'P',
                 ..,
             ] => "image/webp",
-            _ => return Err("Avatar file format is not supported.".into()),
+            _ => return Err("Avatar file format is not supported."),
         };
         Ok(Self {
             content_type,

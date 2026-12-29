@@ -155,17 +155,22 @@ pub async fn prepare(
         .execute(&mut *tx)
         .await
         .map_err(internal)?;
-    if !numbers.is_empty() {
+    if applicable {
         sqlx::query(
             "INSERT INTO merge_issue_targets(job_id,issue_id,state_version)
         SELECT $1,i.id,i.state_version FROM issues i JOIN projects p ON p.id=i.project_id
-        WHERE p.id=$2 AND p.default_branch=$3 AND i.iid=ANY($4) AND forge_issues_available(p.id,$5)",
+        WHERE p.id=$2 AND p.default_branch=$3 AND forge_issues_available(p.id,$5)
+          AND (i.iid=ANY($4) OR EXISTS(
+              SELECT FROM review_work_items w JOIN forge_readable_issues($5,$2) visible ON visible.id=w.issue_id
+              WHERE w.review_id=$6 AND w.issue_id=i.id AND w.closes
+          ))",
         )
         .bind(job)
         .bind(repo.id)
         .bind(&review.target_branch)
         .bind(numbers)
         .bind(&repo.actor)
+        .bind(review.id)
         .execute(&mut *tx)
         .await
         .map_err(internal)?;

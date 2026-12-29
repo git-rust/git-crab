@@ -256,6 +256,8 @@ mod profile_activity;
 mod profile_public_email;
 #[path = "server/project_lifecycle.rs"]
 mod project_lifecycle;
+#[path = "server/project_member_actions.rs"]
+mod project_member_actions;
 #[path = "server/project_shares.rs"]
 mod project_shares;
 

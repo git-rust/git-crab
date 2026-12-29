@@ -1,6 +1,7 @@
 //! Server-side contract of the pinned CE project_members and group_members apps.
 mod changes;
 mod invites;
+mod links;
 
 use crate::{
     App,
@@ -163,6 +164,8 @@ struct Filters {
     search: String,
     search_direct_members: String,
     search_invited: String,
+    search_groups: String,
+    groups_page: Option<u32>,
     invited_members_page: Option<u32>,
     page: Option<u32>,
     direct_members_page: Option<u32>,
@@ -344,7 +347,7 @@ async fn page(
     if let Some(id) = source.project
         && source.manage
         && sqlx::query_scalar::<_, bool>(
-            "SELECT archived OR deletion_marked_at IS NOT NULL OR forge_group_pending_deletion(namespace_id)
+            "SELECT archived OR deletion_marked_at IS NOT NULL OR forge_group_pending_deletion(namespace_id) OR forge_group_archived(namespace_id)
              FROM projects WHERE id=$1",
         )
         .bind(id)
@@ -381,6 +384,9 @@ async fn page(
         data["group_path"] = json!(source.path);
         data["placeholder"] = json!({"pagination":{"total_items":0,"awaiting_reassignment_items":0,"reassigned_items":0}});
     } else {
+        if let Some(p) = &project {
+            data["group"] = links::list(&mut tx, &source, p, &actor, &filters).await?;
+        }
         let count: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM project_membership WHERE id=$1 AND direct_level IS NOT NULL",
         )
@@ -393,11 +399,12 @@ async fn page(
             "members_path":format!("{}.json",source.page()),
             "pagination":{"total_items":count,"per_page":20,"param_name":"direct_members_page","params":{}}});
     }
-    let root: i64 = sqlx::query_scalar("SELECT traversal_ids[1] FROM namespaces WHERE id=$1")
-        .bind(source.namespace)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(internal)?;
+    let (root, ancestors): (i64, Vec<i64>) =
+        sqlx::query_as("SELECT traversal_ids[1],traversal_ids FROM namespaces WHERE id=$1")
+            .bind(source.namespace)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(internal)?;
     tx.commit().await.map_err(internal)?;
     let lang = sessions::page_locale(headers);
     let text = |en, ru| if lang == "ru" { ru } else { en };
@@ -421,6 +428,20 @@ async fn page(
         );
         let actions = format!(
             include_str!("../../../web/members/actions.html"),
+            project_actions = if group {
+                String::new()
+            } else {
+                format!(
+                    include_str!("../../../web/members/project_actions.html"),
+                    id = source.id,
+                    name = name,
+                    label = text("Invite a group", "Пригласить группу"),
+                    roles = escape(&source.roles(0).to_string()),
+                    path = escape(&source.path),
+                    invalid = json!(ancestors),
+                    root = root,
+                )
+            },
             kind = kind,
             label = text("Invite members", "Пригласить участников")
         );

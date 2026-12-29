@@ -171,3 +171,109 @@ fn exercise(base: &str, owner: &NamedTempFile, peer: &NamedTempFile, project: &V
     );
     verify(owner, &[(&commit, "CLOSES"), (&mention, "CLOSES")]);
 }
+
+#[test]
+#[ignore = "requires PostgreSQL, Git and curl or a disposable CE with two users"]
+fn explicit_sidebar_links_control_which_issue_closes_on_merge() {
+    with_project(
+        json!({"visibility":"public","default_branch":"main","initialize_with_readme":true}),
+        |base, owner, peer, project| {
+            let path = format!("/api/v4/projects/{}", project["id"]);
+            let create = |suffix: &str, body| {
+                api(
+                    base,
+                    &format!("{path}/{suffix}"),
+                    owner,
+                    "POST",
+                    Some(body),
+                    201,
+                )
+            };
+            let [close, related, removed] = ["Closing", "Related", "Detached"]
+                .map(|title| create("issues", json!({"title":title})));
+            create(
+                "repository/commits",
+                json!({
+                    "branch":"link","start_branch":"main","commit_message":"Connect the work items",
+                    "actions":[{"action":"create","file_path":"task.txt","content":"Review"}]
+                }),
+            );
+            let mr = create(
+                "merge_requests",
+                json!({"source_branch":"link","target_branch":"main","title":"Review links"}),
+            );
+            let target =
+                json!({"projectPath":project["path_with_namespace"],"iid":mr["iid"].to_string()});
+            let mutate = |actor: &NamedTempFile, query: &str, input: Value| {
+                api(
+                    base,
+                    "/api/graphql",
+                    actor,
+                    "POST",
+                    Some(json!({"query":query,"variables":{"input":input}})),
+                    200,
+                )
+            };
+            let add = "mutation($input:MergeRequestCreateWorkItemRelationsInput!){mergeRequestCreateWorkItemRelations(input:$input){errors workItemRelations{id linkType fromMrDescription workItem{id}}}}";
+            let remove = "mutation($input:MergeRequestDestroyWorkItemRelationsInput!){mergeRequestDestroyWorkItemRelations(input:$input){errors removedRelationIds}}";
+            let mut input = target.clone();
+            let gid = |issue: &Value| format!("gid://gitlab/WorkItem/{}", issue["id"]);
+            input["workItemIds"] = json!([gid(&close), gid(&removed)]);
+            input["linkType"] = json!("CLOSES");
+            let denied = mutate(peer, add, input.clone());
+            assert!(
+                denied["errors"].is_array()
+                    || denied["data"]["mergeRequestCreateWorkItemRelations"]["errors"][0]
+                        .is_string()
+            );
+            let added = mutate(owner, add, input.clone());
+            let rows = &added["data"]["mergeRequestCreateWorkItemRelations"]["workItemRelations"];
+            assert_eq!(rows[0]["fromMrDescription"], false);
+            let detached = rows
+                .as_array()
+                .and_then(|nodes| nodes.iter().find(|r| r["workItem"]["id"] == gid(&removed)));
+            let detached_id = detached.map(|row| &row["id"]);
+            assert!(detached_id.is_some_and(Value::is_string));
+            let mut deletion = target;
+            deletion["ids"] = json!([detached_id]);
+            let deleted = mutate(owner, remove, deletion.clone());
+            assert_eq!(
+                deleted["data"]["mergeRequestDestroyWorkItemRelations"]["removedRelationIds"],
+                deletion["ids"]
+            );
+            input["workItemIds"] = json!([gid(&related)]);
+            input["linkType"] = json!("RELATED");
+            let linked = mutate(owner, add, input);
+            assert_eq!(
+                linked["data"]["mergeRequestCreateWorkItemRelations"]["workItemRelations"][0]["linkType"],
+                "RELATED"
+            );
+            let review_path = format!("{path}/merge_requests/{}", mr["iid"]);
+            let get = |url: &str| api(base, url, owner, "GET", None, 200);
+            let closings = get(&format!("{review_path}/closes_issues"));
+            assert_eq!(closings.as_array().map(Vec::len), Some(1));
+            assert_eq!(closings[0]["id"], close["id"]);
+            wait_for(60, "a mergeable branch", || {
+                let state = get(&review_path);
+                (state["merge_status"] == "can_be_merged"
+                    || state["detailed_merge_status"] == "mergeable")
+                    .then_some(())
+            });
+            api(
+                base,
+                &format!("{review_path}/merge"),
+                owner,
+                "PUT",
+                Some(json!({})),
+                200,
+            );
+            let state =
+                |issue: &Value| get(&format!("{path}/issues/{}", issue["iid"]))["state"].clone();
+            wait_for(60, "closure of the linked issue", || {
+                (state(&close) == "closed").then_some(())
+            });
+            assert_eq!(state(&related), "opened");
+            assert_eq!(state(&removed), "opened");
+        },
+    );
+}

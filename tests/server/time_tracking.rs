@@ -61,7 +61,7 @@ fn issue_and_merge_request_time_tracking_matches_the_sidebar() {
         &format!("{scope}/repository/files/example"),
         json!({"branch":"sample","content":"Sample","commit_message":"Add sample"}),
     );
-    post(
+    let review = post(
         &format!("{scope}/merge_requests"),
         json!({"title":"Review","source_branch":"sample","target_branch":"main"}),
     );
@@ -199,6 +199,48 @@ fn issue_and_merge_request_time_tracking_matches_the_sidebar() {
         assert_eq!(reset["timelogs"]["count"], 3);
         assert_eq!(reset["timelogs"]["nodes"][0]["timeSpent"], -4500);
     }
+
+    let mutate = |actor: &str, query: &str, input: Value| {
+        api(
+            actor,
+            "/api/graphql",
+            Some(json!({"query":query,"variables":{"input":input}})),
+            200,
+        )
+    };
+    let estimate = "mutation($input:MergeRequestUpdateInput!){mergeRequestUpdate(input:$input){errors mergeRequest{id timeEstimate humanTimeEstimate}}}";
+    let input = json!({"projectPath":"owner/timing","iid":"1","timeEstimate":"1h 30m"});
+    assert!(!mutate(&reporter, estimate, input.clone())["errors"].is_null());
+    let saved = mutate(&dev, estimate, input);
+    assert_eq!(
+        saved["data"]["mergeRequestUpdate"]["mergeRequest"]["timeEstimate"],
+        5400
+    );
+    let create = "mutation($input:TimelogCreateInput!){timelogCreate(input:$input){errors timelog{id summary timeSpent spentAt issue{id} mergeRequest{id totalTimeSpent}}}}";
+    let mut input = json!({"issuableId":format!("gid://gitlab/MergeRequest/{}",review["id"]),
+        "timeSpent":"30m","summary":"Review changes","spentAt":"2025-06-12T14:00:00Z"});
+    assert!(!mutate(&reporter, create, input.clone())["errors"].is_null());
+    let saved = mutate(&owner, create, input.clone());
+    let log = &saved["data"]["timelogCreate"]["timelog"];
+    assert_eq!(log["mergeRequest"]["totalTimeSpent"], 1800);
+    assert_eq!(log["summary"], "Review changes");
+    assert!(log["issue"].is_null());
+    assert_eq!(log["spentAt"], "2025-06-12T14:00:00Z");
+    input["timeSpent"] = json!("-31m");
+    let invalid = mutate(&dev, create, input);
+    assert!(invalid["data"]["timelogCreate"]["errors"][0].is_string());
+    let delete = "mutation($input:TimelogDeleteInput!){timelogDelete(input:$input){errors timelog{id mergeRequest{id totalTimeSpent}}}}";
+    let input = json!({"id":log["id"]});
+    assert!(!mutate(&dev, delete, input.clone())["errors"].is_null());
+    let stats = format!("{scope}/merge_requests/1/time_stats");
+    assert_eq!(api(&owner, &stats, None, 200)["total_time_spent"], 1800);
+    let deleted = mutate(&owner, delete, input.clone());
+    assert_eq!(
+        deleted["data"]["timelogDelete"]["timelog"]["mergeRequest"]["totalTimeSpent"],
+        0
+    );
+    assert!(!mutate(&owner, delete, input)["errors"].is_null());
+    assert_eq!(api(&owner, &stats, None, 200)["total_time_spent"], 0);
 }
 
 #[test]

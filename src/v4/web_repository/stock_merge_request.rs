@@ -45,6 +45,7 @@ pub(crate) enum Read {
     Commits,
     CommitData,
     Pipelines,
+    Reports,
     Data,
     Widget,
     CachedWidget,
@@ -88,6 +89,7 @@ pub(crate) fn read_action(reference: &str) -> Option<(i64, Read)> {
             "commits" => Read::Commits,
             "commits.json" => Read::CommitData,
             "pipelines" => Read::Pipelines,
+            "reports" => Read::Reports,
             "widget.json" => Read::Widget,
             "cached_widget.json" => Read::CachedWidget,
             "discussions.json" => Read::Discussions,
@@ -734,6 +736,9 @@ impl View {
         let show_pipelines = ci_visibility::stored(&app.db, &self.project)
             .await?
             .is_none_or(|settings| settings.builds_access_level != ci_visibility::Level::Disabled);
+        if active_action == "reports" && !show_pipelines {
+            return Err(missing());
+        }
         let pipeline_count = if show_pipelines {
             let projects = crate::v4::merge_requests::pipeline_projects(
                 app,
@@ -777,6 +782,14 @@ impl View {
                 json!(pipeline_count),
             ),
             (
+                "reports",
+                "reports",
+                "Reports",
+                format!("{path}/reports"),
+                "js-reports-tab-count",
+                json!("-"),
+            ),
+            (
                 "diffs",
                 "diffs",
                 "Changes",
@@ -787,7 +800,7 @@ impl View {
         ];
         let visible_tabs = candidate_tabs
             .iter()
-            .filter(|(tab, ..)| show_pipelines || *tab != "pipelines");
+            .filter(|(tab, ..)| show_pipelines || !matches!(*tab, "pipelines" | "reports"));
         let tabs_data = visible_tabs
             .clone()
             .map(|(_, action, label, href, _, count)| json!([action, label, href, count]))
@@ -802,7 +815,7 @@ impl View {
         let tabs = visible_tabs.map(|(tab, action, label, href, class, count)| {
             let active = if *action == active_action { " active" } else { "" };
             let current = if *action == active_action { r#" aria-current="page""# } else { "" };
-            let toggle = if matches!(*action,"show"|"commits") || native_changes && *action == "diffs" || native_pipelines && *action == "pipelines" {
+            let toggle = if matches!(*action,"show"|"commits"|"reports") || native_changes && *action == "diffs" || native_pipelines && *action == "pipelines" {
                 r#" data-toggle="tabvue""#
             } else {
                 ""
@@ -864,6 +877,7 @@ impl View {
             "endpoint":format!("{path}.json?serializer=sidebar_extras"),
             "editable":can_assign.to_string(),"currentUser":current_user,"rootPath":"/","fullPath":self.project_path,
             "iid":iid,"id":review_id,"issuableType":"merge_request",
+            "canCreateTimelogs":can_assign,"timeTrackingLimitToHours":false,
         })
         .to_string()
         .replace('<', "\\u003c");
@@ -993,6 +1007,8 @@ impl View {
                 <div class="js-sidebar-labels-widget-root" data-allow-label-create="false" data-allow-scoped-labels="false" data-can-edit="{can_assign}" data-iid="{iid}"
                      data-issuable-type="merge_request" data-labels-manage-path="/{project_path}/-/labels" data-project-issues-path="/{project_path}/-/merge_requests" data-project-path="{project_path}"></div>
                 <div class="block milestone" data-testid="sidebar-milestones"><div class="js-sidebar-milestone-widget-root" data-can-edit="{can_assign}" data-project-path="{project_path}" data-iid="{iid}"></div></div>
+                <div class="block related-work-items" data-testid="related-work-items-container"><div class="js-sidebar-related-work-items-root"></div></div>
+                <div class="js-sidebar-time-tracking-root block"></div>
                 <div class="js-sidebar-participants-widget-root"></div>
               </div>
             </div>
@@ -1001,6 +1017,7 @@ impl View {
       </div>
       <div id="commits" class="tab-pane commits{commits_active}"></div>
       <div id="pipelines" class="tab-pane pipelines{pipelines_active}">{pipelines}</div>
+      {reports}
       <div id="diffs" class="tab-pane diffs{changes_active}">{changes}</div>
     </div>
     <div class="mr-loading-status"><div class="loading hide" role="status" aria-label="Loading"></div></div>
@@ -1032,6 +1049,20 @@ impl View {
             },
             pipelines = if native_pipelines {
                 pipelines::mount(self)
+            } else {
+                String::new()
+            },
+            reports = if show_pipelines {
+                let active = if active_action == "reports" {
+                    " active"
+                } else {
+                    ""
+                };
+                format!(
+                    r#"<div id="reports" class="tab-pane reports{active}"><div id="js-reports-tab" data-base-path="{}/reports" data-project-path="{}" data-iid="{iid}"></div></div>"#,
+                    escape(&path),
+                    escape(&self.project_path)
+                )
             } else {
                 String::new()
             },
@@ -1108,6 +1139,7 @@ pub(crate) async fn route(
         Read::Overview => view.overview(app, headers, "show", uri).await,
         Read::Commits => view.overview(app, headers, "commits", uri).await,
         Read::Pipelines => view.overview(app, headers, "pipelines", uri).await,
+        Read::Reports => view.overview(app, headers, "reports", uri).await,
         Read::CommitData => crate::v4::json::response(&view.commits(app, uri).await?),
         Read::Discussions => view.discussions(app, uri).await,
         Read::Data => crate::v4::json::response(&view.data(app, uri).await?),

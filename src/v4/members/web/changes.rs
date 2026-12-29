@@ -23,12 +23,14 @@ use serde::Deserialize;
 pub(super) struct Edit {
     project_member: Option<Patch>,
     group_member: Option<Patch>,
+    group_link: Option<Patch>,
     access_level: Option<i32>,
     member_role_id: Option<i64>,
 }
 
 #[derive(Deserialize)]
 struct Patch {
+    #[serde(alias = "group_access")]
     access_level: Option<i32>,
     expires_at: Option<String>,
     member_role_id: Option<i64>,
@@ -60,13 +62,19 @@ pub(super) async fn update(
     Json(edit): Json<Edit>,
 ) -> WebResult<StatusCode> {
     // The drawer sends a flat role. The table sends a nested patch.
-    let patch = match (route.0.as_str(), edit.project_member, edit.group_member) {
-        (_, None, None) => Patch {
+    let patch = match (
+        route.0.as_str(),
+        edit.project_member,
+        edit.group_member,
+        edit.group_link,
+    ) {
+        (_, None, None, None) => Patch {
             access_level: edit.access_level,
             expires_at: None,
             member_role_id: edit.member_role_id,
         },
-        ("project", Some(patch), None) | ("group", None, Some(patch)) => patch,
+        ("project", None, None, Some(patch)) if route.2.starts_with("link-") => patch,
+        ("project", Some(patch), None, None) | ("group", None, Some(patch), None) => patch,
         _ => return Err(bad_request("Invalid member update")),
     };
     if patch.member_role_id.is_some()
@@ -144,6 +152,16 @@ async fn apply(
     }
     if let Some(project) = source.project {
         crate::v4::lifecycle::writable(&mut tx, project).await?;
+        if let Some(link) = user.strip_prefix("link-") {
+            let link = link.parse::<i64>().map_err(|_| missing())?;
+            let change = match action {
+                Action::Update { role, expiry } => Some((role, expiry)),
+                Action::Remove { .. } => None,
+            };
+            crate::v4::project_shares::change_link(&mut tx, &actor, id, link, change).await?;
+            tx.commit().await.map_err(internal)?;
+            return Ok(source.page());
+        }
     }
     if let Some(invite) = user.strip_prefix("invite-") {
         let invite = invite.parse::<i64>().map_err(|_| missing())?;

@@ -460,8 +460,13 @@ impl Fields<'_> {
             draft = checked(row.is_some_and(|r| r.draft)),
             remove = if self.fork {
                 r#" disabled="disabled""#
+            } else if let Some(row) = row {
+                checked(row.remove_source_branch)
             } else {
-                checked(row.is_none_or(|r| r.remove_source_branch))
+                checked(
+                    crate::v4::project_settings::remove_source_by_default(app, self.project)
+                        .await?,
+                )
             },
             squash_disabled = if matches!(
                 self.project.squash_option,

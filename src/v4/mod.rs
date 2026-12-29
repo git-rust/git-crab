@@ -359,7 +359,9 @@ pub fn routes(app: App) -> Router<App> {
             get(profiles::get).put(admin_accounts::update_user),
         )
         .route("/users/{id}/avatar", get(profiles::avatar))
+        .route("/projects/{id}/avatar", get(project_settings::avatar))
         .route("/projects", get(projects).post(project_creation::create))
+        .route("/projects.json", get(projects))
         .route(
             "/projects/{id}/labels",
             get(labels::list)
@@ -372,6 +374,10 @@ pub fn routes(app: App) -> Router<App> {
             get(labels::get).put(labels::edit).delete(labels::delete),
         )
         .route("/projects/{id}/users", get(profiles::project_users))
+        .route(
+            "/projects/{id}/import_project_members/{source}",
+            axum::routing::post(members::import),
+        )
         .route(
             "/projects/{id}/members",
             get(members::list)
@@ -962,6 +968,7 @@ impl Page {
 #[derive(Clone, sqlx::FromRow)]
 struct Project {
     visibility: String,
+    has_avatar: bool,
     code_visible: bool,
     id: Uuid,
     api_id: i64,
@@ -985,6 +992,7 @@ struct Project {
 }
 
 const PROJECT_FIELDS: &str = "p.visibility,p.id,p.api_id,p.owner,p.name,p.default_branch,p.role,p.display_name,p.description,
+    EXISTS(SELECT FROM project_avatars a WHERE a.project_id=p.id) AS has_avatar,
     forge_repository_code_readable(p.id,p.actor) AS code_visible,
     p.require_resolved_discussions,p.squash_option,p.merge_method,p.namespace_id,p.direct_level,p.group_level,n.kind AS namespace_kind,
     n.name AS namespace_name,n.path AS namespace_path,n.parent_id AS namespace_parent_id,
@@ -1018,6 +1026,11 @@ fn project_page_sql(filter: &str, sort: &str, limit: &str) -> String {
 }
 
 impl Project {
+    fn avatar_path(&self) -> Option<String> {
+        self.has_avatar
+            .then(|| format!("/api/v4/projects/{}/avatar", self.api_id))
+    }
+
     fn code_visible(&self) -> bool {
         self.code_visible
     }
@@ -1349,6 +1362,10 @@ struct ProjectQuery {
     pagination: Pagination,
     search: Option<String>,
     #[serde(default, deserialize_with = "boolean")]
+    membership: bool,
+    #[serde(default, deserialize_with = "boolean")]
+    active: bool,
+    #[serde(default, deserialize_with = "boolean")]
     owned: bool,
     #[serde(default, deserialize_with = "boolean")]
     simple: bool,
@@ -1382,6 +1399,11 @@ async fn projects(
     let page = q.pagination.validate()?;
     let sort = q.order()?;
     let filter = "FROM forge_visible_projects($1) p WHERE (NOT $2 OR p.role='owner')
+                AND (NOT $6 OR p.direct_level IS NOT NULL OR p.group_level IS NOT NULL)
+                AND (NOT $7 OR EXISTS(SELECT FROM projects active WHERE active.id=p.id
+                    AND NOT active.archived AND active.deletion_marked_at IS NULL
+                    AND NOT forge_group_pending_deletion(active.namespace_id)
+                    AND NOT forge_group_archived(active.namespace_id)))
                 AND (NOT $4 OR EXISTS(SELECT FROM project_stars s WHERE s.project_id=p.id AND s.username=$1))
                 AND ($5::text IS NULL OR EXISTS(SELECT FROM projects source WHERE source.id=p.id AND $5=ANY(source.topics)))
                 AND ($3='' OR strpos(lower(p.name),lower($3))>0 OR strpos(lower(p.display_name),lower($3))>0)";
@@ -1399,16 +1421,20 @@ async fn projects(
         .bind(search)
         .bind(q.starred)
         .bind(q.topic.as_deref())
+        .bind(q.membership)
+        .bind(q.active)
         .fetch_one(&mut *tx)
         .await
         .map_err(internal)?;
-    let query = project_page_sql(filter, sort, "LIMIT $6 OFFSET $7");
+    let query = project_page_sql(filter, sort, "LIMIT $8 OFFSET $9");
     let projects: Vec<Project> = sqlx::query_as(&query)
         .bind(&actor)
         .bind(owned)
         .bind(search)
         .bind(q.starred)
         .bind(q.topic.as_deref())
+        .bind(q.membership)
+        .bind(q.active)
         .bind(i64::from(page.size))
         .bind(page.offset() as i64)
         .fetch_all(&mut *tx)

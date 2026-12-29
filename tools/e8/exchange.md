@@ -83,7 +83,7 @@ Versions 321 through 386 still fail the candidate check. The 387 check
 requires the exact migration tree and the restored database must match all
 336 recorded digests. A passing candidate check only admits the synthetic
 fixture to testing. It does not establish that either transfer works.
-The current build has 343 migrations through 395, with 393 absent.
+The current build has 346 migrations through 398, with 393 absent.
 It cannot complete the exchange.
 
 The [original migration 320 build](https://github.com/git-rust/git-crab/commit/a71ff5052bbda0a63fd10941b22b51a9fdffa3ce)

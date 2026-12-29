@@ -1,4 +1,5 @@
 pub(super) mod duration;
+pub(super) mod mutations;
 pub(in crate::v4) mod rest;
 
 use super::{
@@ -78,7 +79,10 @@ struct TimelogPermissions {
 }
 
 #[derive(SimpleObject)]
+#[graphql(complex)]
 pub(super) struct Timelog {
+    #[graphql(skip)]
+    target: Target,
     id: ID,
     time_spent: i32,
     user: PipelineUser,
@@ -227,6 +231,7 @@ impl Tracking {
         {
             let delete = writable && (self.maintainer || request.actor == username);
             let log = Timelog {
+                target: self.target,
                 id: ID(format!("gid://gitlab/Timelog/{id}")),
                 time_spent,
                 spent_at: Some(Time(at, SecondsFormat::Secs)),

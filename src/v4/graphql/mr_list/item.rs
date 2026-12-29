@@ -28,7 +28,7 @@ use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use std::sync::Arc;
 use tokio::sync::OnceCell;
 
-mod relations;
+pub(in crate::v4::graphql) mod relations;
 
 #[derive(SimpleObject)]
 struct MergeRequestAssigneeConnection {

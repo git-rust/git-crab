@@ -414,9 +414,16 @@ pub(super) async fn create(
     Ok((StatusCode::CREATED, Json(detail)))
 }
 
+pub(super) enum AvatarChange {
+    Set(crate::profile_settings::Avatar),
+    Remove,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct MergeSettings {
+    #[serde(skip)]
+    pub(super) avatar: Option<AvatarChange>,
     name: Option<String>,
     path: Option<String>,
     #[serde(default, deserialize_with = "super::present")]
@@ -774,6 +781,28 @@ pub(super) async fn change(
     let Some((description, repository, builds, merge_requests)) = updated else {
         return Err(super::issues::forbidden().into());
     };
+    match input.avatar {
+        Some(AvatarChange::Set(image)) => {
+            sqlx::query(
+                "INSERT INTO project_avatars(project_id,content_type,content) VALUES ($1,$2,$3)
+                 ON CONFLICT (project_id) DO UPDATE SET content_type=EXCLUDED.content_type,content=EXCLUDED.content",
+            )
+            .bind(project.id)
+            .bind(image.content_type)
+            .bind(image.content.as_ref())
+            .execute(&mut *tx)
+            .await
+            .map_err(internal)?;
+        }
+        Some(AvatarChange::Remove) => {
+            sqlx::query("DELETE FROM project_avatars WHERE project_id=$1")
+                .bind(project.id)
+                .execute(&mut *tx)
+                .await
+                .map_err(internal)?;
+        }
+        None => {}
+    }
     if input.shared_runners_enabled == Some(true) {
         shared_runners::validate_project_enable(&mut tx, project.id).await?;
     }
