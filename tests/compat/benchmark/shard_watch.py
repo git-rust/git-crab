@@ -153,6 +153,19 @@ def verify(out, run, scope, profile, bindings, *, parallel, trusted, status_sha2
     return expected
 
 
+def diagnostics(plan, bindings, missing):
+    result = []
+    for wave, jobs in enumerate(plan["waves"], 1):
+        for job in jobs:
+            key = job["case_id"]
+            if key in missing:
+                count = len(job["legs"]) * len(job["steps"]) * len(ledger.SIDES) * job["attempts"]
+                needed = missing.intersection(bindings[key]["needs"])
+                result.append(dict(wave=wave, case=publication.alias(key), expected_observations=count,
+                                   missing_prerequisites=sorted(map(publication.alias, needed))))
+    return result
+
+
 def collect(out, run, scope, profile, bindings, *, parallel, trusted):
     plan = schedule(out, run, scope, profile, bindings, parallel, trusted)
     out.mkdir(mode=0o700)
@@ -182,6 +195,9 @@ def collect(out, run, scope, profile, bindings, *, parallel, trusted):
         status["state"] = "interrupted"
         raise
     finally:
+        if status["state"] != "collected":
+            missing = {key for key in bindings if publication.alias(key) + ".json" not in status["deliveries"]}
+            status["unaccepted"] = diagnostics(plan, bindings, missing)
         publish(out, "status.json", status)
     return status
 

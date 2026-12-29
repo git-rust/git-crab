@@ -473,3 +473,50 @@ class ShardRetention(unittest.TestCase):
         first.unlink()
         result = self.execute(args, 1, receipt=receipt)
         self.assertEqual(result["missing"][0]["case"], first.stem)
+
+    def test_omitting_both_pins_cannot_issue_an_unwatched_index_for_a_spool(self):
+        args = self.collect()
+        plain = {k: v for k, v in args.items() if not k.startswith("collector_")}
+        self.execute(plain, 2)
+        self.assertFalse(args["out"].exists())
+
+    def test_late_complete_delivery_after_stop_cannot_issue_a_plain_report(self):
+        for marker in ("status.json", "wave-1.json", "wave-2.json"):
+            with self.subTest(marker=marker):
+                args = self.prepare()
+                (args["incoming"].parent / marker).write_bytes(b"{}")
+                self.execute(args, 2)
+                self.assertFalse(args["out"].exists())
+
+    def test_check_the_resolved_spool_even_through_an_indirect_parent(self):
+        args = self.collect()
+        plain = {k: v for k, v in args.items() if not k.startswith("collector_")}
+        alias = args["incoming"].parent.parent / "alias"
+        alias.symlink_to(args["incoming"].parent, target_is_directory=True)
+        plain["incoming"] = alias / "incoming"
+        self.execute(plain, 2)
+        self.assertFalse(args["out"].exists())
+
+    def test_new_ticket_or_changed_input_during_standalone_rebuild(self):
+        original = tool.retain
+        for change in ("ticket", "rewrite", "extra", "gone"):
+            with self.subTest(change=change):
+                args = self.prepare()
+
+                def replace(*a, **kw):
+                    result = original(*a, **kw)
+                    incoming = args["incoming"]
+                    first = next(incoming.iterdir())
+                    if change == "ticket":
+                        (incoming.parent/"wave-1.json").write_bytes(b"{}")
+                    elif change == "rewrite":
+                        first.write_bytes(first.read_bytes()+b" ")
+                    elif change == "extra":
+                        (incoming/"extra").write_bytes(b"{}")
+                    else:
+                        first.unlink()
+                    return result
+
+                with patch.object(tool, "retain", side_effect=replace):
+                    self.execute(args, 2)
+                self.assertFalse(args["out"].exists())
