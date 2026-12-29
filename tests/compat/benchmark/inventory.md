@@ -33,6 +33,9 @@ For the optional W01/T01 profile, [bind the six inherited Developer
 examples](qa_review.md) using the pinned local reports. Each binding is
 a draft for review and leaves all six legs blocked.
 
+For a separate file-level review, [link single-example QA files](qa_source_links.md)
+to their required T01 IDs without changing any bindings.
+
 ## Route CE source declarations
 
 Declarations inherit the driver of their source file. REST API and controller methods use T02.
