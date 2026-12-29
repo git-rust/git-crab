@@ -69,6 +69,27 @@ class JoinedStartup(unittest.TestCase):
         run = ledger.decode((self.args["ledger"] / "run.json").read_bytes())
         self.args.update(test_reproduce.series(run, self.bundle.home, 10, count=400))
 
+    def test_one_archive_read_per_independent_rebuild(self):
+        with patch.object(schema_receiver, "evidence", wraps=schema_receiver.evidence) as read:
+            summary = self.bundle.command()
+            read.assert_called_once_with(self.d02, self.d03, self.args["startup_receipt"])
+            read.reset_mock()
+            self.assertEqual(self.bundle.command("verify"), summary)
+            read.assert_called_once_with(self.d02, self.d03, self.args["startup_receipt"])
+
+    def test_publisher_projects_only_verified_public_fields(self):
+        checked = schema_receiver.check
+
+        def extended(pins):
+            return dict(checked(pins), private_label="internal-host.invalid")
+
+        with patch.object(schema_receiver, "check", side_effect=extended):
+            startup = self.bundle.command()["startup"]
+        self.assertEqual(set(startup), {"receipt", "outcome", "sqlx_rows", "project_id_guard_refusal",
+                                       "phase_b", "behavioral_passes", "profile", "driver", "attempts",
+                                       "blocked", "ready"})
+        self.assertNotIn(b"internal-host.invalid", ledger.encode(startup))
+
     def test_refusal_prevents_a_complete_bundle_without_transferring_the_native_read(self):
         self.add_serial()
         summary = self.bundle.command()

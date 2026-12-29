@@ -8,17 +8,6 @@ import schema_receiver
 import snapshot
 
 
-def interval(record):
-    elapsed, read = record["startup_ns"], record["first_read_ns"]
-    ledger.require(type(elapsed) is int and 0 < elapsed < 2**63, "invalid monotonic interval")
-    if record["state"] == "ready_empty_list":
-        ledger.require("exit" not in record and "failure" not in record
-                       and type(read) is int and 0 < read <= elapsed, "inconsistent read interval")
-    else:
-        ledger.require(record["state"] == "exited" and read is None, "unexpected read")
-    return dict(target=record["target"], state=record["state"], startup_ns=elapsed, empty_list_read_ns=read)
-
-
 def rebuild(args):
     inputs = (args.startup_ce_source, args.startup_d02, args.startup_d03, args.startup_receipt)
     if all(value is None for value in inputs):
@@ -30,13 +19,9 @@ def rebuild(args):
         checked = schema_receiver.check(pins)
     except (snapshot.CheckpointError, subprocess.SubprocessError) as error:
         raise ValueError("unavailable pinned sources") from error
-    # The verifier omits timings. Bind the second read to the same five-file receipt.
-    raw = schema_receiver.evidence(pins.d02, pins.d03, pins.receipt)
-    report = ledger.decode(raw["direct_b.json"])
-    attempts = [interval(item) for item in (report["control"], *report["attempts"])]
-    fields = ("receipt", "outcome", "sqlx_rows", "project_id_guard_refusal", "phase_b", "behavioral_passes")
-    return dict({key: checked[key] for key in fields}, profile=report["profile"], driver=report["metadata"]["driver"],
-                attempts=attempts, blocked=len(report["blocked"]), ready=checked["exit"] == 0)
+    fields = ("receipt", "outcome", "sqlx_rows", "project_id_guard_refusal", "phase_b", "behavioral_passes",
+              "profile", "driver", "attempts", "blocked", "ready")
+    return {key: checked[key] for key in fields}
 
 
 def table(summary):
