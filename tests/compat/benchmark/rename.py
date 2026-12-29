@@ -182,6 +182,7 @@ class Journey:
             data=dict(namespace=self.tracked[d.TARGET]),
             discard=True,
         )
+        return None
 
     def rename(self):
         self.prefix = "handoff"
