@@ -38,6 +38,38 @@ class Restore(unittest.TestCase):
         with self.assertRaises(ValueError):
             restore.layers(self.root)
 
+    def test_equal_bytes_in_a_shared_git_object_cannot_replay_a_receipt(self):
+        blob = self.tree / "private.git/objects/10/abc"
+        blob.parent.mkdir(parents=True)
+        blob.write_bytes(b"fixture")
+        original = restore.layers(self.root)
+        with tempfile.TemporaryDirectory(dir=self.root.parent) as tmp:
+            (Path(tmp)/"source-object").hardlink_to(blob)
+            with self.assertRaisesRegex(ValueError, "shared file"):
+                restore.layers(self.root)
+        self.assertEqual(restore.layers(self.root), original)
+
+    def test_external_object_lookup_is_rejected_before_dump(self):
+        info = self.tree / "private.git/objects/info"
+        info.mkdir(parents=True)
+        for path in (info/"alternates", info/"http-alternates", self.tree/"private.git/commondir"):
+            path.write_text("/outside-source\n")
+            with (self.subTest(path=path.name), tempfile.TemporaryDirectory() as dest,
+                  patch.object(restore, "check_origin"), patch.object(restore.snapshot, "invoke") as dump):
+                with self.assertRaisesRegex(ValueError, "Git"):
+                    restore.save(self.root, {}, Path(dest), None, dict(system="private"))
+                dump.assert_not_called()
+            path.unlink()
+
+    def test_extra_archive_layers_and_nonempty_capture_destination_are_refused(self):
+        (self.root/"stale").write_bytes(b"other")
+        with self.assertRaisesRegex(ValueError, "layers"):
+            restore.layers(self.root)
+        with patch.object(restore.snapshot, "invoke") as dump, self.assertRaisesRegex(ValueError, "fresh"):
+            restore.save(self.root, {}, self.root, None, {})
+        dump.assert_not_called()
+        self.assertEqual(self.db.read_bytes(), b"fake")
+
     def test_wrong_dump_or_mutable_dump(self):
         stamp = restore.layers(self.root)
         self.db.chmod(0o600)
@@ -146,12 +178,79 @@ class Restore(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "volume"):
                     restore.check_origin(origin, self.root, {}, "first")
 
+    def offline(self):
+        volume = dict(system=restore.ledger.digest(b"cluster"), repositories=restore.local.identity(self.tree))
+        self.enterContext(patch.object(restore, "storage", return_value=volume))
+        pg = self.enterContext(patch.object(restore.admin_local, "pg"))
+        pg.side_effect = [b"t|0", b"", b"cluster", b"f|0", b"cluster", b"f|0", b""]
+        rejected = SimpleNamespace(returncode=2, stderr=b'database "postgres" is not currently accepting connections')
+        invoke = self.enterContext(patch.object(restore.snapshot, "invoke", return_value=rejected))
+        return restore.offline_source(self.root, dict(PGDATABASE="postgres"), volume), pg, invoke
+
+    def test_source_is_parked_until_the_restarted_copy_stops(self):
+        barrier, pg, probe = self.offline()
+        with barrier as proof:
+            self.assertFalse(self.tree.exists())
+            self.assertEqual(set(proof), {"before_restore"})
+        self.assertEqual(proof["before_restore"], proof["after_restart"])
+        self.assertTrue(self.tree.is_dir())
+        self.assertEqual(probe.call_count, 2)
+        self.assertEqual(pg.call_args.args[1], "ALTER DATABASE postgres ALLOW_CONNECTIONS true")
+
+    def test_interrupted_receiver_reopens_only_the_original(self):
+        barrier, pg, _ = self.offline()
+        identity = restore.local.identity(self.tree)
+        receiver = Mock(side_effect=KeyboardInterrupt)
+        with self.assertRaises(KeyboardInterrupt), barrier as proof:
+            receiver(proof)
+        receiver.assert_called_once_with(proof)
+        self.assertEqual(set(proof), {"before_restore"})
+        self.assertEqual(restore.local.identity(self.tree), identity)
+        self.assertEqual(pg.call_args.args[1], "ALTER DATABASE postgres ALLOW_CONNECTIONS true")
+
+    def test_live_connection_or_non_specific_psql_failure_blocks_the_receiver(self):
+        for count, denial in ((b"f|1", b""), (b"f|0", b"server unavailable")):
+            barrier, pg, probe = self.offline()
+            pg.side_effect = [b"t|0", b"", b"cluster", count, b""]
+            probe.return_value.stderr = denial
+            with self.subTest(count=count), self.assertRaises(ValueError), barrier:
+                self.fail("receiver started")
+            self.assertTrue(self.tree.is_dir())
+            self.assertEqual(pg.call_args.args[1], "ALTER DATABASE postgres ALLOW_CONNECTIONS true")
+
+    def test_source_path_reuse_cannot_overwrite_another_directory(self):
+        barrier, pg, _ = self.offline()
+        with self.assertRaisesRegex(ValueError, "cannot reopen"), barrier:
+            self.tree.mkdir()
+            (self.tree/"other").write_bytes(b"separate")
+        self.assertEqual((self.tree/"other").read_bytes(), b"separate")
+        self.assertTrue((self.root/"parked-repos/private.git/HEAD").exists())
+        self.assertEqual(pg.call_args.args[1], "ALTER DATABASE postgres ALLOW_CONNECTIONS true")
+
+    @staticmethod
+    def isolated(before):
+        return {phase: dict(system=before[restore.TARGET]["system"], clients=0, login="denied", repositories="parked")
+                for phase in ("before_restore", "after_restart")}
+
     def result(self):
         before = self.samples()
         after = deepcopy(before)
         after[restore.TARGET]["system"] = "e"*64
         changes = restore.transitions(before[restore.TARGET]["system"], after[restore.TARGET]["system"])
-        return restore.report(35, "small", "b"*64, "a"*64, before, after, changes)
+        return restore.report(35, "small", "b"*64, "a"*64, before, after, changes, isolation=self.isolated(before))
+
+    def test_older_reports_and_rehashed_source_availability_cannot_prove_isolation(self):
+        result = self.result()
+        for version in (2, 3, 4, 5):
+            with self.assertRaisesRegex(restore.HistoricalReport, "collect a new report"):
+                restore.replay(result | dict(format_version=version), 35, "small", "b"*64)
+        for phase in result["source_isolation"]:
+            for key, value in (("clients", False), ("clients", 1), ("login", "unknown"),
+                               ("repositories", "available"), ("system", result["after"][restore.TARGET]["system"])):
+                altered = deepcopy(result)
+                altered["source_isolation"][phase][key] = value
+                with self.subTest(phase=phase, key=key), self.assertRaisesRegex(ValueError, "isolation"):
+                    restore.replay(altered, 35, "small", "b"*64)
 
     def test_direct_and_inherited_rights_are_removed_separately(self):
         rows = self.result()["transitions"]
@@ -180,7 +279,7 @@ class Restore(unittest.TestCase):
 
     def test_full_membership_matrix_tracks_each_revocation_and_restart(self):
         result = self.result()
-        self.assertEqual(result["format_version"], 4)
+        self.assertEqual(result["format_version"], 6)
         for phase, row in result["transitions"].items():
             direct = {"guest": 10, "maintainer": 40}
             if phase in ("written", "restored", "restored_restart"):
@@ -321,7 +420,7 @@ class Restore(unittest.TestCase):
         after = deepcopy(before)
         after["0.candidate"]["system"] = "e"*64
         changes = restore.transitions(before[restore.TARGET]["system"], after[restore.TARGET]["system"])
-        result = restore.report(35, "small", "b"*64, "a"*64, before, after, changes)
+        result = restore.report(35, "small", "b"*64, "a"*64, before, after, changes, isolation=self.isolated(before))
         self.assertEqual(result["outcome"], "difference")
         self.assertEqual(result["behavioral_passes"], 0)
         self.assertFalse(result["paired"])

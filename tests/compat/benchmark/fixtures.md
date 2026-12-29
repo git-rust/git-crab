@@ -437,6 +437,14 @@ cluster and repository identities and the absence of other database
 clients. It keeps a database dump and a separate copy of repository
 files under private temporary storage. The receipt stays in memory.
 
+The [D01](snapshot.md) isolation checks require a fresh archive with
+exactly the dump and repository tree. Reject symbolic links, shared
+file inodes, nonempty Git `objects/info/alternates` or `http-alternates`
+and a redirected Git common directory. Apply these checks to the
+source, backup and restored repository files. A matching content hash
+can conceal a hard link. Even `git fsck --full --strict` can succeed
+by reading a missing commit from the original object pool.
+
 After restart the owner creates an issue and a branch. Revoke the
 Reporter's direct project grant, then the Developer's inherited team
 grant. Read the original membership, effective project level, issue,
@@ -444,8 +452,18 @@ branch tip and push permission after each change. Require owner reads
 to prove the objects still exist when access is denied. Check the
 other three graphs before proceeding.
 
-Stop the application and load the checkpoint into a fifth, empty
-installation. The owner, Reporter and Developer must all see the
+Stop the application. Using the disposable source cluster's `template1`
+connection, require zero other clients in `postgres` and disable new
+connections there. Move the original repository directory out of its
+serving path. Before restoring and after the receiver restart, require
+the same source system identifier, zero clients, a fresh connection
+refused specifically by the database gate, the original directory
+identity in its parked location and an absent serving path. Keep both
+addresses unavailable throughout the receiver exercise. Ordinary
+exceptions and interrupts unwind both changes without overwriting a
+replacement directory. Host loss or SIGKILL still requires operator review.
+
+Load the checkpoint into a fifth, empty installation. The owner, Reporter and Developer must all see the
 post-checkpoint objects as absent. Recheck users, issue pages, direct and
 inherited access, commit history, file bytes and the fork. Only the
 target database identifier may change.
@@ -454,8 +472,11 @@ Write a different issue and branch in the restored installation. Restart
 it, then reopen the original separately. Each owner must see only its own
 branch and the expected issue title, even if both databases allocated the
 same issue IID. Recheck unaffected shards and the checkpoint bytes.
-The private version 4 report binds six observations to the two cluster
-identities. It stores no credentials, account IDs or raw responses.
+The private version 6 report binds six access observations to the two
+cluster identities. Its `source_isolation` record contains the two
+checks of the stopped source. It stores no credentials, account IDs or
+raw responses. Offline replay verifies the record against the source
+identity. It cannot authenticate the worker or prove separate physical disks.
 
 Before creating either issue and branch, verify both the private project's
 direct and effective member lists. Read both lists again at every phase,
@@ -480,11 +501,11 @@ actors undergoing the planned revocations still have the expected rights.
 | Restored write and subsequent restart | Read | Read and push |
 | Original restart | Hidden | Hidden |
 
-Format 4 records the branch API's `can_push` value. For actual Git HTTP
+Format 6 records the branch API's `can_push` value. For actual Git HTTP
 operations add `--git-cycle` to **both** commands, including verification.
-This requires a format 5 report. Older formats 2 and 3 lack the complete
-membership evidence and require a fresh run. All five installations are
-discarded after the run.
+This requires a format 7 report. Retain formats 2–5 as historical evidence.
+They lack the isolation checks. Collect a new report before claiming
+an independent restore. All five installations are discarded after the run.
 
 For each of the six phases the Reporter and Developer fetch the marker
 and prior writes into separate empty repositories. A hidden fetch must
