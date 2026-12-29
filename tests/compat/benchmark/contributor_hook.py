@@ -13,6 +13,7 @@ import time
 import ce_sources
 import clients
 import contributor as c
+import contributor_browser as visual
 import contributor_ci as protocol
 import contributor_local as local
 import contributor_mail as notice
@@ -301,6 +302,10 @@ def run(args, result):
     result.update(source_sha_declared=args.source_sha, binary_sha256=args.binary_sha256,
                   driver_sha=driver, driver_dirty=bool(dirty), review_sources=review_anchors,
                   client=matrix["tools"]["git"], verified=[], no_ci=[])
+    browser_lock = None
+    if getattr(args, "browser_scope", None) is not None:
+        result["stage"] = "ui_sources"
+        browser_lock = visual.prepare(args.browser_scope, args.scope_receipt, args.ce_source, result)
     result["stage"] = "scratch"
     if shutil.disk_usage(tempfile.gettempdir()).free < 655*1024**2:
         raise ValueError("insufficient scratch")
@@ -329,13 +334,24 @@ def run(args, result):
                 mail = stack.enter_context(notice.receiver(root, result["mail"], binary, env))
             oci = registry.Observer(args, result["oci"], root, env) if "oci" in result else None
             observer = Observer(result["hooks"], sink, counts, mail, oci)
-            local.exercise(root, env, binary, result, observer=observer)
+            visit = observer
+            if browser_lock is not None:
+                scan = visual.browser.observer(binary, result["browser"])
+                visit = visual.combine(scan, observer, result)
+            local.exercise(root, env, binary, result, observer=visit)
             # Bound the no-extra-event assertion by the final application shutdown.
             observer.queue((0, 2))
             if mail:
                 mail.verify()
         observer.receipts(3)
+    if browser_lock is not None:
+        visual.validate(result, browser_lock)
     complete(result)
+    if browser_lock is not None:
+        result["remaining"].remove("UI")
+        result["remaining"].append("other_UI_states_roles_and_clients")
+        if result["browser"]["different"]:
+            result.update(outcome="difference", failure=dict(owner="T04", step=result["browser"]["different"][0]))
 
 
 def main():
@@ -347,6 +363,8 @@ def main():
     parser.add_argument("--lfs", action="store_true", help="Include an inert attachment via the pinned git-lfs.")
     parser.add_argument("--publication", action="store_true", help="bind the event to a released package file")
     parser.add_argument("--mail", action="store_true", help="check a local mention before and after revocation")
+    parser.add_argument("--browser-scope", type=Path, help="use a private F01 scope for Chromium reads")
+    parser.add_argument("--scope-receipt", help="independently recorded SHA-256 of scope.lock.json")
     parser.add_argument("--protocol-ci", action="store_true", help="check a synthetic coordinator handoff")
     parser.add_argument("--distribution", type=Path)
     parser.add_argument("--skopeo", type=Path)
@@ -357,6 +375,10 @@ def main():
         oci = registry.requested(args.distribution, args.skopeo, args.publication, args.fault)
     except ValueError as exc:
         parser.error(str(exc))
+    if ((args.browser_scope is None) != (args.scope_receipt is None)
+            or args.browser_scope is not None and (not args.publication or args.out.resolve().is_relative_to(
+                args.browser_scope.resolve()))):
+        parser.error("use --browser-scope with --scope-receipt, --publication and output outside the scope")
     if args.mail and not args.publication or args.fault == "wrong-mail" and not args.mail:
         parser.error("use --publication with --mail and --fault wrong-mail")
     if args.protocol_ci and not args.publication or args.fault == "wrong-ci" and not args.protocol_ci:
