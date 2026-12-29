@@ -405,8 +405,8 @@ Replay requires the original receipt and the same binary digest, seed,
 shard and profile. Neither operation grants CE credit.
 
 See CE 19.6.2 `lib/api/resource_access_tokens.rb:16-17,87,137,156-174`
-and `lib/api/entities/resource_access_token.rb:7-33`. Dedicated service
-accounts and paired behavior require additional checks.
+and `lib/api/entities/resource_access_token.rb:7-33`. For dedicated service
+accounts, see [instance service accounts](#instance-service-accounts).
 
 ```bash
 python3 -B scripts/compat.py run compat.benchmark.test_fixtures_bot --timeout 90
@@ -511,3 +511,36 @@ The source endpoints are in CE 19.6.2 `lib/api/groups.rb` at lines 546,
 572 and 819 onward. Expected access remains a hypothesis until measured
 on a live CE origin. A discrepancy on both local installations still
 counts twice. An invalid grant, wrong group or stale report blocks replay.
+
+## Instance service accounts
+
+Use `--service-cycle` on both the local capture and its replay. Format 7
+preserves the ordinary 64 reads, then checks the instance directory on
+each disposable installation. Anonymous, project owner and instance admin
+reads should return 401, 403 and 200 respectively. Create one synthetic
+account as admin, omitting the external flag. A response other than 201
+records a difference and skips all dependent operations on that side.
+Never substitute an ordinary user or a project token.
+
+Verify the new ID, username and default external status in the directory.
+Use a fresh `read_api` credential with the same bounded expiry as the
+other identities. Only the owner grants and removes Reporter access.
+
+| Phase | Current user | Private project | Private fork | Internal project |
+| --- | ---: | ---: | ---: | ---: |
+| Before membership | 200 | 404 | 404 | 404 |
+| Direct Reporter | 200 | 200 | 404 | 404 |
+| Membership removed | 200 | 404 | 404 | 404 |
+| Credential revoked | 401 | 401 | 401 | 401 |
+
+The private report records statuses, never identifiers or tokens. The
+supervisor discards the installations and accounts. A failure to verify
+identity, issue an independent token or clean up blocks the run.
+Do not count the skipped phases as measurements.
+
+These expectations use CE 19.6.2 `lib/api/service_accounts.rb` lines
+7–90, `app/services/users/service_accounts/create_service.rb`,
+`lib/authn/service_accounts.rb` (free instance limit), `lib/api/users.rb`
+lines 1345–1399 and `lib/api/personal_access_tokens.rb` lines 108–124.
+They still require a paired run. Run the offline controls with
+`python3 -B scripts/compat.py run compat.benchmark.test_fixtures_service --timeout 90`.
