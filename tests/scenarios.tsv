@@ -38,7 +38,7 @@ compat.benchmark.test_graphql_imports	tests/compat/benchmark/test_graphql_import
 compat.benchmark.graphql_queries	tests/compat/benchmark/graphql_queries.py	manual	1	benchmark-graphql	files	ce-source,git,python,ruby	compat.benchmark.graphql_inventory	--help
 compat.benchmark.test_graphql_queries	tests/compat/benchmark/test_graphql_queries.py	pr	9	benchmark-graphql	fixture	python	-	-
 compat.benchmark.graphql_query_specs	tests/compat/benchmark/graphql_query_specs.py	manual	1	benchmark-graphql	files	ce-source,git,python,ruby	compat.benchmark.graphql_mutation_specs	<write|verify> --scope <inventory-dir> --scope-receipt <digest> --ce-source <checkout> --e8 <plan.tsv> --reviews <jsonl> --profile <json> --profile-receipt <digest> --out <new-directory>
-compat.benchmark.test_graphql_query_specs	tests/compat/benchmark/test_graphql_query_specs.py	pr	16	benchmark-graphql	fixture	python	-	-
+compat.benchmark.test_graphql_query_specs	tests/compat/benchmark/test_graphql_query_specs.py	pr	24	benchmark-graphql	fixture	python	-	-
 compat.benchmark.graphql_mutations	tests/compat/benchmark/graphql_mutations.py	manual	1	benchmark-graphql	files	ce-source,git,python,ruby	compat.benchmark.graphql_inventory	--help
 compat.benchmark.test_graphql_mutations	tests/compat/benchmark/test_graphql_mutations.py	pr	14	benchmark-graphql	fixture	python	-	-
 compat.benchmark.graphql_mutation_helpers	tests/compat/benchmark/graphql_mutation_helpers.py	manual	1	benchmark-graphql	files	ce-source,git,python,ruby	compat.benchmark.graphql_mutations	<write|verify> --scope <inventory-dir> --scope-receipt <digest> --ce-source <checkout> --e8 <plan.tsv> --reviews <jsonl> --profile <json> --profile-receipt <digest> --out <new-directory>

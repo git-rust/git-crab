@@ -171,6 +171,110 @@ class QuerySpecs(unittest.TestCase):
             self.spec = group(self.include, example(invoke), owner=OWNER)
             self.assertEqual(bool(self.propose()[0]), label == "args:")
 
+    def error(self, *body, kind="ArgumentError", message=None):
+        args = [ruby.reference("Gitlab::Graphql::Errors::"+kind)]
+        if message is not None:
+            args.append(message)
+        return ["method_add_block", call(None, source.ERROR_HELPER, *args, line=13),
+                ["do_block", None, ["bodystmt", list(body), None, None, None]]]
+
+    def test_graphql_error_matches_the_single_yielded_resolution(self):
+        for kind in ("ArgumentError", "ResourceNotAvailable"):
+            item = self.error(self.resolve, kind=kind, message=ruby.literal("wrong arguments"))
+            self.spec = group(self.include, block("it", ruby.literal("raises"), item), owner=OWNER)
+            proof, = self.propose()[1]
+            self.assertEqual(proof["error_blocks"], [dict(example_line=12, helper_line=13, call_line=15)])
+
+    def test_error_helper_is_not_a_witness_for_an_unrelated_return(self):
+        for item in (self.error(self.resolve, ruby.call("other")),
+                     self.error(self.resolve, kind="OtherError"),
+                     self.error(self.resolve, message=ruby.call("dynamic")),
+                     self.error(call(None, "log", self.resolve)),
+                     self.error(call(ruby.call("other"), "resolve", ruby.call("described_class")))):
+            self.spec = group(self.include, block("it", ruby.literal("raises"), item), owner=OWNER)
+            self.assertEqual(self.propose()[0], [])
+
+    def test_error_block_helper_must_be_owned_and_unshadowed(self):
+        helper = ruby.method("resolve_item", 14, self.resolve)
+        example = block("it", ruby.literal("raises"), self.error(ruby.call("resolve_item")))
+        self.spec = group(self.include, example, helper, owner=OWNER)
+        self.assertEqual(self.propose()[1][0]["error_blocks"][0]["call_line"], 15)
+        for key in ("resolve_item", source.ERROR_HELPER):
+            shadow = block("let", symbol(key), ruby.call("other"))
+            self.spec = group(self.include, shadow, example, helper, owner=OWNER)
+            self.assertEqual(self.propose()[0], [])
+
+    def test_extra_mixin_only_accepts_the_pinned_force_wrapper(self):
+        expected = example(ruby.call("resolve_item"))
+        helper = ruby.method("resolve_item", 14, call(None, "force", self.resolve))
+        mixin = ruby.command("include", ruby.reference("Gitlab::Graphql::Laziness"))
+        self.spec = group(self.include, mixin, expected, helper, owner=OWNER)
+        self.assertEqual(self.propose()[1][0]["call_lines"], [15])
+        for extra in ([], [ruby.command("include", ruby.reference("Other"))], [mixin, mixin],
+                      [mixin, block("let", symbol("force"), ruby.call("other"))]):
+            self.spec = group(self.include, *extra, expected, helper, owner=OWNER)
+            self.assertEqual(self.propose()[0], [])
+        foreign = ruby.method("resolve_item", 14, call(ruby.call("other"), "force", self.resolve))
+        self.spec = group(self.include, mixin, expected, foreign, owner=OWNER)
+        self.assertEqual(self.propose()[0], [])
+
+    def test_laziness_dependency_pin_checks_path_kind_and_content(self):
+        path = source.LAZINESS
+        original = dict(kind="ce_library", id=path, ce_source=path+"#L1", ce_blob=source.LAZINESS_BLOB)
+        source.check_laziness({path: original})
+        for change in (dict(kind="ce_spec"), dict(id="other"), dict(ce_blob="0"*40), dict(ce_source=path+"#L2")):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                source.check_laziness({path: dict(original, **change)})
+
+    def match(self, receiver, name, value):
+        return ["command_call", *check(receiver)[1:], ["args_add_block", [call(None, name, value)], False]]
+
+    def test_include_matcher_cannot_hide_a_mixin_or_witness_an_unrelated_call(self):
+        matcher = self.match(["var_ref", ruby.ident("items")], "include", ruby.call("item"))
+        item = block("it", ruby.literal("lists"), matcher)
+        direct = example(self.resolve)
+        self.spec = group(self.include, item, direct, owner=OWNER)
+        self.assertEqual(self.propose()[1][0]["call_lines"], [15])
+        for other in (ruby.command("include", ruby.reference("Other")),
+                      block("before", ruby.literal("extra"), call(None, "include", ruby.reference("Extra")))):
+            self.spec = group(self.include, item, other, direct, owner=OWNER)
+            self.assertEqual(self.propose()[0], [])
+        self.spec = group(self.include, block("it", ruby.literal("other"), self.resolve, matcher), owner=OWNER)
+        self.assertEqual(self.propose()[0], [])
+
+    def test_type_metadata_must_match_the_unique_nullable_connection(self):
+        def connection(name):
+            return ["call", ruby.reference("Types::"+name), ["@period", ".", [11, 0]], ruby.ident("connection_type")]
+
+        nullable = ["bare_assoc_hash", [["assoc_new", ["@label", "null:", [10, 0]],
+                                         ["var_ref", ["@kw", "true", [10, 0]]]]]]
+        declaration = ["command", ruby.ident("type"), ["args_add_block", [connection("ItemType"), nullable], False]]
+        match = self.match(ruby.call("described_class"), "have_nullable_graphql_type", connection("ItemType"))
+        annotation = block("specify", ruby.literal("type"), match)
+        self.tree = ruby.tree(OWNER, "BaseResolver", declaration, self.resolver)
+        self.spec = group(self.include, annotation, example(self.resolve), owner=OWNER)
+        self.assertEqual(self.propose()[1][0]["call_lines"], [15])
+        self.assertEqual(self.propose()[1][0]["nullable_connection"], "Types::ItemType.connection_type")
+        self.spec = group(self.include, annotation, owner=OWNER)
+        self.assertEqual(self.propose()[0], [])
+        self.spec = group(self.include, annotation, example(self.resolve), owner=OWNER)
+        for options in ([], [declaration, declaration], [declaration, call(None, "type", ruby.call("other"))]):
+            self.tree = ruby.tree(OWNER, "BaseResolver", *options, self.resolver)
+            self.assertEqual(self.propose()[0], [])
+        self.tree = ruby.tree(OWNER, "BaseResolver", declaration, self.resolver)
+        declaration[2][1][0] = connection("OtherType")
+        self.assertEqual(self.propose()[0], [])
+        declaration[2][1][0] = connection("ItemType")
+        nullable[1][0][2][1][1] = "false"
+        self.assertEqual(self.propose()[0], [])
+
+    def test_error_helper_call_cannot_cross_a_context_boundary(self):
+        outer = block("context", ruby.literal("one"), block("subject", symbol("resource"), self.resolve))
+        invalid = block("context", ruby.literal("other"),
+                        block("it", ruby.literal("raises"), self.error(ruby.call("resource"))))
+        self.spec = group(self.include, outer, invalid, owner=OWNER)
+        self.assertEqual(self.propose()[0], [])
+
     def test_missing_spec_source(self):
         self.specs[SPEC+".other"] = self.specs[SPEC]
         with self.assertRaisesRegex(ValueError, "missing resolver specs"):
