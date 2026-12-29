@@ -335,7 +335,7 @@ and identical content corruption on both sides. These controls test the client.
 
 Paired CE and GitCrab runs still need the [lab supervisor](lab.md) to supply verified
 leases. The share cycle checks project links to a sibling group on GitCrab only.
-Paired shared access and blocking, grant expiry, group-to-group links, bots,
+Paired runs for shared access, blocking, expiry, group invitations, bots,
 service identities and checkpoint restore remain pending. The capacity profile
 supplies no performance evidence.
 
@@ -458,3 +458,34 @@ access differences even when the reset preserved them exactly. Exit 2
 means the run was blocked, including failed identity or isolation checks.
 Replay does not recapture the services. This local diagnostic provides no
 CE, live shared-volume, production recovery or performance evidence.
+
+## Separate group invitations from direct project shares
+
+Use `--group-share-cycle` in both the local provisioning command and the
+offline verification command. Format 6 retains all 64 base project reads
+and adds `group_share_cycle` for both local GitCrab installations. This
+cycle uses the existing private team and its private sibling under the
+root. The outsider receives Developer in the sibling. The team invites
+that group with Reporter as the maximum role. The owner checks the group
+detail, invited groups and received invitations in both directions. A
+direct project share or direct team grant would invalidate this fixture.
+
+| Phase | Sibling membership | Invitation | Expected effective project role |
+| --- | --- | --- | --- |
+| before | Developer | Absent | None |
+| shared | Developer | Reporter | Reporter |
+| detached | Removed | Reporter | None |
+| restored | Developer | Reporter | Reporter |
+| revoked | Developer | Absent | None |
+
+The outsider cannot remove the invitation. Read the team and its access
+level, private project, personal fork and main branch with the same token
+in each phase. As owner, read the effective project membership by user
+ID. When both grants exist, the outsider sees the same main tip without
+push permission. Losing either grant must remove visibility. The personal
+fork stays private throughout. Remove the remaining membership on exit.
+
+The source endpoints are in CE 19.6.2 `lib/api/groups.rb` at lines 546,
+572 and 819 onward. Expected access remains a hypothesis until measured
+on a live CE origin. A discrepancy on both local installations still
+counts twice. An invalid grant, wrong group or stale report blocks replay.
