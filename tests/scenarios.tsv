@@ -456,7 +456,7 @@ compat.benchmark.test_conversion	tests/compat/benchmark/test_conversion.py	pr	9	
 compat.benchmark.conversion_checkpoint	tests/compat/benchmark/conversion_checkpoint.py	manual	1	database-exchange	temp	git,local,python	-	--candidate <sha>
 compat.benchmark.test_conversion_checkpoint	tests/compat/benchmark/test_conversion_checkpoint.py	pr	9	database-exchange	fixture	python	-	-
 compat.benchmark.reverse_inventory	tests/compat/benchmark/reverse_inventory.py	manual	1	database-exchange	files	ce-source,git,python	-	--ce-source <checkout> --candidate <sha> --binary-sha256 <digest> --d02 <reports> --receipt <digest>
-compat.benchmark.test_reverse_inventory	tests/compat/benchmark/test_reverse_inventory.py	pr	12	database-exchange	fixture	python	-	-
+compat.benchmark.test_reverse_inventory	tests/compat/benchmark/test_reverse_inventory.py	pr	14	database-exchange	fixture	python	-	-
 compat.benchmark.conversion_readiness	tests/compat/benchmark/conversion_readiness.py	manual	1	database-exchange	files	ce-source,git,python	-	--ce-source <checkout> --candidate <sha> --binary-sha256 <digest> --d02 <reports> --receipt <digest> --preflight <report> --preflight-sha256 <digest> --controls <report> --controls-sha256 <digest>
 compat.benchmark.test_conversion_readiness	tests/compat/benchmark/test_conversion_readiness.py	pr	13	database-exchange	fixture	python	-	-
 compat.benchmark.conversion_stages	tests/compat/benchmark/conversion_stages.py	manual	1	database-exchange	files	python	-	--help

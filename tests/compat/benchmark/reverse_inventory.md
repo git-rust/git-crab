@@ -47,10 +47,20 @@ inputs. Retain the build log to establish provenance.
   `7d4b47dea202ce6e01da597e11328bff97d13b9c`, 332 applied migrations end
   at 383. The first unsupported version is 321. The 41 files after 320
   have 100 reviewed object references. The 22 other numbers through 383
-  have no files. The check never creates a migration for a gap.
+  have no files.
 * Exit 2 means invalid evidence, unavailable inputs, a changed E8 gate or
   an unreviewed migration. A missing catalog entry, duplicate key or
   reordered SQLx row also prevents a conclusion.
+
+The source tree at `8218ec96c472cb3e02fe1085c84f6139fa3b8fb1` contains
+333 migrations through 388. Versions 384–387 have no files. That leaves
+42 files, 101 object references and 26 gaps after 320. Migration
+[388](../../../migrations/0388_ci_skip_branch_pipelines_for_mrs.sql)
+adds `public.projects.ci_skip_branch_pipelines_for_mrs`. A retained
+catalog ending at 383 cannot establish that this column exists. The
+offline test reads all SQL files in the checkout and constructs an
+in-memory history to check review coverage. Verifying an applied history
+still requires the candidate's own D02 receipt and files.
 
 Each `impact` item contains a source path, version, checksum and object
 anchors in the [review](reverse_inventory.jsonl). Each anchor contains
