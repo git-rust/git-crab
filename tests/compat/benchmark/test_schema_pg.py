@@ -167,16 +167,105 @@ class PostgreSQL(unittest.TestCase):
                           "rank": ("changed", ["default"])})
 
     def test_distinguish_cross_project_reuse_from_collisions(self):
-        before = schema.scope(self.env, "id")
+        with self.assertRaisesRegex(CheckpointError, "writable"):
+            schema.scope(self.env, "id")
+        frozen = dict(self.env, PGOPTIONS="-c default_transaction_read_only=on")
+        before = schema.scope(frozen, "id")
         self.assertEqual(before["risks"], [])
         self.assertEqual(before["iids_in_multiple_projects"], 1)
         self.assertEqual(before["next"], 3)
         sql(self.env, """INSERT INTO issues VALUES (1,1,'duplicate'),(33,2,'orphan');
                          SELECT setval('projects_id_seq',0,true);""")
-        after = schema.scope(self.env, "id")
+        after = schema.scope(frozen, "id")
         self.assertEqual((after["orphans"], after["duplicate_iids"], after["next"]), (1, 1, 1))
         self.assertEqual(len(after["risks"]), 3)
         self.assertEqual(sql(self.env, "SELECT last_value FROM projects_id_seq").strip(), b"0")
+
+    def allocation_copy(self, index, field, change, next_id, occupied, risk, actual):
+        source = f"origin{index}"
+        copy = f"probe{index}"
+        sql(self.env, f"CREATE DATABASE {source} TEMPLATE template0")
+        frozen = dict(self.env, PGDATABASE=source)
+        definition = ("id bigserial PRIMARY KEY" if field == "id" else
+                      "id uuid PRIMARY KEY DEFAULT gen_random_uuid(), api_id bigint GENERATED ALWAYS AS IDENTITY UNIQUE")
+        sequence = f"projects_{field}_seq"
+        sql(frozen, f"""CREATE TABLE projects({definition});
+            INSERT INTO projects DEFAULT VALUES;
+            INSERT INTO projects DEFAULT VALUES;
+            {change.format(seq=sequence)}
+            CREATE TABLE issues AS SELECT id AS project_id, 1::integer AS iid FROM projects;""")
+        sql(self.env, f"ALTER DATABASE {source} SET default_transaction_read_only=on")
+        state = f"SELECT last_value,is_called,(SELECT count(*) FROM projects) FROM {sequence}"
+        before = sql(frozen, state)
+        facts = schema.scope(frozen, field)
+        self.assertEqual(schema.scope(frozen, field), facts)
+        self.assertEqual(sql(frozen, state), before)
+        # nextval survives transaction rollback. Never probe the frozen database itself.
+        sql(self.env, f"CREATE DATABASE {copy} TEMPLATE {source}")
+        probe = dict(self.env, PGDATABASE=copy)
+        self.assertEqual(sql(probe, "SHOW transaction_read_only").strip(), b"off")
+        result = sql(probe, f"INSERT INTO projects DEFAULT VALUES RETURNING {field}", success=False)
+        if isinstance(actual, int):
+            self.assertEqual(result.returncode, 0)
+            self.assertEqual(int(result.stdout), actual)
+        else:
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(actual.encode(), result.stderr)
+        self.assertEqual(sql(frozen, state), before)
+        self.assertEqual(facts["risks"], [f"projects.{field} {risk}"] if risk else [])
+        self.assertEqual(facts["next"], next_id)
+        self.assertIs(facts["occupied"], occupied)
+
+    def test_project_sequence_bounds_on_disposable_copies(self):
+        cases = [
+            ("", 3, False, None, 3),
+            ("ALTER SEQUENCE {seq} MAXVALUE 3; SELECT setval('{seq}',3,false);", 3, False, None, 3),
+            ("ALTER SEQUENCE {seq} MAXVALUE 2; SELECT setval('{seq}',2,false);",
+             2, True, "sequence behind allocation", "23505"),
+            ("ALTER SEQUENCE {seq} MAXVALUE 2;", None, None, "sequence exhausted", "2200H"),
+            ("SELECT setval('{seq}',9223372036854775807,true);", None, None, "sequence exhausted", "2200H"),
+            ("ALTER SEQUENCE {seq} INCREMENT BY 2;", None, None, "unsupported sequence policy", 4),
+            ("ALTER SEQUENCE {seq} CACHE 2;", None, None, "unsupported sequence policy", 3),
+            ("ALTER SEQUENCE {seq} MAXVALUE 2 CYCLE;", None, None, "unsupported sequence policy", "23505"),
+        ]
+        for offset, field in enumerate(("id", "api_id")):
+            for index, case in enumerate(cases):
+                with self.subTest(field=field, change=case[0]):
+                    self.allocation_copy(offset*len(cases)+index, field, *case)
+
+    def test_serial_ownership_does_not_prove_the_default_or_occupancy(self):
+        cases = [
+            ("ALTER TABLE projects ALTER COLUMN id SET DEFAULT 1;", None, None, "allocator mismatch", "23505"),
+            ("ALTER TABLE projects ALTER COLUMN id DROP DEFAULT;", None, None, "allocator mismatch", "23502"),
+            ("CREATE SEQUENCE alternate; ALTER TABLE projects ALTER COLUMN id SET DEFAULT nextval('alternate');",
+             None, None, "allocator mismatch", "23505"),
+            ("ALTER SEQUENCE {seq} OWNED BY NONE;", None, None, "missing owned sequence", 3),
+            ("DELETE FROM projects WHERE id=1; SELECT setval('{seq}',1,false);",
+             1, False, "sequence behind allocation", 1),
+        ]
+        for index, case in enumerate(cases):
+            with self.subTest(change=case[0]):
+                self.allocation_copy(index, "id", *case)
+
+    def test_duplicate_and_null_api_ids_preserve_join_counts_and_high_water_mark(self):
+        sql(self.env, "CREATE DATABASE healthy TEMPLATE template0")
+        healthy = dict(self.env, PGDATABASE="healthy")
+        sql(healthy, """CREATE TABLE projects(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), api_id bigserial);
+            INSERT INTO projects(id) SELECT gen_random_uuid() FROM generate_series(1,4);
+            CREATE TABLE issues AS SELECT id AS project_id, 1 AS iid FROM projects;""")
+        sql(self.env, "CREATE DATABASE damaged TEMPLATE healthy")
+        damaged = dict(self.env, PGDATABASE="damaged")
+        sql(damaged, """ALTER TABLE projects ALTER COLUMN api_id DROP NOT NULL;
+            UPDATE projects SET api_id=1 WHERE api_id=2;
+            UPDATE projects SET api_id=NULL WHERE api_id=3;""")
+        sql(self.env, "ALTER DATABASE healthy SET default_transaction_read_only=on")
+        sql(self.env, "ALTER DATABASE damaged SET default_transaction_read_only=on")
+        control = schema.scope(healthy, "api_id")
+        changed = schema.scope(damaged, "api_id")
+        self.assertEqual(control["risks"], [])
+        self.assertEqual((control["next"], control["maximum"], control["orphans"]), (5, 4, 0))
+        self.assertEqual(changed, dict(control, null_ids=1, duplicate_ids=1, risks=[
+            "projects.api_id null", "projects.api_id duplicate"]))
 
 
 if __name__ == "__main__":

@@ -293,14 +293,58 @@ def bootstrap(env, structure, binary):
     return ce, rust
 
 
+def project_allocation(env, field, sequence):
+    """Predict an owned bigint allocator on a frozen database without consuming an ID."""
+    require(field in ("id", "api_id"), "unknown project key")
+    if sequence is None:
+        return None, None, "missing owned sequence"
+    require(re.fullmatch(r"public[.][a-z0-9_]+", sequence), "unexpected project sequence")
+    # Ownership survives a serial default being changed or dropped. Inspect the expression
+    # under a fixed search path, without evaluating it. Identity uses an internal dependency.
+    next_id, occupied, risk = json.loads(sql(env, f"""
+        BEGIN READ ONLY;
+        SET LOCAL search_path = pg_catalog;
+        WITH allocation AS (
+            SELECT CASE
+                WHEN ((dep.deptype='i' AND a.attidentity IN ('a','d')) OR
+                      (dep.deptype='a' AND a.attidentity='' AND
+                       pg_get_expr(d.adbin,d.adrelid)=format('nextval(%L::regclass)',s.seqrelid::regclass::text)))
+                     IS NOT TRUE THEN 'allocator mismatch'
+                WHEN a.atttypid<>'bigint'::regtype OR s.seqincrement<>1 OR s.seqcache<>1 OR s.seqcycle
+                     THEN 'unsupported sequence policy'
+                WHEN x.is_called AND x.last_value>=s.seqmax THEN 'sequence exhausted'
+                END AS risk,
+                CASE WHEN NOT x.is_called THEN x.last_value
+                     WHEN x.last_value<s.seqmax THEN x.last_value+1 END AS candidate
+            FROM {sequence} x CROSS JOIN pg_sequence s
+            JOIN pg_depend dep ON dep.classid='pg_class'::regclass AND dep.objid=s.seqrelid
+                AND dep.refclassid='pg_class'::regclass AND dep.deptype IN ('a','i')
+            JOIN pg_attribute a ON a.attrelid=dep.refobjid AND a.attnum=dep.refobjsubid
+            LEFT JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum
+            WHERE s.seqrelid='{sequence}'::regclass AND a.attrelid='public.projects'::regclass AND a.attname='{field}'
+        )
+        SELECT json_build_array(CASE WHEN risk IS NULL THEN candidate END,
+            CASE WHEN risk IS NULL THEN EXISTS(
+                SELECT FROM public.projects p WHERE p.{field}=allocation.candidate) END, risk)
+        FROM allocation;
+        ROLLBACK;"""))
+    return next_id, occupied, risk
+
+
 def scope(env, field):
     """Check project-scoped IDs without calling nextval or treating empty data as tested."""
     require(field in ("id", "api_id"), "unknown project key")
+    require(sql(env, "SHOW transaction_read_only").strip() == b"on", "project catalog is writable")
     facts = json.loads(sql(env, f"""
+        BEGIN READ ONLY;
+        SET LOCAL search_path = pg_catalog;
         WITH scopes AS (SELECT project_id,iid,count(*) AS n FROM public.issues
                         WHERE iid IS NOT NULL GROUP BY project_id,iid)
         SELECT json_build_object(
             'projects',(SELECT count(*) FROM public.projects),
+            'null_ids',(SELECT count(*) FROM public.projects WHERE {field} IS NULL),
+            'duplicate_ids',(SELECT count(*) FROM (SELECT {field} FROM public.projects
+                             WHERE {field} IS NOT NULL GROUP BY {field} HAVING count(*)>1) duplicates),
             'issues',(SELECT count(*) FROM public.issues),
             'orphans',(SELECT count(*) FROM public.issues i LEFT JOIN public.projects p ON p.id=i.project_id
                        WHERE i.project_id IS NOT NULL AND p.id IS NULL),
@@ -308,22 +352,21 @@ def scope(env, field):
             'iids_in_multiple_projects',(SELECT count(*) FROM
                 (SELECT iid FROM scopes GROUP BY iid HAVING count(DISTINCT project_id)>1) x),
             'sequence',pg_get_serial_sequence('public.projects','{field}'),
-            'maximum',(SELECT max({field}) FROM public.projects))"""))
-    sequence = facts["sequence"]
-    facts["next"] = None
-    if sequence:
-        require(re.fullmatch(r"public[.][a-z0-9_]+", sequence), "unexpected project sequence")
-        # No concurrent writers. Do not extrapolate a cached sequence or a non-unit increment.
-        facts["next"] = json.loads(sql(env, f"""SELECT COALESCE(to_json(
-            CASE WHEN s.seqincrement=1 AND s.seqcache=1 AND NOT s.seqcycle AND x.last_value<s.seqmax
-              THEN x.last_value+x.is_called::int END)::text,'null')
-            FROM {sequence} x CROSS JOIN pg_sequence s WHERE s.seqrelid='{sequence}'::regclass"""))
+            'maximum',(SELECT max({field}) FROM public.projects));
+        ROLLBACK;"""))
+    facts["next"], facts["occupied"], problem = project_allocation(env, field, facts["sequence"])
     facts["risks"] = []
+    if facts["null_ids"]:
+        facts["risks"].append(f"projects.{field} null")
+    if facts["duplicate_ids"]:
+        facts["risks"].append(f"projects.{field} duplicate")
     if facts["duplicate_iids"]:
         facts["risks"].append("issues.project_id+iid duplicate in project")
     if facts["orphans"]:
         facts["risks"].append("issues.project_id missing parent")
-    if facts["next"] is not None and facts["maximum"] is not None and facts["next"] <= facts["maximum"]:
+    if problem:
+        facts["risks"].append(f"projects.{field} {problem}")
+    elif facts["maximum"] is not None and facts["next"] <= facts["maximum"]:
         facts["risks"].append(f"projects.{field} sequence behind allocation")
     return facts
 
