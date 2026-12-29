@@ -222,6 +222,17 @@ Run the membership importer twice per project, matching
 * Eight effective grants including the four personal namespace owners.
   Neither an extra outsider grant nor a missing Reporter is acceptable.
 
+Before importing memberships, then after each of the two passes, map
+each preserved API ID to its native UUID. Read its bare repository from
+the disposable cluster's own repository directory. Check Git object
+integrity, symbolic HEAD, the complete branch set and parent links.
+Each generated history has a root on `main` and a child on `feature-02`.
+Verify both README byte strings independently and compare both commit
+IDs with the generated source and the first readback. A different
+message with the same trees must still fail. This covers eight
+synthetic commits across four repositories. Never unpack a captured
+archive for this rehearsal.
+
 The synthetic membership export uses a UTC offset. CE 19.6.2 stores
 `members.created_at` without a time zone and the E8 query in
 `tools/e8/exchange.sh` applies `AT TIME ZONE 'UTC'`. A missing offset or

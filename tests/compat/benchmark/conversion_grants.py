@@ -77,9 +77,9 @@ def repository(binary, folder, project):
             "--preserve-source-project-id", str(pid)]
 
 
-def stage(home, env, binary, folder, project):
+def generate(home, env, pid):
     """Use only generated Git objects. Never unpack a captured repository into the operator's Git."""
-    pid = project[0]
+    env = dict(env, GIT_AUTHOR_DATE="2001-02-03T04:05:06Z", GIT_COMMITTER_DATE="2001-02-03T04:05:06Z")
     repo = home/f"source-{pid}.git"
     snapshot.invoke(env, "git", "init", "--quiet", "--bare", "--initial-branch=main", repo)
 
@@ -91,7 +91,15 @@ def stage(home, env, binary, folder, project):
     tree = git("mktree", data=f"100644 blob {blob}\tREADME\n".encode())
     commit = git("commit-tree", tree, "-m", "Synthetic import control")
     git("update-ref", "refs/heads/main", commit)
-    git("update-ref", "refs/heads/feature-02", commit)
+    change = git("hash-object", "-w", "--stdin", data=f"synthetic change {pid}\n".encode())
+    updated = git("mktree", data=f"100644 blob {change}\tREADME\n".encode())
+    tip = git("commit-tree", updated, "-p", commit, "-m", "Synthetic feature control")
+    git("update-ref", "refs/heads/feature-02", tip)
+    return repo
+
+
+def stage(home, env, binary, folder, project):
+    repo = generate(home, env, project[0])
     cmd = repository(binary, folder, project)
     receipt = ledger.decode(snapshot.invoke(env, *cmd, "--source", repo, "--dry-run"))["snapshot_sha256"]
     ledger.hexadecimal(receipt)
@@ -99,13 +107,56 @@ def stage(home, env, binary, folder, project):
     return receipt
 
 
+def history(env, repo, pid):
+    ledger.require(repo.resolve() == repo and repo.is_dir(), "indirect repository")
+
+    def git(*args):
+        return snapshot.invoke(env, "git", "--no-replace-objects", "-C", repo, *args)
+
+    ledger.require(git("rev-parse", "--is-bare-repository") == b"true\n"
+                   and git("symbolic-ref", "HEAD") == b"refs/heads/main\n", "wrong default branch")
+    git("fsck", "--full", "--strict", "--no-dangling")
+    refs = git("for-each-ref", "--format=%(refname) %(objectname)").decode("ascii").splitlines()
+    ledger.require(len(refs) == 2 and all(re.fullmatch(r"refs/heads/(feature-02|main) [0-9a-f]{40}", r)
+                                          for r in refs), "wrong imported branches")
+    tips = dict(r.split() for r in refs)
+    ledger.require(len(tips) == 2 and len(set(tips.values())) == 2, "collapsed branches")
+    main, feature = tips["refs/heads/main"], tips["refs/heads/feature-02"]
+    parents = git("rev-list", "--parents", "--all").decode("ascii").splitlines()
+    ledger.require(sorted(parents) == sorted([main, feature+" "+main]), "wrong imported parents")
+    for tip, label in ((main, "project"), (feature, "change")):
+        ledger.require(git("ls-tree", "--name-only", tip) == b"README\n"
+                       and git("cat-file", "blob", tip+":README") == f"synthetic {label} {pid}\n".encode(),
+                       "different imported bytes")
+    return tips
+
+
+def histories(home, env, ids):
+    data = ledger.decode(lab.local.pg(env, "SELECT json_agg(json_build_array(api_id,id) ORDER BY api_id) "
+                                           "FROM projects WHERE ready"))
+    ledger.require(isinstance(data, list) and len(data) == len(ids), "incomplete repository map")
+    checked = {}
+    for pid, row in zip(ids, data, strict=True):
+        ledger.require(isinstance(row, list) and len(row) == 2 and type(row[0]) is int and row[0] == pid
+                       and isinstance(row[1], str) and re.fullmatch(
+                           r"[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}", row[1])
+                       and row[1] not in checked, "wrong repository map")
+        tips = history(env, home/f"source-{pid}.git", pid)
+        ledger.require(tips == history(env, home/"repos"/(row[1]+".git"), pid), "different imported history")
+        checked[row[1]] = tips
+    return checked
+
+
 def exercise(home, env, binary, folder, raw, accounts, mapping):
+    env = dict(env, FORGE_REPOS=str(home/"repos"))
     lab.local.verify_database(home, env)
     plan = expected(folder, raw, accounts, mapping)
     users = home/"mapped-users.tsv"
     with users.open("xb") as stream:
         stream.write(mapping)
     staged = [(project, stage(home, env, binary, folder, project)) for project in plan["projects"]]
+    ids = [project[0] for project in plan["projects"]]
+    baseline = histories(home, env, ids)
     for _ in range(2):
         lab.local.verify_database(home, env)
         reconcile(expected(folder, raw, accounts, users.read_bytes()), plan)
@@ -113,7 +164,8 @@ def exercise(home, env, binary, folder, raw, accounts, mapping):
             snapshot.invoke(env, str(binary), "import-project-members", "--owner", owner, "--name", name,
                             "--source-project", str(pid), "--source", folder/"members", "--users", users)
         reconcile(ledger.decode(lab.local.pg(env, READBACK)), plan)
+        ledger.require(histories(home, env, ids) == baseline, "changed imported repository map or history")
     for project, digest in staged:
         snapshot.invoke(env, *repository(binary, folder, project), "--verify-target", "--expect-snapshot", digest)
     return dict(synthetic_repositories=4, checked_project_ids=4, member_receipts=4, effective_grants=8,
-                import_rounds=2, archive_history_verified=False)
+                import_rounds=2, synthetic_commits=8, history_readbacks=3, archive_history_verified=False)
