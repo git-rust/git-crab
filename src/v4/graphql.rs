@@ -2319,13 +2319,13 @@ struct Pipeline {
     active: bool,
     #[graphql(skip)]
     source_job: Option<Arc<pipeline_needs::CiJob>>,
-    project: Option<ProjectObject>,
+    project: Option<Box<ProjectObject>>,
     detailed_status: DetailedStatus,
     stages: Option<pipeline_needs::CiStageConnection>,
     error_messages: Option<PipelineMessageConnection>,
     warning_messages: Option<PipelineMessageConnection>,
     #[graphql(flatten)]
-    header: pipeline_header::Fields,
+    header: Box<pipeline_header::Fields>,
 }
 
 impl Pipeline {

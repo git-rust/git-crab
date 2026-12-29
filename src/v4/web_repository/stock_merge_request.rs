@@ -726,6 +726,23 @@ impl View {
         let show_pipelines = ci_visibility::stored(&app.db, &self.project)
             .await?
             .is_none_or(|settings| settings.builds_access_level != ci_visibility::Level::Disabled);
+        let pipeline_count = if show_pipelines {
+            let projects = crate::v4::merge_requests::pipeline_projects(
+                app,
+                &self.repo.actor,
+                &self.project,
+                &self.row,
+            )
+            .await?;
+            let ids = projects
+                .iter()
+                .map(|project| project.id)
+                .collect::<Vec<_>>();
+            let head = self.state.revisions.as_ref().map(|refs| refs.head.as_str());
+            self.row.pipeline_count(&app.db, &ids, head).await?
+        } else {
+            0
+        };
         let candidate_tabs = [
             (
                 "notes",
@@ -749,7 +766,7 @@ impl View {
                 "Pipelines",
                 format!("{path}/pipelines"),
                 "js-pipelines-mr-count",
-                json!("-"),
+                json!(pipeline_count),
             ),
             (
                 "diffs",

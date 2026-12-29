@@ -664,14 +664,9 @@ pub(super) async fn pipelines(
     let head = status.revisions.map(|tips| tips.head);
     let fields = super::pipelines::PIPELINE.replace("$1||", "$5||");
     let mut tx = super::issues::snapshot(&app.db).await?;
-    let total: i64 = sqlx::query_scalar(&format!("SELECT count(*) {REVIEW_PIPELINES}"))
-        .bind(&project_ids)
-        .bind(&row.source_branch)
-        .bind(row.id)
-        .bind(&head)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(internal)?;
+    let total = row
+        .pipeline_count(&mut *tx, &project_ids, head.as_deref())
+        .await?;
     let rows: Vec<Value> = sqlx::query_scalar(&format!(
         "SELECT ({fields})-'name' {REVIEW_PIPELINES} ORDER BY c.id DESC LIMIT $6 OFFSET $7",
     ))
@@ -688,6 +683,28 @@ pub(super) async fn pipelines(
     tx.commit().await.map_err(internal)?;
     response(rows, total as u64)
 }
+
+impl Row {
+    pub(super) async fn pipeline_count<'a>(
+        &self,
+        db: impl sqlx::Executor<'a, Database = sqlx::Postgres>,
+        visible_projects: &[Uuid],
+        head: Option<&str>,
+    ) -> WebResult<i64> {
+        if visible_projects.is_empty() {
+            return Ok(0);
+        }
+        sqlx::query_scalar(&format!("SELECT count(*) {REVIEW_PIPELINES}"))
+            .bind(visible_projects)
+            .bind(&self.source_branch)
+            .bind(self.id)
+            .bind(head)
+            .fetch_one(db)
+            .await
+            .map_err(internal)
+    }
+}
+
 pub(super) const REVIEW_PIPELINES: &str = concat!(
     "FROM ci_pipelines c JOIN projects p ON p.id=c.project_id
     WHERE c.project_id=ANY($1) AND (c.merge_request_id=$3 OR (

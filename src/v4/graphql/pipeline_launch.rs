@@ -268,7 +268,7 @@ pub(super) async fn create(
                 let reference = record["ref"]
                     .as_str()
                     .ok_or_else(|| Error::new("Invalid pipeline ref"))?;
-                pipeline.header =
+                *pipeline.header =
                     super::pipeline_header::Fields::for_merge_request(status, reference.to_owned());
             }
             pipeline.error_messages = Some(PipelineMessageConnection::default());

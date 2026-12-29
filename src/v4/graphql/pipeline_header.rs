@@ -419,7 +419,7 @@ impl Header {
         });
         pipeline.detailed_status.favicon =
             crate::web::pipeline_favicon_path(&pipeline.detailed_status.icon);
-        pipeline.header = Fields {
+        *pipeline.header = Fields {
             status: Some(status),
             user_permissions: Some(PipelinePermissions {
                 destroy_pipeline: row.writable && role == Permission::Manage,

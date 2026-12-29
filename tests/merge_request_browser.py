@@ -183,6 +183,7 @@ def exercise(root):
                 page.wait_for_url(url + "/1")
                 for name in ["notes-tab","commits-tab","diffs-tab"]:
                     expect(page.get_by_test_id(name)).to_be_visible()
+                expect(page.get_by_role("link", name="Pipelines 0", exact=True)).to_be_visible()
                 assert page.get_by_test_id("title-content").inner_text()=="Review documentation"
                 expect(page.get_by_test_id("description-content")).to_have_text("Describe the setup in plain English.")
                 expect(page.get_by_test_id("description-content").locator("strong")).to_have_text("setup")
