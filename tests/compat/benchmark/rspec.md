@@ -58,19 +58,63 @@ families without a collector have null example counts.
 ## Native shared example control
 
 Before collecting upstream QA, the command runs the local
-[shared fixture](rspec_fixture.rb) twice in the temporary archive.
+[shared fixture](rspec_fixture.rb) three times in the temporary archive.
 `controls.shared.examples` records the owner and guest identities, the
 common definition on line 4 and their inclusion site on line 10. The
 second run adds `--tag selected`. Both identities must remain ready while
-the skipped and pending examples become filtered. Missing records,
-renumbering between runs and selection drift block discovery. None of the
-four fixture entries enters the upstream catalog.
+the skipped and pending examples become filtered. The third run selects
+`--tag no_match`. RSpec Core 3.13.0 clears the groups in its world when
+nothing matches. The formatter retains the original roots so the report
+can distinguish four filtered entries from an empty collection. Missing
+records, changed scoped IDs and selection drift block discovery. None of
+the four fixture entries enters the upstream catalog.
+
+When the complete QA discovery selects zero runnable examples, its exit
+code is 1. The blocked report includes the validated catalog and family
+totals if all 368 IDs were present. An incomplete collection remains a
+separate blocker without an example count.
 
 The [missing dependency fixture](rspec_missing.rb) deliberately requires
 an absent local module with gems disabled. Only a LoadError for that
 module yields the expected exit 43. Missing Ruby, other failures and
 unexpected success block collection. This control runs after the locked
 bundle checks. An unavailable real gem still blocks the run.
+
+## Offline discovery of 47 declarations with RSpec Core
+
+The [shared example runner](rspec_shared.py) loads 13 unchanged CE files
+whose shared definitions are local to the files. It checks the source
+blobs against F01, loads RSpec with `--dry-run` and uses no QA application
+modules, browser, server or credentials. This smaller check accepts
+Ruby 3.4.x and records the patch version. Full QA discovery still requires
+Ruby 3.4.10, Bundler 4.0.19 and the complete dependency set above.
+
+Supply `rspec-support-3.13.0.gem` and `rspec-core-3.13.0.gem` in a local
+cache directory. The command checks each package against the CHECKSUMS
+section of the pinned CE QA lock, then extracts the runner and libraries
+in a private temporary directory. It installs no gems. Use a fresh output
+path outside the source, scope and cache directories.
+
+```sh
+b=tests/compat/benchmark
+python3 -B scripts/compat.py run compat.benchmark.test_rspec_shared --timeout 90
+for mode in write verify; do
+  python3 -B "$b/rspec_shared.py" "$mode" --ce-source "$CE_CHECKOUT" \
+    --scope "$SCOPE_DIR" --scope-receipt "$SCOPE_RECEIPT" \
+    --gem-cache "$GEM_CACHE" --out "$OUT/shared.json" --tag smoke
+done
+```
+
+The unfiltered catalog digest covers titles, IDs, definition and inclusion
+sites, feature categories, flags, boolean tags and selection state. It
+includes 13 API and 34 browser examples. Of those, 43 use shared blocks.
+The smoke run must select exactly six and retain the other 41 as filtered.
+Repeat with `--tag no_match` and a different output path to exercise the
+empty selection. Both write and verify must report 47 filtered, zero
+ready and exit 1. Missing packages, lost examples or a changed report
+produce exit 2. The remaining 80 API and 241 browser declarations are
+listed as counts under `not_collected`. No example body runs and all
+product comparison legs remain blocked.
 
 ## Named QA datasets
 

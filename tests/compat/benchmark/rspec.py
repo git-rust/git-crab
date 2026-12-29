@@ -95,8 +95,24 @@ def source_family(name):
     return family
 
 
+class ZeroSelection(ValueError):
+    def __init__(self, examples):
+        super().__init__("zero runnable examples selected")
+        self.examples = examples
+
+
 def resolve(rows, expected):
-    ledger.require(rows, "zero examples collected or selected")
+    return runnable(catalog(rows, expected))
+
+
+def runnable(examples):
+    if not any(row["selection"] == "ready" for row in examples):
+        raise ZeroSelection(examples)
+    return examples
+
+
+def catalog(rows, expected):
+    ledger.require(rows, "zero examples collected")
     ledger.require(
         len(rows) == len(expected) and {r["id"] for r in rows} == expected,
         "missing, duplicate or unrecognized example",
@@ -109,7 +125,9 @@ def resolve(rows, expected):
             re.fullmatch(SPEC, row["file"])
             and type(row["line"]) is int
             and row["line"] > 0
+            and isinstance(row["included"], list)
             and all(re.fullmatch(SPEC + r":[1-9][0-9]*", site) for site in row["included"])
+            and name.split("[")[0] in [row["file"], *(site.split(":")[0] for site in row["included"])]
             and row["selection"] in SELECTIONS
             and row["title"],
             "invalid RSpec metadata",
@@ -135,9 +153,6 @@ def resolve(rows, expected):
             )
             entry["translated_case"] = users.case(name)["case_id"]
         resolved.append(entry)
-    ledger.require(
-        any(entry["selection"] == "ready" for entry in resolved), "zero runnable examples selected"
-    )
     return resolved
 
 
@@ -224,7 +239,7 @@ def command(args, cwd, env, stage):
 
 def discover(source, plan, tag=None):
     def git(*args):
-        return command(["git", "--no-lazy-fetch", *args], source, None, "pinned Git source")
+        return command(["git", "--no-lazy-fetch", "--no-replace-objects", *args], source, None, "pinned Git source")
 
     ledger.require(git("rev-parse", "HEAD").decode().strip() == ledger.CE, "unexpected CE revision")
     entries = {
@@ -237,16 +252,6 @@ def discover(source, plan, tag=None):
     )
     with tempfile.TemporaryDirectory() as path:
         root = Path(path).resolve()
-        source_data = git("archive", "--format=tar", ledger.CE, *INPUTS)
-        with tarfile.open(fileobj=io.BytesIO(source_data), mode="r:") as archive:
-            archive.extractall(root, filter="data")
-        qa = root / "qa"
-        ledger.require(
-            (root / "VERSION").read_text().strip() == "19.6.2"
-            and (root / ".ruby-version").read_text().strip() == RUBY
-            and ledger.digest((qa / "Gemfile.lock").read_bytes()) == GEMS,
-            "unexpected QA dependencies",
-        )
         allow = ("PATH", "GEM_HOME", "GEM_PATH", "BUNDLE_PATH", "RUBYLIB", "LD_LIBRARY_PATH")
         env = {k: os.environ[k] for k in allow if k in os.environ}
         env.update(
@@ -262,8 +267,18 @@ def discover(source, plan, tag=None):
             QA_RSPEC_DRY_RUN="true",
         )
         ledger.require(
-            command(["ruby", "-e", "print RUBY_VERSION"], qa, env, "ruby").decode() == RUBY,
+            command(["ruby", "--disable-gems", "-e", "print RUBY_VERSION"], root, env, "ruby").decode() == RUBY,
             "Ruby drift",
+        )
+        source_data = git("archive", "--format=tar", ledger.CE, *INPUTS)
+        with tarfile.open(fileobj=io.BytesIO(source_data), mode="r:") as archive:
+            archive.extractall(root, filter="data")
+        qa = root / "qa"
+        ledger.require(
+            (root / "VERSION").read_text().strip() == "19.6.2"
+            and (root / ".ruby-version").read_text().strip() == RUBY
+            and ledger.digest((qa / "Gemfile.lock").read_bytes()) == GEMS,
+            "unexpected QA dependencies",
         )
         ledger.require(
             command(["bundle", "--version"], qa, env, "bundle")
@@ -300,15 +315,16 @@ def discover(source, plan, tag=None):
             env,
             "RSpec collection",
         )
-        rows = resolve(ledger.decode(out.read_bytes()), plan.keys())
+        rows = catalog(ledger.decode(ledger.read_file(root, out.name)), plan.keys())
         for row in rows:
             upstream = plan[row["id"]]
-            definition, line = row["definition"].split("#L")
-            ledger.require(
-                definition in entries
-                and int(line) <= len((root / definition).read_bytes().splitlines()),
-                "missing RSpec source",
-            )
+            definition = row["definition"].split("#L")[0]
+            for site in [row["definition"], *row["included"]]:
+                path, line = site.split("#L")
+                ledger.require(
+                    path in entries and int(line) <= len((root / path).read_bytes().splitlines()),
+                    "missing RSpec source",
+                )
             row.update(
                 definition_blob=entries[definition],
                 declaration_blob=upstream["ce_blob"],
@@ -316,7 +332,7 @@ def discover(source, plan, tag=None):
                 scenario_ids=upstream["scenario_ids"],
                 required_legs=upstream["required_legs"],
             )
-        return rows, dict(shared=shared, missing_dependency="blocked_as_expected")
+        return runnable(rows), dict(shared=shared, missing_dependency="blocked_as_expected")
 
 
 def main():
@@ -346,6 +362,10 @@ def main():
         rows, checks = discover(args.ce_source, plan, args.tag)
         families = totals(rows)
         report.update(status="collected", controls=checks, families=families, examples=rows,
+                      sources=sources(scope["counts"], families))
+    except ZeroSelection as error:
+        families = totals(error.examples)
+        report.update(status="blocked", blocker=str(error), families=families, examples=error.examples,
                       sources=sources(scope["counts"], families))
     except ValueError as error:
         report.update(status="blocked", blocker=str(error), sources=sources(scope["counts"]))
