@@ -116,6 +116,52 @@ produce exit 2. The remaining 80 API and 241 browser declarations are
 listed as counts under `not_collected`. No example body runs and all
 product comparison legs remain blocked.
 
+## Extended native QA discovery
+
+Use the same two offline gems and Ruby 3.4.x as for shared discovery.
+The extended catalog checks all 212 feature spec paths against the CE
+Git tree and all 368 IDs against F01. It verifies a source manifest
+covering the untouched specs and nine helper or shared context files
+before Ruby loads them. It also checks the [reviewed dependency
+sites](rspec_catalog.py) and the original 47 examples within the
+larger catalog. The two catalogs overlap. Do not add their counts.
+
+```sh
+b=tests/compat/benchmark
+python3 -B scripts/compat.py run compat.benchmark.test_rspec_catalog --timeout 90
+for mode in write verify; do
+  python3 -B "$b/rspec_shared.py" "$mode" --catalog extended --tag smoke \
+    --ce-source "$CE_CHECKOUT" --scope "$SCOPE_DIR" --scope-receipt "$SCOPE_RECEIPT" \
+    --gem-cache "$GEM_CACHE" --out "$OUT/extended-smoke.json"
+done
+```
+
+| Family | F01 IDs | Native declarations | Selected by smoke | Outside this runner |
+| --- | ---: | ---: | ---: | ---: |
+| API | 93 | 82 | 12 | 11 |
+| Browser | 275 | 230 | 56 | 45 |
+| Total | 368 | 312 | 68 | 56 |
+
+RSpec Core enumerates 184 files, including 58 shared example inclusions.
+Each of the remaining 56 IDs in 28 files has an `unloaded` entry with its
+CE path, blob, required legs, family and dependency lines. A file can
+need multiple dependencies. These include the parameterized DSL, QA
+extension hooks, external contexts, Parallel, Praefect and FIPS key
+selection. They remain required and are excluded from the dry-run
+selection counts. Missing sources or helper bytes, a changed boundary
+or any omitted ID block verification with exit 2.
+
+Repeat both commands with a fresh path for each additional filter.
+`--tag all` uses the unfiltered catalog of 312. `--tag no_match` retains
+312 filtered and 56 unloaded entries and returns 1 for both commands.
+`--tag metrics` selects three declarations. The first example in
+`api/8_monitor/metrics_spec.rb` calls `skip` inside its body on line 20.
+The report records that line as `body_skip_site`. It keeps RSpec's
+`ready` selection because a dry run never executes the body. The three
+Users API translations and the twelve E8 assignments retain their IDs.
+Product attempts and behavioral passes remain zero. This mode does not
+evaluate the application runner's runtime filters or boot Rails.
+
 ## Named QA datasets
 
 The [parameter check](rspec_parameters.py) reads all six feature specs with
