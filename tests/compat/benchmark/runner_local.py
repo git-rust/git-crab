@@ -16,6 +16,7 @@ import ledger
 import pipelines_local as base_lab
 import runner_data as d
 import runner_protocol as p
+import runner_retention as retention
 import pipelines_contract as c
 import rest
 import rest_client as client
@@ -61,7 +62,7 @@ def exchange(origin, tokens):
     return send
 
 
-def register(repo, directory):
+def register(repo, directory, *, lifecycle=False):
     scope = ledger.decode(ledger.read_file(directory, "scope.lock.json"))
     ledger.require(
         scope["ce_sha"] == ce.PIN
@@ -75,7 +76,8 @@ def register(repo, directory):
     ledger.hexadecimal(scope["gitcrab_sha"], 40)
     tree = ce.tree(repo)
     rules = {}
-    for rule, (path, line, token) in d.RULES.items():
+    anchors = d.RULES | retention.RULES if lifecycle else d.RULES
+    for rule, (path, line, token) in anchors.items():
         raw = rest.git_blob(repo, ce.PIN, path)
         ledger.require(token in raw.decode().splitlines()[line - 1], "changed CE spec")
         # Workhorse is a supplementary source outside the F01 Rails inventory.
@@ -136,7 +138,7 @@ def register(repo, directory):
     )
 
 
-def setup(origin, tokens, ids, root):
+def setup(origin, tokens, ids, root, *, lifecycle=False):
     name = "runner-qa"
 
     def post(path, data):
@@ -164,12 +166,19 @@ def setup(origin, tokens, ids, root):
         c.matches(post(path + "/members", membership), dict(id=ids["reporter"], access_level=20)),
         "wrong role",
     )
+    if lifecycle:
+        code, _, raw = client.resource_exchange(
+            origin, tokens["owner"], "PUT", "/api/v4" + path, dict(keep_latest_artifact=False)
+        )
+        expected = dict(id=pid, visibility="private", keep_latest_artifact=False)
+        ledger.require(code == 200 and c.matches(ledger.decode(raw), expected)
+                       and c.matches(local.api(origin, tokens["owner"], path), expected), "project retention")
     cwd = root / "push"
     cwd.mkdir()
     git = local.git_ops
     env = git._environment(cwd)
     git._local(cwd, env, "init", "--template=", "-b", "main")
-    (cwd / ".gitlab-ci.yml").write_text(d.CONFIG)
+    (cwd / ".gitlab-ci.yml").write_text(d.RETENTION_CONFIG if lifecycle else d.CONFIG)
     git._local(cwd, env, "add", ".gitlab-ci.yml")
     git._local(cwd, env, "commit", "-m", "Inert tasks")
     commit = git._local(cwd, env, "rev-parse", "HEAD").decode("ascii").strip()
@@ -179,7 +188,7 @@ def setup(origin, tokens, ids, root):
     return pid, commit
 
 
-def run(output, binary):
+def run(output, binary, *, lifecycle=False):
     env = {k: os.environ[k] for k in ("PATH", "PGSHAREDIR", "LD_LIBRARY_PATH") if k in os.environ}
     pg = subprocess.check_output(["postgres", "--version"], env=env, text=True).split()[2]
     ledger.require(pg.startswith("17."), "PostgreSQL 17 required")
@@ -205,7 +214,10 @@ def run(output, binary):
             tokens["anonymous"] = ""
             port = 0
             processes = set()
-            for stage in ("assignment", "initial", "restart"):
+            stages = ["assignment", "initial", "restart"]
+            if lifecycle:
+                stages.append("erased")
+            for stage in stages:
                 output["stage"] = stage
                 with local.smoke.application(
                     root, env, with_process=True, binary=binary, port=port
@@ -219,9 +231,10 @@ def run(output, binary):
                     if stage == "assignment":
                         port = client.endpoint(origin)
                         actors = ids
-                        pid, commit = setup(origin, tokens, ids, root)
+                        pid, commit = setup(origin, tokens, ids, root, lifecycle=lifecycle)
                         journey = p.Lab(exchange(origin, tokens), pid, commit)
                         output["steps"] = journey.rows
+                        artifacts = retention.Lifecycle(journey) if lifecycle else None
                         journey.seed()
                     else:
                         ledger.require(
@@ -232,9 +245,17 @@ def run(output, binary):
                         )
                         journey.http = exchange(origin, tokens)
                         if stage == "initial":
-                            journey.resume()
-                        journey.verify(stage + ".verify")
-                        if stage == "restart":
+                            (artifacts or journey).resume()
+                        if stage != "erased":
+                            journey.verify(stage + ".verify")
+                            if artifacts is not None:
+                                artifacts.verify(stage + ".verify")
+                        if artifacts is not None and stage == "restart":
+                            artifacts.erase()
+                            artifacts.verify("erase.verify", erased=True)
+                        if stage == "erased":
+                            artifacts.verify("reopen.verify", erased=True)
+                        if stage == stages[-1]:
                             journey.cleanup()
                     processes.add(child.pid)
                 ledger.require(child.poll() is not None, "child alive")
@@ -254,6 +275,7 @@ def main():
         parser.add_argument("--" + name, type=Path, required=True)
     for name in ("source-sha", "binary-sha256"):
         parser.add_argument("--" + name, required=True)
+    parser.add_argument("--artifact-lifecycle", action="store_true", help="exercise keep, expiry and job erasure")
     args = parser.parse_args()
     if (
         args.out.exists()
@@ -294,8 +316,10 @@ def main():
             driver_sha=driver,
             driver_dirty=bool(dirty),
         )
-        output.update(register(args.ce_source, args.scope))
-        run(output, binary)
+        if args.artifact_lifecycle:
+            output["mode"] = "artifact_lifecycle"
+        output.update(register(args.ce_source, args.scope, lifecycle=args.artifact_lifecycle))
+        run(output, binary, lifecycle=args.artifact_lifecycle)
     except Exception as exc:
         output["fault"] = type(exc).__name__
     with args.out.open("xb") as file:

@@ -33,6 +33,7 @@ class Lab:
         headers=None,
         raw=False,
         waiting=False,
+        collecting=False,
     ):
         ledger.require(name not in self.names, "reused selector")
         self.names.add(name)
@@ -51,11 +52,26 @@ class Lab:
             return None
         method = route.split()[0]
         path = d.target(kind, *ids)
-        for attempt in range(21):
+        deadline = time.monotonic() + 40 if collecting else None
+        if collecting:
+            ledger.require(kind == "archive" and status == 404 and not waiting, "unexpected collection probe")
+            self.row["whole_before_collection"] = 0
+        for attempt in range(41 if collecting else 21):
             code, self.headers, body = self.http(actor, method, path, data, headers or {})
-            if not (waiting and code == 200 and body.strip() == b"[]" and attempt < 20):
+            if deadline is not None:
+                self.row.setdefault("first_status", code)
+                if not self.check(time.monotonic() <= deadline, "collection_deadline") or code != 200:
+                    break
+                if not self.check(body == d.archive(d.SHORT), "unexpected_pending_archive"):
+                    break
+                self.row["whole_before_collection"] += 1
+                self.row["sha256"] = ledger.digest(body)
+                if attempt < 40:
+                    time.sleep(1)
+            elif waiting and code == 200 and body.strip() == b"[]" and attempt < 20:
+                time.sleep(0.25)
+            else:
                 break
-            time.sleep(0.25)
         self.row["status"] = code
         if not self.check(code == status, "status"):
             if status == 206:
@@ -231,7 +247,7 @@ class Lab:
         )
         return self.ask(name, "update", key, data=data, actor="anonymous", raw=True) is not None
 
-    def resume(self):
+    def resume(self, *, consumer_archive=None):
         if self.active is None:
             self.ask("resume", "job", self.pid, None)
             return
@@ -276,6 +292,8 @@ class Lab:
             expected=d.archive(),
             headers={"JOB-TOKEN": job["token"]},
         ):
+            return
+        if consumer_archive is not None and not consumer_archive(job["token"]):
             return
         self.completed = self.finish("finish.consumer", self.consumer, job["token"], b"")
 
