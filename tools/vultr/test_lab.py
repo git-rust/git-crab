@@ -20,7 +20,7 @@ class Provision(unittest.TestCase):
         temp = self.enterContext(tempfile.TemporaryDirectory())
         self.base = Path(temp) / "vultr"
         self.base.mkdir()
-        self.env = dict(RUNNER_TEMP=temp, GITHUB_RUN_ID="123", GITHUB_RUN_ATTEMPT="2",
+        self.env = dict(RUNNER_TEMP=temp, MODE="smoke", GITHUB_RUN_ID="123", GITHUB_RUN_ATTEMPT="2",
                         GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REF="refs/heads/main",
                         GITHUB_REPOSITORY="git-rust/git-crab", GITHUB_REF_PROTECTED="true",
                         CONFIRMED="true", VULTR_API_KEY="synthetic-key")
@@ -105,6 +105,41 @@ class Provision(unittest.TestCase):
         self.tf.assert_not_called()
         self.cloud.assert_not_called()
 
+    def test_firewall_only_has_no_compute_consent_or_keys(self):
+        with patch.dict(os.environ, MODE="firewall", CONFIRMED="false"):
+            self.assertIn("firewall verified", self.check(0))
+        self.assertEqual(self.actions, [lab.GROUP])
+        self.assertFalse((self.base / "ip").exists())
+        variables = json.loads((self.base / self.name / "lab.auto.tfvars.json").read_text())
+        self.assertFalse(variables["confirmed"])
+        self.assertTrue(variables["firewall_only"])
+        self.assertEqual(variables["host_private"], "")
+        self.assertEqual(sum(call.args[1] == "plan" for call in self.tf.call_args_list), 1)
+
+    def test_mode_and_billing_gate_must_agree(self):
+        for mode, consent in (("firewall", "true"), ("smoke", "false"), ("other", "true"),
+                              ("firewall", ""), ("firewall", "false ")):
+            with self.subTest(mode=mode), patch.dict(os.environ, MODE=mode, CONFIRMED=consent):
+                self.check(2)
+        self.tf.assert_not_called()
+        self.cloud.assert_not_called()
+
+    def test_firewall_mode_refuses_unexpected_vm_in_plan(self):
+        def extra_instance(work, command, *args):
+            if command == "show":
+                return json.dumps({"resource_changes": [{"address": addr, "change": {"actions": ["create"]}}
+                                                        for addr in [lab.GROUP, lab.RULE, lab.VM]]})
+            return self.terraform(work, command, *args)
+        self.tf.side_effect = extra_instance
+        with patch.dict(os.environ, MODE="firewall", CONFIRMED="false"):
+            self.assertIn("unexpected Terraform changes", self.check(1))
+        self.assertEqual(self.actions, [])
+
+    def test_computed_source_matches_the_runner(self):
+        self.rules[0]["source"] = "8.8.8.8/32"
+        self.check(0)
+        self.assertEqual(self.actions, [lab.GROUP, lab.VM])
+
     def test_no_spend_for_unexpected_plan_or_regional_price(self):
         for change in ({"hourly_cost": 0.331}, {"location_cost": {"fra": {"hourly_cost": 0.45}}},
                        {"disk": 80}, {"ram": 8192}, {"vcpu_count": 4}, {"locations": ["ewr"]}):
@@ -123,7 +158,9 @@ class Provision(unittest.TestCase):
         self.tf.assert_not_called()
 
     def test_ssh_rule_drift_blocks_vm(self):
-        for change in (dict(subnet_size=0), dict(source="cloudflare"), dict(port="80"), dict(action="drop")):
+        for change in (dict(subnet_size=0), dict(source="cloudflare"), dict(port="80"),
+                       dict(source="0.0.0.0/0"), dict(source="8.8.8.9/32"), dict(source="8.8.8.8/24"),
+                       dict(port="22:23"), dict(port="21:22"), dict(port=""), dict(action="drop")):
             with self.subTest(change=change), patch.dict(self.rules[0], change):
                 self.assertIn("SSH rule", self.check(1))
                 self.assertEqual(self.actions, [lab.GROUP])
@@ -131,6 +168,21 @@ class Provision(unittest.TestCase):
                 self.groups.clear()
         self.rules = []
         self.check(1)
+        self.assertEqual(self.actions, [lab.GROUP])
+
+    def test_failed_apply_reads_back_drift_but_never_continues(self):
+        def failed(work, command, *args):
+            result = self.terraform(work, command, *args)
+            if command == "apply":
+                raise lab.LabError("Terraform apply failed (exit 1)")
+            return result
+        self.tf.side_effect = failed
+        self.rules[0].update(source="synthetic-private", subnet="192.0.2.2")
+        log = self.check(1)
+        self.assertIn("Terraform apply failed", log)
+        self.assertIn("source", log)
+        self.assertIn("subnet", log)
+        self.assertNotIn("192.0.2.2", log)
         self.assertEqual(self.actions, [lab.GROUP])
 
     def test_replacement_and_wrong_plan_refused(self):
@@ -162,6 +214,25 @@ class Provision(unittest.TestCase):
 
 
 class Inventory(unittest.TestCase):
+    def test_distinguish_terraform_errors_without_leaking_provider_context(self):
+        with patch.dict(os.environ, RUNNER_TEMP="."), patch("lab.subprocess.run") as run:
+            run.return_value.returncode = 1
+            run.return_value.stdout = "sensitive"
+            for raw, reason in [
+                ('Error: Resource postcondition failed\n  on main.tf line 120, in resource "vultr_firewall_rule" "ssh":',
+                 "postcondition"),
+                ("Error: Provider produced inconsistent result after apply\nWhen applying changes to "
+                 "vultr_firewall_rule.ssh, provider returned an\nunexpected new value: Root object was present, "
+                 "but now absent.", "absent"),
+            ]:
+                run.return_value.stderr = raw + "\nprivate"
+                with self.assertRaises(lab.LabError) as error:
+                    lab.invoke("terraform", "apply", cwd=Path("."), stage="Terraform apply")
+                self.assertIn(reason, str(error.exception))
+                self.assertIn(lab.RULE, str(error.exception))
+                self.assertNotIn("sensitive", str(error.exception))
+                self.assertNotIn("private", str(error.exception))
+
     def test_all_pages_and_opaque_cursor(self):
         pages = [page("instances", [{"id": 1}], "a+/=", 2), page("instances", [{"id": 2}], total=2)]
         with patch("lab.cli", side_effect=pages) as cli:

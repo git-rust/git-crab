@@ -2,6 +2,9 @@ mock_provider "vultr" {
   mock_resource "vultr_firewall_group" {
     defaults = { id = "test-firewall" }
   }
+  mock_resource "vultr_firewall_rule" {
+    defaults = { source = "8.8.8.8/32" }
+  }
   mock_resource "vultr_instance" {
     defaults = { main_ip = "192.0.2.10" }
   }
@@ -27,6 +30,29 @@ run "no_unconfirmed_firewall" {
     firewall_only = true
   }
   expect_failures = [vultr_firewall_group.bench]
+}
+
+run "standalone_check_cannot_enable_compute" {
+  command = plan
+  variables {
+    check_firewall = true
+  }
+  expect_failures = [vultr_firewall_group.bench]
+}
+
+run "standalone_firewall_without_keys" {
+  command = apply
+  variables {
+    check_firewall = true
+    firewall_only  = true
+    host_private   = ""
+    host_public    = ""
+    client_public  = ""
+  }
+  assert {
+    condition     = length(vultr_instance.bench) == 0 && output.ipv4 == null && vultr_firewall_rule.ssh.source == "8.8.8.8/32"
+    error_message = "The standalone check can only manage the runner's firewall."
+  }
 }
 
 run "invalid_run" {
@@ -103,7 +129,7 @@ run "confirmed_lab" {
       vultr_firewall_rule.ssh.port == "22" &&
       vultr_firewall_rule.ssh.subnet == var.runner_ip &&
       vultr_firewall_rule.ssh.subnet_size == 32 &&
-      vultr_firewall_rule.ssh.source == ""
+      vultr_firewall_rule.ssh.source == "${var.runner_ip}/32"
     )
     error_message = "Restrict SSH to the runner IPv4 on the attached firewall."
   }

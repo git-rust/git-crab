@@ -27,8 +27,10 @@ case ${1:-} in
         ./terraform test
         ;;
     prepare)
-        ssh-keygen -q -t ed25519 -N '' -C gc-client -f client
-        ssh-keygen -q -t ed25519 -N '' -C gc-host -f host
+        if [[ ${MODE:?} != firewall ]]; then
+            ssh-keygen -q -t ed25519 -N '' -C gc-client -f client
+            ssh-keygen -q -t ed25519 -N '' -C gc-host -f host
+        fi
         curl -q -4fsS --max-time 15 --retry 2 https://checkip.amazonaws.com/ > runner-ip
         # The provider and CLI omit the hourly and regional prices.
         curl -q -fsS --max-time 15 --retry 2 'https://api.vultr.com/v2/plans?per_page=500' > catalog.json
