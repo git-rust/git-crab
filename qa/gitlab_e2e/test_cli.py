@@ -80,7 +80,7 @@ class Cli(unittest.TestCase):
             shard, = self.documents()
             expected = dict(run_id="123", run_attempt="2", github_sha="a" * 40, reference=CE)
             self.assertEqual(shard["run"], expected)
-            with patch("deploy.gitlab_e2e.report.report", self.report):
+            with patch("qa.gitlab_e2e.report.report", self.report):
                 cli.main(["--mode", "report", "--output", str(self.root / "report"), "--inputs", str(self.output)])
             self.assertEqual(self.report.call_args.kwargs["expected_run"], expected)
 
@@ -112,7 +112,7 @@ class Cli(unittest.TestCase):
             runs.append(run)
             return 0
 
-        with patch("deploy.gitlab_e2e.report.report", capture), redirect_stdout(StringIO()), \
+        with patch("qa.gitlab_e2e.report.report", capture), redirect_stdout(StringIO()), \
                 patch.dict(os.environ, ACTIONS | {"FORGE_BIN": "prebuilt"}):
             for i in range(2):
                 self.assertEqual(cli.main(["--target", "both", "--suite", "ordinary", "--root", str(self.root),
