@@ -11,6 +11,7 @@ import tempfile
 import conversion
 import conversion_grants as grants
 import conversion_copies as copies
+import conversion_issue_history as history
 import conversion_lfs as lfs
 import conversion_upload as upload
 import fixtures_local as lab
@@ -111,11 +112,14 @@ def imports(home, env, binary, folder, raw, plan):
 
 
 def exercise(checkpoint, executable, e8, source, binary, driver, attempt, *,
-             project_grants=False, project_upload=False, project_lfs=False, upload_api=False, lfs_api=False):
+             project_grants=False, project_upload=False, project_lfs=False, upload_api=False, lfs_api=False,
+             project_issues=False):
     ledger.require(not (project_lfs and project_grants), "choose one registry history")
     ledger.require(not lfs_api or project_lfs, "LFS API requires project LFS")
     ledger.require(not upload_api or project_upload, "upload API requires project upload")
     ledger.require(not project_upload or project_grants, "project upload requires project grants")
+    ledger.require(not project_issues or project_grants, "project issues require project grants")
+    ledger.require(not (project_issues and upload_api), "use distinct API rehearsals for fresh accounts")
     raw, _, _ = copies.stages.read_e8(source, binary, e8)
     sqlx = lab_driver.sqlx_digest(source)
     with tempfile.TemporaryDirectory(prefix="d05-") as tmp:
@@ -142,6 +146,8 @@ def exercise(checkpoint, executable, e8, source, binary, driver, attempt, *,
             mapping = imports(home, env, selected, folder, raw, plan)
             if project_grants:
                 result["project_grants"] = grants.exercise(home, env, selected, folder, raw, plan, mapping)
+            if project_issues:
+                result["project_issues"] = history.exercise(home, env, selected, folder, raw, plan, mapping)
             if registry is not None:
                 result["project_lfs"] = lfs.exercise(home, env, selected, folder, raw, plan, mapping, registry,
                                                      api=lfs_api)
@@ -162,6 +168,7 @@ def main(argv=None):
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--executable", type=Path, required=True)
     parser.add_argument("--project-grants", action="store_true", help="import grants on generated Git repositories")
+    parser.add_argument("--project-issues", action="store_true", help="import and edit the UI history with --project-grants")
     parser.add_argument("--project-upload", action="store_true", help="check the attachment with --project-grants")
     parser.add_argument("--upload-api", action="store_true", help="replay attachment aliases and deletion after restart")
     parser.add_argument("--project-lfs", action="store_true", help="rehearse the frozen LFS registry history")
@@ -171,7 +178,7 @@ def main(argv=None):
         result = exercise(args.checkpoint, args.executable, copies.stages.read(args.e8),
                           args.source, args.binary, args.driver, args.attempt, project_grants=args.project_grants,
                           project_upload=args.project_upload, project_lfs=args.project_lfs,
-                          upload_api=args.upload_api, lfs_api=args.lfs_api)
+                          upload_api=args.upload_api, lfs_api=args.lfs_api, project_issues=args.project_issues)
     except (OSError, http.client.HTTPException, KeyError, TypeError, ValueError, AttributeError, RuntimeError,
             snapshot.CheckpointError, subprocess.SubprocessError):
         print(json.dumps(dict(invalid=True, behavioral_passes=0, release=False)))
