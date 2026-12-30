@@ -166,7 +166,7 @@ async fn events(
     let offset = q
         .offset
         .map_or(i64::from(page) * i64::from(limit), i64::from);
-    sqlx::query_as(concat!(
+    let mut rows: Vec<Event> = sqlx::query_as(concat!(
         include_str!("activity.sql"),
         include_str!("event_list.sql")
     ))
@@ -179,7 +179,15 @@ async fn events(
     .bind(offset)
     .fetch_all(&app.db)
     .await
-    .map_err(internal)
+    .map_err(internal)?;
+    for row in &mut rows {
+        if row.kind == "wiki"
+            && let Some(slug) = &row.item_path
+        {
+            row.item_path = Some(crate::v4::wiki::web::article_suffix(app, slug)?);
+        }
+    }
+    Ok(rows)
 }
 
 pub(super) async fn list(
@@ -326,6 +334,7 @@ impl Event {
         let (kind, icon) = match self.kind.as_str() {
             "issue" => ("opened", "status_open"),
             "comments" => ("commented", "comment"),
+            "wiki" => ("wiki", "book"),
             "merged" if self.action.starts_with("accepted") => ("merged", "merge-request"),
             "merged" => ("opened", "merge-request"),
             _ => ("pushed", "commit"),
@@ -357,7 +366,16 @@ impl Event {
             ("project-activity-item", user, inline, "")
         };
         let path = escape(&self.path);
-        let target = if let Some(suffix) = &self.item_path {
+        let target = if self.kind == "wiki" {
+            let title = escape(&self.title);
+            match &self.item_path {
+                Some(suffix) => format!(
+                    r#"<a class="event-target-link" href="/{path}{}">{title}</a>"#,
+                    escape(suffix)
+                ),
+                None => format!(r#"<span class="event-target-title">{title}</span>"#),
+            }
+        } else if let Some(suffix) = &self.item_path {
             let (reference, title) = self.title.split_once(' ').unwrap_or_default();
             let title = escape(title);
             format!(

@@ -502,6 +502,66 @@ fn attachments_and_page_actions_keep_their_own_addresses() {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn wiki_activity_tracks_page_changes_and_respects_current_visibility() {
+    let dir = tempfile::tempdir().expect("wiki fixture");
+    let root = dir.path();
+    let db = Postgres::start(root);
+    let (_app, base) = serve(db.forge(), root);
+    let owner = GitAccount::create(&db, root, &base, "owner");
+    let reader = GitAccount::create(&db, root, &base, "reader");
+    let api = Api::new(&base, &owner);
+    let project = api.post(
+        "/api/v4/projects",
+        json!({"name":"manual","visibility":"public"}),
+    );
+    let project = format!("/api/v4/projects/{}", project["id"]);
+    let pages = format!("{project}/wikis");
+    let feed = |actor: &GitAccount| {
+        let (status, body) = request(
+            &base,
+            "/owner/manual/-/activity",
+            &["--header", &actor.basic, "--cookie", "event_filter=wiki"],
+        );
+        assert_eq!(status, 200);
+        serde_json::from_str::<Value>(&body).expect("activity feed")
+    };
+    api.post(
+        &format!("{project}/issues"),
+        json!({"title":"Separate issue"}),
+    );
+    api.post(&pages, json!({"title":"Guide/Start","content":"first"}));
+    api.put(
+        &format!("{pages}/Guide%2FStart"),
+        json!({"title":"Guide/Install","content":"second"}),
+    );
+    let visible = feed(&reader);
+    assert_eq!(visible["count"], 2);
+    let html = visible["html"].as_str().expect("wiki events");
+    assert!(html.contains("created wiki page"));
+    assert!(html.contains("updated wiki page"));
+    assert!(html.contains(r#"href="/owner/manual/-/wikis/Guide/Install""#));
+    assert!(!html.contains("Separate issue"));
+    api.put(&project, json!({"wiki_access_level":"private"}));
+    assert_eq!(feed(&reader)["count"], 0);
+    api.post(
+        &format!("{project}/members"),
+        json!({"username":"reader","access_level":20}),
+    );
+    assert_eq!(feed(&reader)["count"], 2);
+    api.expect("DELETE", &format!("{pages}/Guide%2FInstall"), None, 204);
+    let deleted = feed(&reader);
+    assert_eq!(deleted["count"], 3);
+    assert!(
+        deleted["html"]
+            .as_str()
+            .is_some_and(|html| html.contains("deleted wiki page"))
+    );
+    api.put(&project, json!({"wiki_access_level":"disabled"}));
+    assert_eq!(feed(&owner)["count"], 0);
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn wiki_html_links_only_visible_issue_references_across_restarts() {
     let dir = tempfile::tempdir().expect("wiki fixture");
     let root = dir.path();

@@ -350,6 +350,41 @@ fn content(
         .unwrap_or_else(|| json!({}));
     Ok((text.into(), data))
 }
+async fn record_change(
+    db: &mut sqlx::PgConnection,
+    project: Uuid,
+    seq: i64,
+    old: Option<&Page>,
+    new: Option<&Page>,
+    actor: Option<&str>,
+) -> WebResult<()> {
+    if let Some(before) = old
+        && new.is_none_or(|after| after.slug != before.slug)
+    {
+        record(db, project, seq, before, true).await?;
+    }
+    if let Some(after) = new {
+        record(db, project, seq, after, false).await?;
+    }
+    if let Some(actor) = actor {
+        let (page, action) = match (old, new) {
+            (None, Some(page)) => (page, "created"),
+            (Some(_), Some(page)) => (page, "updated"),
+            (Some(page), None) => (page, "deleted"),
+            (None, None) => return Ok(()),
+        };
+        sqlx::query("INSERT INTO wiki_activity(seq,slug,actor,action) VALUES($1,$2,$3,$4)")
+            .bind(seq)
+            .bind(&page.slug)
+            .bind(actor)
+            .bind(action)
+            .execute(db)
+            .await
+            .map_err(internal)?;
+    }
+    Ok(())
+}
+
 async fn record(
     db: &mut sqlx::PgConnection,
     project: Uuid,
@@ -571,14 +606,15 @@ async fn change(
             .fetch_one(&mut *tx)
             .await
             .map_err(internal)?;
-    if let Some(before) = &old
-        && new.as_ref().is_none_or(|p| p.slug != before.slug)
-    {
-        record(&mut tx, repo.id, seq, before, true).await?;
-    }
-    if let Some(after) = &new {
-        record(&mut tx, repo.id, seq, after, false).await?;
-    }
+    record_change(
+        &mut tx,
+        repo.id,
+        seq,
+        old.as_ref(),
+        new.as_ref(),
+        Some(&repo.actor),
+    )
+    .await?;
     tx.commit().await.map_err(internal)?;
     storage::publish(&repo, Some(&sha)).await?;
     Ok(new)

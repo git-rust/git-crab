@@ -33,4 +33,14 @@ WITH visible AS MATERIALIZED (
     WHERE ($2='project' OR $3::text IS NULL OR n.author=$3)
       AND (NOT n.internal OR forge_can_read_internal_issue_notes($1,i.project_id))
       AND EXISTS(SELECT FROM forge_readable_issues($1,i.project_id) v WHERE v.id=i.id)
+    UNION ALL
+    SELECT p.api_id,p.path,e.actor,e.created_at,e.action||' wiki page',w.title,
+        CASE WHEN NOT w.removed THEN w.slug END,e.id,'wiki'
+    FROM visible p JOIN wiki_edits w ON w.project_id=p.id
+    JOIN wiki_activity e ON e.seq=w.seq AND e.slug=w.slug
+    JOIN projects project ON project.id=p.id
+    JOIN forge_readable_projects($1) readable ON readable.id=p.id
+    WHERE ($2='project' OR $3::text IS NULL OR e.actor=$3)
+      AND (project.wiki_access_level='enabled' OR
+           (project.wiki_access_level='private' AND greatest(readable.direct_level,readable.group_level) IS NOT NULL))
 )
