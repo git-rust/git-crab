@@ -29,7 +29,7 @@ for file in .env compose.override.y{a,}ml docker-compose.override.y{a,}ml; do
 done
 export DOCKER_HOST=unix:///var/run/docker.sock BUILDX_BUILDER=default
 empty docker ps -aq && empty docker volume ls -q && empty docker network ls -q --filter type=custom || refuse
-python3 -B -c 'from playwright.sync_api import sync_playwright'
+python3 -B -c 'from playwright.async_api import async_playwright'
 
 work=$(mktemp -d /tmp/gitcrab-compose.XXXXXXXXXX)
 started=false
