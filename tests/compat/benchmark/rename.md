@@ -421,3 +421,50 @@ W06 `identities` difference at
 `claim_issues.replacement.owner.search` in `restart_drift`. Missing or
 ambiguous control evidence exits 2. The 49 additional W04 and W06
 observations add no REST keys, component votes or paired CE evidence.
+
+## Recheck Wiki images after the old URL changes hands
+
+Add `--reclaim-wiki` with `--fork-wiki --reclaim-path`. The owner writes
+a third Home page in the replacement project and uploads a gray pixel
+as `image.png`. All three uploads have the same filename and size. Their
+bytes and upload paths must differ. A lost write response blocks the run
+without a second write.
+
+```sh
+for fault in none wrong-reclaimed-image; do
+  code=0
+  python3 -B tests/compat/benchmark/rename_local.py \
+    --scope "$SCOPE" --ce-source "$CE" --binary "$FORGE_BIN" \
+    --binary-sha256 "$DIGEST" --source-sha "$SOURCE" \
+    --disconnect-transfer --event-pages --fork-issues --pending-ci \
+    --git-access --lfs --fork-wiki --reclaim-path --reclaim-lfs \
+    --reclaim-issues --reclaim-wiki --fault "$fault" \
+    --out "$OUT_DIR/claim-wiki-$fault.json" || code=$?
+  printf '%s exit %s\n' "$fault" "$code"
+done
+python3 -B scripts/compat.py run compat.benchmark.test_rename_wiki --timeout 120
+```
+
+Before and after the second restart, read each page and its search
+excerpt by project ID. Check the attachment bytes in three fresh Wiki
+clones. Independently read the images over HTTP without following redirects.
+
+| Link and upload | Owner | Reporter | Maintainer | Outsider |
+| --- | ---: | ---: | ---: | ---: |
+| Renamed source | 200 | 404 | 200 | 404 |
+| Private fork | 200 | 404 | 404 | 404 |
+| Original project path with replacement upload | 200 | 200 | 404 | 404 |
+| Original project path with source upload | 404 | 404 | 404 | 404 |
+| Intermediate project path with source upload | 301 | 404 | 301 | 404 |
+
+Require exact PNG bytes on success. Only the intermediate path may
+redirect, to the renamed source attachment on the same server. Neither
+redirects nor denials may contain a PNG. Reports omit upload paths and
+image bodies.
+
+A matching run exits 0. The control reads the real source image in place
+of the owner's final replacement request. Require HTTP 200, exit 1 and
+`reclaim_wiki_control_matched=true`. Expect a single `bytes` difference at
+`reclaimed.restart.claim_wiki.replacement.owner` and only
+`claim_wiki.replacement.owner` in `restart_drift`. An incomplete control
+exits 2. The 61 additional W06 observations give no component or CE votes.

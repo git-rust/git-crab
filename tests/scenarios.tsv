@@ -397,7 +397,7 @@ compat.benchmark.test_rename_pending	tests/compat/benchmark/test_rename_pending.
 compat.benchmark.rename_reclaim	tests/compat/benchmark/rename_reclaim.py	helper	0	benchmark-rename	fixture	python	compat.benchmark.rename_local	-
 compat.benchmark.test_rename_reclaim	tests/compat/benchmark/test_rename_reclaim.py	pr	20	benchmark-rename	fixture	python	-	-
 compat.benchmark.rename_wiki	tests/compat/benchmark/rename_wiki.py	helper	0	benchmark-rename	fixture	python	compat.benchmark.rename_local	-
-compat.benchmark.test_rename_wiki	tests/compat/benchmark/test_rename_wiki.py	pr	18	benchmark-rename	fixture	python	-	-
+compat.benchmark.test_rename_wiki	tests/compat/benchmark/test_rename_wiki.py	pr	24	benchmark-rename	fixture	python	-	-
 compat.benchmark.rename_clients	tests/compat/benchmark/rename_clients.py	helper	0	benchmark-rename	fixture	python	compat.benchmark.rename_local	-
 compat.benchmark.rename_data	tests/compat/benchmark/rename_data.py	helper	0	benchmark-rename	fixture	python	compat.benchmark.rename_local	-
 compat.benchmark.rename_local	tests/compat/benchmark/rename_local.py	manual	1	benchmark-rename	temp	local,ce-source,git,python	-	--scope <lock-directory> --binary <forge-server> --binary-sha256 <digest> --source-sha <commit> --ce-source <checkout> --out <new-file>
