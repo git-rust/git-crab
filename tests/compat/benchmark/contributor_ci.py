@@ -89,6 +89,7 @@ class Coordinator:
 
     def submit(self, journey, origin, tokens, proc, artifact):
         self.pid, self.branch = journey.values["id"], journey.values["branch"]
+        self.owner_id = journey.actors[c.OWNER]
         self.topic, self.artifact = journey.topic, artifact
         self.lab = runner_protocol.Lab(transport(origin, tokens, proc), self.pid, self.topic)
         self.report.update(steps=self.lab.rows, topic=self.topic)

@@ -39,7 +39,7 @@ READ = ("packages", "files", "by_name", "by_id", "tag_detail", "release_detail",
         "environment_detail", "deployment_detail")
 REJECT = ("denied_upload", "denied_release")
 PHASES = ("published", "reloaded", "removed", "revoked")
-BINDINGS = ("tag", "release", "tag_detail", "release_detail")
+BINDINGS = ("tag", "release", "environment", "deployment", "tag_detail", "release_detail")
 CONFLICTS = {
     "Repository is busy; retry": "repository_busy",
     "Release already exists": "duplicate_release",
@@ -115,14 +115,21 @@ def validate_link(expected, observed, wanted, fetched):
     c.check(observed == expected and fetched == wanted, "W09", "release_to_package")
 
 
-def validate_record(merged, tag, release, environment, deployment, summary):
+def manual_deployment(merged, owner_id):
+    return dict(ref=TAG, sha=merged, status="success", deployable=None,
+                user=dict(id=owner_id, username=c.NAMES[c.OWNER]))
+
+
+def validate_record(merged, tag, release, environment, deployment, summary, *, owner_id):
     c.fields(tag, dict(name=TAG, commit=dict(id=merged)), "W09", "tag_to_merge")
-    c.fields(release, dict(tag_name=TAG, name=RELEASE_NAME, commit=dict(id=merged)), "W09", "release_to_tag")
+    c.fields(release, dict(tag_name=TAG, name=RELEASE_NAME, commit=dict(id=merged), author=dict(id=owner_id)),
+             "W09", "release_to_tag")
     deployment_id, environment_id = summary["deployment_id"], summary["environment_id"]
-    last = dict(id=deployment_id, ref=TAG, sha=merged, status="success", deployable=None)
+    last = dict(manual_deployment(merged, owner_id), id=deployment_id, iid=summary["deployment_iid"])
     c.fields(deployment, dict(**last, environment=dict(id=environment_id, name=ENVIRONMENT)),
              "W09", "deployment_to_tag")
-    c.fields(environment, dict(id=environment_id, name=ENVIRONMENT, last_deployment=last),
+    c.fields(environment, dict(id=environment_id, name=ENVIRONMENT, tier="testing", state="available",
+                               last_deployment=last),
              "W09", "environment_to_deployment")
 
 
@@ -160,6 +167,11 @@ class Publication:
 
     def binding(self, operation):
         j = self.journey
+        if operation == "environment":
+            return dict(name=ENVIRONMENT, tier="testing", state="available")
+        if operation == "deployment":
+            return dict(manual_deployment(self.merged, j.actors[c.OWNER]),
+                        environment=dict(id=self.params["environment_id"], name=ENVIRONMENT))
         commit = dict(id=self.merged, parent_ids=[j.base, j.topic])
         if operation in ("tag", "tag_detail"):
             release = None if operation == "tag" else dict(tag_name=TAG, description="")
@@ -228,6 +240,11 @@ class Publication:
             c.fields(body, self.binding(operation), owner, operation+"_binding")
             if operation in ("release", "release_detail"):
                 self.pin("link_id", body["assets"]["links"][0].get("id"))
+            elif operation == "environment":
+                self.pin("environment_id", body.get("id"))
+            elif operation == "deployment":
+                self.pin("deployment_id", body.get("id"))
+                self.pin("deployment_iid", body.get("iid"))
             self.summary["steps"][-1]["binding"] = True
         return body
 
@@ -243,11 +260,9 @@ class Publication:
         self.target = BASELINE if self.summary["fault"] == "wrong-asset" else BINARY
         self.asset = dict(name="Merged guide", url=self.links[self.target], link_type="package")
         self.call("release", "POST", RELEASES, dict(tag_name=TAG, name=RELEASE_NAME, assets=dict(links=[self.asset])))
-        environment = self.call("environment", "POST", ENVIRONMENTS, dict(name=ENVIRONMENT, tier="testing"))
-        self.pin("environment_id", environment.get("id"))
-        deployment = self.call("deployment", "POST", DEPLOYMENTS, dict(environment=ENVIRONMENT, ref=TAG,
-                                                                      tag=True, sha=self.merged, status="success"))
-        self.pin("deployment_id", deployment.get("id"))
+        self.call("environment", "POST", ENVIRONMENTS, dict(name=ENVIRONMENT, tier="testing"))
+        self.call("deployment", "POST", DEPLOYMENTS, dict(environment=ENVIRONMENT, ref=TAG,
+                                                         tag=True, sha=self.merged, status="success"))
 
     def verify_files(self):
         packages = self.call("packages", "GET", PACKAGES)
@@ -279,7 +294,8 @@ class Publication:
         environment = self.call("environment_detail", "GET", ENVIRONMENTS+"/:environment_id")
         deployment = self.call("deployment_detail", "GET", DEPLOYMENTS+"/:deployment_id")
         self.summary["linked_sha256"][self.phase] = ledger.digest(payload)
-        validate_record(self.merged, tag, release, environment, deployment, self.summary)
+        validate_record(self.merged, tag, release, environment, deployment, self.summary,
+                        owner_id=self.journey.actors[c.OWNER])
         validate_link(self.links[BINARY], link["url"], self.files[BINARY], payload)
 
     def visit(self, phase, origin, binary):

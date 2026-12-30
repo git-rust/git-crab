@@ -121,15 +121,18 @@ class Completeness(unittest.TestCase):
 class Publication(unittest.TestCase):
     def setUp(self):
         self.merged = "d"*40
-        self.summary = dict(environment_id=17, deployment_id=29)
+        self.summary = dict(environment_id=17, deployment_id=29, deployment_iid=3)
         self.tag = dict(name=publish.TAG, commit=dict(id=self.merged))
-        self.release = dict(tag_name=publish.TAG, name=publish.RELEASE_NAME, commit=dict(id=self.merged))
-        last = dict(id=29, ref=publish.TAG, sha=self.merged, status="success", deployable=None)
-        self.environment = dict(id=17, name=publish.ENVIRONMENT, last_deployment=last)
+        self.release = dict(tag_name=publish.TAG, name=publish.RELEASE_NAME, commit=dict(id=self.merged),
+                            author=dict(id=1))
+        last = dict(id=29, iid=3, ref=publish.TAG, sha=self.merged, status="success", deployable=None,
+                    user=dict(id=1, username=c.NAMES[c.OWNER]))
+        self.environment = dict(id=17, name=publish.ENVIRONMENT, last_deployment=last, tier="testing", state="available")
         self.deployment = dict(last, environment=dict(id=17, name=publish.ENVIRONMENT))
 
     def verify_record(self):
-        publish.validate_record(self.merged, self.tag, self.release, self.environment, self.deployment, self.summary)
+        publish.validate_record(self.merged, self.tag, self.release, self.environment, self.deployment, self.summary,
+                                owner_id=1)
 
     def test_exact_record(self):
         self.verify_record()
@@ -160,6 +163,21 @@ class Publication(unittest.TestCase):
         self.environment["last_deployment"]["id"] = 28
         with self.assertRaisesRegex(c.Handoff, "environment_to_deployment"):
             self.verify_record()
+
+    def test_wrong_actor_or_iid_cannot_agree_across_both_deployment_views(self):
+        for change in (dict(iid=4), dict(iid=3.0), dict(user=dict(id=True, username=c.NAMES[c.OWNER])),
+                       dict(user=dict(id=1, username=c.NAMES[c.DEV])), dict(user=dict(id=9, username=c.NAMES[c.OWNER]))):
+            with self.subTest(change=change), patch.dict(self.environment["last_deployment"], change):
+                with self.assertRaisesRegex(c.Handoff, "environment_to_deployment"):
+                    self.verify_record()
+                with patch.dict(self.deployment, change), self.assertRaisesRegex(c.Handoff, "deployment_to_tag"):
+                    self.verify_record()
+
+    def test_environment_must_remain_available_in_the_testing_tier(self):
+        for field, value in (("state", "stopped"), ("tier", "production")):
+            with self.subTest(field=field), patch.dict(self.environment, {field: value}):
+                with self.assertRaisesRegex(c.Handoff, "environment_to_deployment"):
+                    self.verify_record()
 
     def test_reject_ci_backed_record(self):
         self.deployment["deployable"] = {"id": 8}

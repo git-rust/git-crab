@@ -21,7 +21,8 @@ RELEASE_PATH = "/projects/3/releases"
 class ReleaseTests(unittest.TestCase):
     def setUp(self):
         routes = {"PUT "+pub.GENERIC, "POST "+pub.TAGS, "POST "+pub.RELEASES,
-                  "GET "+pub.TAGS+"/:tag_name", "GET "+pub.RELEASES+"/:tag_name"}
+                  "GET "+pub.TAGS+"/:tag_name", "GET "+pub.RELEASES+"/:tag_name",
+                  "POST "+pub.ENVIRONMENTS, "POST "+pub.DEPLOYMENTS}
         self.journey = c.Journey(c.start("none"), routes)
         self.journey.values["id"] = 3
         self.journey.merged, self.journey.topic, self.journey.base = MERGE, TOPIC, BASE
@@ -36,6 +37,47 @@ class ReleaseTests(unittest.TestCase):
         self.release = dict(tag_name=pub.TAG, name=pub.RELEASE_NAME, description="", author=dict(id=1),
                             commit=dict(id=MERGE, parent_ids=[BASE, TOPIC]),
                             assets=dict(links=[dict(self.p.asset, id=6)]))
+        self.environment = dict(id=8, name=pub.ENVIRONMENT, state="available", tier="testing")
+        self.deployment = dict(id=11, iid=2, ref=pub.TAG, sha=MERGE, status="success", deployable=None,
+                               user=dict(id=1, username=c.NAMES[c.OWNER]), environment=dict(id=8, name=pub.ENVIRONMENT))
+
+    def create_records(self, environment, deployment):
+        self.journey.request.side_effect = [(201, JSON, row) for row in
+                                            (self.tag, self.release, environment, deployment)]
+        self.p.create()
+
+    def test_environment_write_must_identify_the_active_test_target(self):
+        for change in (dict(name="other"), dict(tier="production"), dict(state="stopped")):
+            with self.subTest(change=change):
+                self.journey.request.reset_mock()
+                with self.assertRaisesRegex(c.Handoff, "environment_binding"):
+                    self.create_records(self.environment | change, self.deployment)
+                self.assertEqual(self.journey.request.call_count, 3)
+                self.assertNotIn("environment_id", self.p.summary)
+
+    def test_manual_deployment_write_is_bound_before_any_read(self):
+        for change in (dict(ref="main"), dict(sha=TOPIC), dict(status="failed"), dict(deployable=dict(id=3)),
+                       dict(user=dict(id=True, username=c.NAMES[c.OWNER])),
+                       dict(user=dict(id=9, username=c.NAMES[c.DEV])),
+                       dict(environment=dict(id=7, name=pub.ENVIRONMENT))):
+            with self.subTest(change=change), self.assertRaisesRegex(c.Handoff, "deployment_binding"):
+                self.create_records(self.environment, self.deployment | change)
+            self.assertNotIn("deployment_id", self.p.summary)
+
+    def test_manual_deployment_requires_a_positive_project_iid(self):
+        for value in (None, 0, True, 2.0, "2"):
+            with self.subTest(value=value), self.assertRaisesRegex(c.Handoff, "deployment_iid"):
+                self.create_records(self.environment, dict(self.deployment, iid=value))
+            self.assertNotIn("binding", self.p.summary["steps"][-1])
+
+    def test_valid_metadata_writes_bind_both_ids_and_project_iid(self):
+        self.create_records(self.environment, self.deployment)
+        self.assertEqual(self.p.summary["deployment_iid"], 2)
+        self.assertEqual(self.p.summary["deployment_id"], 11)
+        self.assertEqual(self.p.summary["environment_id"], 8)
+        for row in self.p.summary["steps"][-2:]:
+            self.assertIs(row["binding"], True)
+        self.assertNotIn(c.NAMES[c.OWNER].encode(), ledger.encode(self.p.summary))
 
     def conflict(self, response, tag, release):
         self.journey.request.side_effect = [(201, JSON, self.tag), response, tag, release]

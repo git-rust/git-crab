@@ -273,7 +273,11 @@ apply. Inspect the extra `artifact_lifecycle` section for these three stages.
   both merge parents, file contents and CI configuration. Read the tag,
   release, environment and deployment through four additional GETs. Require
   the release link to match its detail and the recorded merge SHA to agree
-  with the tag, release, deployment and last deployment. Pointing either
+  with the tag, release, deployment and last deployment. Both deployment
+  views must preserve the project-local IID and the owner's identity.
+  Check the release author against the same owner seen before the job
+  assignment and verify that the testing environment remains available.
+  Pointing either
   deployment record at the source branch fails this check even when the
   source and merged trees contain identical bytes. The local API stores
   deployment metadata only.
