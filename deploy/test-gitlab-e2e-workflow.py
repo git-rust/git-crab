@@ -88,7 +88,7 @@ class Workflow(unittest.TestCase):
         self.assertEqual(build, "true")
         for target in ("gitlab", "gitcrab"):
             profiles = {job["profile"] for job in jobs if job["target"] == target}
-            self.assertTrue({"ordinary", "pending", "migrations", "repository_storage", "blocked"} <= profiles)
+            self.assertLessEqual({"ordinary", "pending", "migrations", "repository_storage", "blocked"}, profiles)
         self.assertFalse(any(job["prepare"] for job in jobs if job["profile"] == "blocked"))
 
     def test_storage_skips_only_the_unavailable_candidate(self):
@@ -109,7 +109,7 @@ class Workflow(unittest.TestCase):
             self.assertFalse({"ordinary", "pending"} & {job["profile"] for job in side})
             active = [job["profile"] for job in side if job["prepare"]]
             self.assertEqual(active.count("migrations"), 2)
-            self.assertTrue({"smtp", "webhooks", "metrics", "service_ping_disabled"} <= set(active))
+            self.assertLessEqual({"smtp", "webhooks", "metrics", "service_ping_disabled"}, set(active))
             self.assertEqual("repository_storage" in active, target == "gitlab")
 
     def test_offline_checks_run_independently(self):
@@ -136,11 +136,43 @@ class Workflow(unittest.TestCase):
                       "matrix.shard == 1", "matrix.target == 'gitcrab'", "steps.gems.outputs.cache-hit != 'true'"):
             self.assertIn(guard, save["if"])
 
+    def test_browser_setup_and_reset_precede_every_runnable_shard(self):
+        steps = self.jobs["shards"]["steps"]
+        ids = {step["id"]: i for i, step in enumerate(steps) if "id" in step}
+        run = next(i for i, step in enumerate(steps) if "--mode run" in step.get("run", ""))
+        self.assertLess(ids["browser"], ids["gems"])
+        self.assertLess(ids["gems"], ids["prepare"])
+        self.assertLess(ids["prepare"], ids["preflight"])
+        self.assertLess(ids["preflight"], run)
+        bootstrap = steps[ids["browser"]]
+        self.assertEqual(bootstrap["if"], "matrix.prepare && env.QA_BROWSER == 'chrome'")
+        self.assertIn("bash deploy/prepare-gitlab-qa-browser.sh", bootstrap["run"])
+        self.assertIn("bash deploy/test-prepare-gitlab-qa-browser.sh", json.dumps(self.jobs["unit"]))
+        preflight = steps[ids["preflight"]]
+        self.assertEqual(preflight["if"], "matrix.prepare")
+        self.assertIn('bash deploy/check-gitlab-qa-browser.sh "$RUNNER_TEMP/qa"', preflight["run"])
+        self.assertIn("steps.preflight.outcome != 'success'", steps[run]["env"]["SETUP_FAILED"])
+
+    def test_setup_failure_records_unstarted_examples_in_both_browsers(self):
+        run = next(s["run"] for s in self.jobs["shards"]["steps"] if "--mode run" in s.get("run", ""))
+        for browser in ("chrome", "firefox"):
+            with self.subTest(browser=browser), tempfile.TemporaryDirectory() as tmp:
+                env = dict(os.environ, GITHUB_EVENT_NAME="pull_request", TARGET="gitcrab", SUITE="ordinary",
+                           SHARD_COUNT="12", SHARD="1", QA_BROWSER=browser, QA_SEED="20261", RUNNER_TEMP=tmp,
+                           SETUP_FAILED="true", RETRY_FAILED="true")
+                result = subprocess.run(["bash", "-c", run], cwd=WORKFLOW.parents[2], env=env)
+                self.assertEqual(result.returncode, 2)
+                artifact, = Path(tmp, "results").glob("result-*.json")
+                records = json.loads(artifact.read_text())["records"]
+                self.assertTrue(records)
+                self.assertTrue(all(r["status"] == "setup_error" and not r["started"] for r in records))
+
     def test_cleanup_is_bounded_even_when_cancelled(self):
         steps = self.jobs["shards"]["steps"]
         cleanup, = [s for s in steps if "rm -rf" in s.get("run", "")]
         self.assertEqual(cleanup["if"], "always()")
         self.assertLessEqual(cleanup["timeout-minutes"], 2)
+        self.assertIn("/qa-browser", cleanup["run"])
 
     def test_failure_and_artifact_boundaries(self):
         self.assertEqual(WORKFLOW.read_text().count("cargo build --locked"), 1)

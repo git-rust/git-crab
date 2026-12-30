@@ -51,21 +51,33 @@ class Services(unittest.TestCase):
             self.assertEqual(cfg, dict(ce_network=None, ce_config="", forge_env={}, qa_env={}))
         self.docker.assert_not_called()
 
+    def test_readiness_retries_and_retains_the_transport_error(self):
+        with patch.object(services, "HTTPConnection") as http, patch.object(services.time, "sleep") as pause:
+            client = http.return_value
+            client.request.side_effect = ConnectionRefusedError()
+            with self.assertRaisesRegex(ValueError, "smtp failed readiness check") as error:
+                services.wait_ready(HOST, "smtp")
+            self.assertIsInstance(error.exception.__cause__, ConnectionRefusedError)
+            self.assertEqual((client.close.call_count, pause.call_count), (50, 50))
+
     def test_smtp_is_shared_by_the_product_and_qa_and_removed_on_failure(self):
+        def run_case(target, profile):
+            with services.services(self.root, target, profile) as cfg:
+                self.assertEqual(cfg["qa_env"]["MAILHOG_HOSTNAME"], HOST)
+                self.assertIn(HOST, cfg["qa_env"]["no_proxy"])
+                if target == "gitlab":
+                    self.assertIn(f"smtp_address'] = '{HOST}'", cfg["ce_config"])
+                else:
+                    self.assertTrue(os.access(cfg["forge_env"]["FORGE_SENDMAIL"], os.X_OK))
+                    self.assertEqual(cfg["forge_env"]["FORGE_E2E_SMTP_HOST"], HOST)
+                if profile == "migrations":
+                    self.assertEqual(cfg["qa_env"]["QA_ALLOW_LOCAL_REQUESTS"], "true")
+                raise RuntimeError("qa failed")
+
         for target in ("gitlab", "gitcrab"):
             for profile in ("smtp", "migrations"):
                 with self.subTest(target=target, profile=profile), patch.object(services, "wait_ready") as ready:
-                    with self.assertRaisesRegex(RuntimeError, "qa failed"), services.services(self.root, target, profile) as cfg:
-                        self.assertEqual(cfg["qa_env"]["MAILHOG_HOSTNAME"], HOST)
-                        self.assertIn(HOST, cfg["qa_env"]["no_proxy"])
-                        if target == "gitlab":
-                            self.assertIn(f"smtp_address'] = '{HOST}'", cfg["ce_config"])
-                        else:
-                            self.assertTrue(os.access(cfg["forge_env"]["FORGE_SENDMAIL"], os.X_OK))
-                            self.assertEqual(cfg["forge_env"]["FORGE_E2E_SMTP_HOST"], HOST)
-                        if profile == "migrations":
-                            self.assertEqual(cfg["qa_env"]["QA_ALLOW_LOCAL_REQUESTS"], "true")
-                        raise RuntimeError("qa failed")
+                    self.assertRaisesRegex(RuntimeError, "qa failed", run_case, target, profile)
                     ready.assert_called_once_with(HOST, "smtp")
                     self.assertFalse(self.containers)
                     self.assertEqual(self.docker.call_args.args[:2], ("network", "rm"))

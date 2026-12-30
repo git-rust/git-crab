@@ -17,6 +17,14 @@ begin
   # Local Selenium classes return a fixed browser symbol. Check the session response too.
   webdriver = session.driver.browser
   raise unless webdriver.browser == browser && webdriver.capabilities.browser_name == browser.to_s
+  if (expected = ENV['GITLAB_E2E_CHROME_VERSION'])
+    chrome = webdriver.capabilities['chrome'] || {}
+    driver = chrome['chromedriverVersion'].to_s.split.first
+    unless browser == :chrome && webdriver.capabilities.browser_version == expected && driver == expected
+      File.write(marker, 'wrong-version')
+      exit 43
+    end
+  end
 
   begin
     session.reset!

@@ -90,6 +90,7 @@ def start(network, service):
 
 def wait_ready(host, service):
     port, path = (8025, "/api/v2/messages") if service == "smtp" else (5000, "/v2/")
+    last_error = None
     for _ in range(50):
         client = HTTPConnection(host, port, timeout=2)
         try:
@@ -100,12 +101,14 @@ def wait_ready(host, service):
                 with smtplib.SMTP(host, 1025, timeout=2) as smtp:
                     if smtp.ehlo()[0] == 250:
                         return
-        except OSError:
-            pass
+        except OSError as exc:
+            last_error = exc
+        else:
+            last_error = None
         finally:
             client.close()
         time.sleep(0.2)
-    raise ValueError(f"{service} failed readiness check")
+    raise ValueError(f"{service} failed readiness check") from last_error
 
 
 def sendmail(host, stream):

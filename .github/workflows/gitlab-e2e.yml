@@ -65,6 +65,7 @@ jobs:
       - run: python3 -B -m unittest discover -s deploy/gitlab_e2e -t .
       - run: ruby -c deploy/gitlab_e2e/events.rb
       - run: bash deploy/test-prepare-gitlab-qa.sh
+      - run: bash deploy/test-prepare-gitlab-qa-browser.sh
       - run: env -i HOME="$HOME" PATH="$PATH" TMPDIR="$RUNNER_TEMP" LANG=C.UTF-8 python3 -B tests/compat/test_qa_report.py
         if: ${{ !cancelled() }}
       - run: env -i HOME="$HOME" PATH="$PATH" TMPDIR="$RUNNER_TEMP" LANG=C.UTF-8 python3 -B deploy/test-ce-profiles.py
@@ -195,6 +196,11 @@ jobs:
           ruby-version: '3.4.10'
           bundler: '4.0.19'
           bundler-cache: false
+      - name: Install matching Chrome for Testing and ChromeDriver 138
+        id: browser
+        if: matrix.prepare && env.QA_BROWSER == 'chrome'
+        timeout-minutes: 8
+        run: bash deploy/prepare-gitlab-qa-browser.sh
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         id: gems
         if: matrix.prepare
@@ -214,6 +220,19 @@ jobs:
           bash deploy/prepare-gitlab-qa.sh "$RUNNER_TEMP/qa"
           echo "$RUNNER_TEMP/qa/ruby/bin" >> "$GITHUB_PATH"
           echo /usr/lib/postgresql/16/bin >> "$GITHUB_PATH"
+      - name: Verify the selected browser and reset Capybara before creating accounts
+        id: preflight
+        if: matrix.prepare
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          if [[ $QA_BROWSER == chrome ]]; then
+            bin=$RUNNER_TEMP/qa-browser/bin
+            [[ $(command -v google-chrome) -ef $bin/google-chrome ]] || exit 1
+            [[ $(command -v chromedriver) -ef $bin/chromedriver ]] || exit 1
+            [[ $RUNNER_TEMP/qa/chromedriver -ef $bin/chromedriver ]] || exit 1
+          fi
+          bash deploy/check-gitlab-qa-browser.sh "$RUNNER_TEMP/qa"
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         if: >-
           github.ref == 'refs/heads/main' && github.event_name != 'pull_request' &&
@@ -227,7 +246,8 @@ jobs:
         if: always() && !cancelled()
         timeout-minutes: 155
         env:
-          SETUP_FAILED: ${{ matrix.prepare && steps.prepare.outcome != 'success' }}
+          SETUP_FAILED: >-
+            ${{ matrix.prepare && (steps.prepare.outcome != 'success' || steps.preflight.outcome != 'success') }}
         run: |
           set -euo pipefail
           umask 077
@@ -241,7 +261,7 @@ jobs:
       - name: Remove the private runtime even on failure
         if: always()
         timeout-minutes: 2
-        run: rm -rf -- "${RUNNER_TEMP:?}/qa"
+        run: rm -rf -- "${RUNNER_TEMP:?}/qa" "${RUNNER_TEMP:?}/qa-browser"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:

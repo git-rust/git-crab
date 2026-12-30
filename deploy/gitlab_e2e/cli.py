@@ -274,6 +274,10 @@ def main(argv=None):
             path = Path(work) / "qa"
             if prepare(["bash", "deploy/prepare-gitlab-qa.sh", str(path)], args.browser):
                 root = path
+        if runnable and root:
+            check = ["bash", "deploy/check-gitlab-qa-browser.sh", str(root.resolve())]
+            if not root.is_dir() or not prepare(check, args.browser):
+                root = None
         for target in targets:
             ready = root
             if target in runnable and root and target == "gitcrab" and not os.getenv("FORGE_BIN"):

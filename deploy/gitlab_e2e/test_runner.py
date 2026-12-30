@@ -1,5 +1,7 @@
 """Offline checks for a single upstream QA invocation and the RSpec event stream."""
 
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -8,10 +10,13 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 if __package__:
+    from . import runner
     from .runner import REASONS, run
 else:
+    import runner
     from runner import REASONS, run
 
 
@@ -89,6 +94,38 @@ sys.exit(int(os.environ["EXIT"]))
         self.assertEqual([r["status"] for r in rows], ["failed", "skipped", "pending"])
         self.assertEqual(rows[0]["duration"], 0.125)
 
+    def test_exception_log_contains_only_selected_id_class_and_verified_frame(self):
+        path = "qa/qa/support/example.rb"
+        source = self.root / "source" / path
+        source.parent.mkdir(parents=True)
+        source.write_text("secret-source\nline-two\n")
+        source.with_name("secret.rb").write_text("private untracked source")
+        link = source.with_name("link.rb")
+        link.symlink_to(source)
+        page_error = "QA::Page::Validatable::PageValidationError"
+        frames = (
+            ([page_error, path, 2], f"{page_error} {path}:2"),
+            (["RuntimeError", path, 2], f"RuntimeError {path}:2"),
+            (["Unknown::secret", path, 1], f"unknown {path}:1"),
+            (["KeyError", path, 3], "KeyError"),
+            (["KeyError", "qa/qa/support/link.rb", 1], "KeyError"),
+            (["KeyError", "qa/qa/support/missing.rb", 1], "KeyError"),
+            (["KeyError", "qa/qa/support/secret.rb", 1], "KeyError"),
+            (["secret", "../secret.rb", 1], None),
+        )
+        pinned = {path, "qa/qa/support/link.rb", "qa/qa/support/missing.rb"}
+        with patch.object(runner, "_pinned_files", return_value=pinned):
+            for detail, expected in frames:
+                with self.subTest(detail=detail), redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()) as err:
+                    events = completed(A, "failed", "exception")
+                    events[-1].append(detail)
+                    row, = self.invoke([A], [["suite", 20261, 1, False], *events, ["summary", 1, 1, 0]],
+                                       code=1, stdout="secret-stdout", stderr="secret-stderr")
+                    self.assertEqual(row, dict(id=A, status="failed", stage="example", reason="exception",
+                                               duration=0.125, started=True))
+                    self.assertEqual(out.getvalue(), "")
+                    self.assertEqual(err.getvalue(), f"QA exception {A} {expected}\n" if expected else "")
+
     def test_browser_session_counts_as_rspec_failure_but_reports_setup(self):
         rows = self.invoke([A, B], [["suite", 20261, 2, False], *completed(A, "failed", "browser_session"),
                                     *completed(B), ["summary", 2, 1, 0]], code=1)
@@ -116,6 +153,15 @@ sys.exit(int(os.environ["EXIT"]))
                 row, = self.invoke([A], [["suite", 20261, 1, False], *completed(A), trailer], code=1, problems=problems)
                 self.assertEqual(problems, [])
                 self.assertEqual(row["status"], "setup_error")
+
+    def test_exit_between_deadline_and_process_group_kill_remains_timeout(self):
+        def late_exit(process, timeout):
+            process.wait(timeout=timeout)
+            raise subprocess.TimeoutExpired(process.args, timeout)
+
+        with patch.object(runner, "_wait", side_effect=late_exit), patch.object(os, "killpg", side_effect=ProcessLookupError):
+            row, = self.invoke([A], [["suite", 20261, 1, False], ["start", A, time.time()]])
+        self.assertEqual((row["status"], row["started"]), ("timeout", True))
 
     def test_timeout_preserves_finished_started_and_unreached(self):
         rows = self.invoke([A, B, C], [["suite", 20261, 3, False], *completed(A),
@@ -188,6 +234,7 @@ module RSpec
   end
 end
 require ARGV.fetch(0)
+puts JSON.generate(GitCrabEvents::DIAGNOSTIC_CLASSES)
 module QA
   module Runtime
     module Feature
@@ -251,8 +298,10 @@ end
                                 capture_output=True, check=True, timeout=10)
         self.assertNotIn(b"secret-body", result.stdout)
         events = [json.loads(line) for line in result.stdout.splitlines()]
+        self.assertEqual(set(events.pop(0)), runner.DIAGNOSTIC_CLASSES)
         self.assertEqual(events[-2:], [["summary", 0, 0, 1], ["summary", 0, 0, 1, "application_settings_422"]])
-        reasons = [event[-1] for event in events[:-2]]
+        reasons = [event[4] for event in events[:-2]]
+        self.assertEqual(events[2][5], ["RuntimeError", None, None])
         self.assertEqual(reasons, ["http_422", "exception", "exception", "http_404", "feature_flag_rejected",
                                    "feature_flag_404", "feature_flag_rejected", "feature_flag_rejected",
                                    "exception", "exception", "element_not_found",

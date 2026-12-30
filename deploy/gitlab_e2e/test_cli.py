@@ -51,7 +51,7 @@ class Cli(unittest.TestCase):
 
     @staticmethod
     def provision(cmd, **kwargs):
-        if cmd[0] == "bash":
+        if cmd[:2] == ["bash", "deploy/prepare-gitlab-qa.sh"]:
             Path(cmd[-1]).mkdir()
 
     @contextmanager
@@ -328,11 +328,36 @@ class Cli(unittest.TestCase):
         self.assertEqual(status, 2)
         self.assertEqual(self.runner.call_count, 8)
         self.assertEqual([c.args[0][0] for c in self.prepare.call_args_list].count("cargo"), 1)
-        self.assertEqual([c.args[0][0] for c in self.prepare.call_args_list].count("bash"), 1)
+        scripts = [c.args[0] for c in self.prepare.call_args_list if c.args[0][0] == "bash"]
+        self.assertEqual([cmd[1] for cmd in scripts], ["deploy/prepare-gitlab-qa.sh", "deploy/check-gitlab-qa-browser.sh"])
+        self.assertEqual(Path(scripts[0][2]).resolve(), Path(scripts[1][2]))
         self.assertCountEqual([c.args[0][-1] for c in self.prepare.call_args_list if c.args[0][0] == "docker"],
                               ["gitlab-ce", "smtp-image", "webhook-image"])
         self.assertEqual(self.report.call_args.args[1], [c["id"] for c in ROWS])
         self.assertEqual(self.report.call_args.args[2], ["gitcrab", "gitlab"])
+
+    def test_local_preflight_failure_preserves_blockers_and_stops_before_accounts(self):
+        records = []
+
+        def capture(catalog, selected, targets, inputs, output, **options):
+            for path in inputs.glob("result-*.json"):
+                records.extend(json.loads(path.read_text())["records"])
+            return 2
+
+        self.prepare.side_effect = subprocess.CalledProcessError(1, ["private"])
+        with patch("deploy.gitlab_e2e.report.report", capture), redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+            code = cli.main(["--target", "both", "--suite", "all", "--browser", "firefox",
+                             "--root", str(self.root), "--output", str(self.output)])
+        self.assertEqual(code, 2)
+        self.prepare.assert_called_once()
+        self.assertEqual(self.prepare.call_args.args[0], ["bash", "deploy/check-gitlab-qa-browser.sh",
+                                                         str(self.root.resolve())])
+        self.assertEqual(self.prepare.call_args.kwargs["env"]["QA_BROWSER"], "firefox")
+        self.assertFalse(self.labs)
+        self.runner.assert_not_called()
+        self.assertCountEqual([(r["id"], r["status"], r["reason"], r["started"]) for r in records],
+                              [(r["id"], "blocked" if r["reason"] else "setup_error",
+                                r["reason"] or "setup_failed", False) for r in ROWS] * 2)
 
     def test_pull_request_cannot_enable_trusted_activities(self):
         with patch.dict(os.environ, GITHUB_EVENT_NAME="pull_request", GITHUB_REF="refs/heads/main",

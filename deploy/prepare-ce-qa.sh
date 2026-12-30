@@ -96,7 +96,8 @@ prepare_qa_driver() {
             [[ $info =~ ^Chromium\ ([0-9]+(\.[0-9]+){3})([[:space:]]|$) ]] || exit 1
         else
             info=$(google-chrome --version 2>/dev/null)
-            [[ $info =~ ^Google\ Chrome\ ([0-9]+(\.[0-9]+){3})[[:space:]]*$ ]] || exit 1
+            [[ $info =~ ^Google\ Chrome\ ([0-9]+(\.[0-9]+){3})[[:space:]]*$ ]] ||
+                [[ $profile == e2e && $info =~ ^Google\ Chrome\ for\ Testing\ ([0-9]+(\.[0-9]+){3})[[:space:]]*$ ]] || exit 1
         fi
         chrome=${BASH_REMATCH[1]}
         info=$(chromedriver --version 2>/dev/null)

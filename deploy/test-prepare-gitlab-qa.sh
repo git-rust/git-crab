@@ -55,6 +55,11 @@ touch "$tmp/warm/gems/ready"
 QA_BROWSER=firefox bash "$prepare" "$tmp/warm"
 [[ -x $tmp/warm/geckodriver && ! -e $tmp/warm/chromedriver ]] || exit 1
 [[ $(<"$tmp/installs") == install ]] || exit 1
+printf '#!/bin/bash\necho Google Chrome for Testing 138.0.7204.183\n' > "$tmp/google-chrome"
+printf '#!/bin/bash\necho ChromeDriver 138.0.7204.183\n' > "$tmp/chromedriver"
+chmod +x "$tmp/google-chrome"
+QA_BROWSER=chrome bash "$prepare" "$tmp/testing"
+[[ $tmp/testing/chromedriver -ef $tmp/chromedriver ]] || exit 1
 
 reject() {
     if bash "$@" >/dev/null 2>&1; then

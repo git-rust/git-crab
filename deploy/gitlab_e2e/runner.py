@@ -8,10 +8,35 @@ import re
 import select
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 
 
+if __package__:
+    from .refresh_catalog import PIN
+else:
+    from refresh_catalog import PIN
+
+
+DIAGNOSTIC_CLASSES = frozenset("""
+RuntimeError StandardError ArgumentError KeyError TypeError NameError NoMethodError IndexError
+FrozenError IOError EOFError Errno::ENOENT Errno::EACCES JSON::ParserError Timeout::Error
+Capybara::ExpectationNotMet Capybara::Ambiguous Capybara::ModalNotFound Capybara::WindowError
+Selenium::WebDriver::Error::WebDriverError Selenium::WebDriver::Error::TimeoutError
+Selenium::WebDriver::Error::StaleElementReferenceError Selenium::WebDriver::Error::ElementClickInterceptedError
+Selenium::WebDriver::Error::ElementNotInteractableError Selenium::WebDriver::Error::InvalidArgumentError
+QA::Page::Base::NoRequiredElementsError QA::Page::Validator::ValidationError
+QA::Page::Validatable::PageValidationError
+QA::Runtime::Browser::NotRespondingError QA::Runtime::User::InvalidTokenError
+QA::Runtime::User::InvalidCredentialsError QA::Runtime::Feature::SetFeatureError
+QA::Runtime::Feature::UnknownFeatureFlagError QA::Support::PageErrorChecker::PageError
+QA::Support::Run::CommandError QA::Support::Run::CommandTimeoutError QA::Service::Shellout::CommandError
+QA::Resource::Errors::ResourceNotFoundError QA::Resource::Errors::ResourceFabricationFailedError
+QA::Resource::Errors::ResourceUpdateFailedError QA::Resource::Errors::ResourceQueryError
+QA::Resource::Errors::ResourceNotDeletedError QA::Resource::Errors::ResourceURLMissingError
+QA::Resource::Errors::InternalServerError QA::Resource::Base::NoValueError
+""".split())
 ID = re.compile(r"\./qa/specs/features/(api|browser_ui)/[a-zA-Z0-9_/-]+_spec\.rb\[\d+(?::\d+)*\]")
 REASONS = {
     "passed": {""}, "pending": {"upstream_pending"}, "skipped": {"upstream_skip"},
@@ -74,20 +99,56 @@ def run(root: Path, url: str, env: dict, cases: list[dict], *, seed: int, timeou
                     try:
                         os.killpg(process.pid, signal.SIGKILL)
                     except ProcessLookupError:
-                        pass
-                    process.wait()
+                        # Reap a child that exited between the deadline and killpg.
+                        process.wait()
                     code, issue = None, None
             stream = events.read_bytes() if events.exists() else b""
             if not stream and code is not None:
                 fallback = ("scenario", "setup_failed") if code else ("collect", "invalid_result")
                 _problem(rows, "setup_error", *(issue or fallback))
             else:
-                _reconcile(rows, stream, seed, code, problems=problems)
+                details = {}
+                _reconcile(rows, stream, seed, code, problems=problems, details=details)
+                if details:
+                    _log_exceptions(root / "source", details)
     except OSError:
         _problem(rows, "setup_error", "runner", "runner_failed")
     except (ValueError, KeyError, TypeError, OverflowError):
         _problem(rows, "setup_error", "collect", "invalid_result")
     return list(rows.values())
+
+
+def _pinned_files(source):
+    try:
+        tree = subprocess.check_output(
+            ["git", "-C", source, "ls-tree", "-r", "--name-only", PIN, "--", "qa/qa"],
+            env={"PATH": os.defpath, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "", "GIT_NO_REPLACE_OBJECTS": "1"},
+            stderr=subprocess.DEVNULL, text=True, timeout=10)
+        return set(tree.splitlines())
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        return set()
+
+
+def _valid_line(file, line):
+    try:
+        if file.resolve(strict=True) != file or not file.is_file():
+            return False
+        with file.open("rb") as handle:
+            return line <= sum(1 for _ in handle)
+    except (OSError, RuntimeError):
+        return False
+
+
+def _log_exceptions(source, details):
+    files = _pinned_files(source)
+    for key, (name, path, line) in details.items():
+        name = name if isinstance(name, str) and name in DIAGNOSTIC_CLASSES else "unknown"
+        location = ""
+        if (type(line) is int and line > 0 and isinstance(path, str) and path in files
+                and re.fullmatch(r"qa/qa/[A-Za-z0-9_/-]+\.rb", path) and _valid_line(source / path, line)):
+            location = f" {path}:{line}"
+        if name != "unknown" or location:
+            print(f"QA exception {key} {name}{location}", file=sys.stderr)
 
 
 def _wait(process, timeout):
@@ -116,7 +177,7 @@ def _problem(rows, status, stage, reason):
         row.update(status=status, stage=stage, reason=reason)
 
 
-def _reconcile(rows, stream, seed, code, *, problems=None):
+def _reconcile(rows, stream, seed, code, *, problems=None, details=None):
     # A kill may cut the last write short. Only consume entire flushed events.
     if code is None and not stream.endswith(b"\n"):
         stream = stream[:stream.rfind(b"\n") + 1]
@@ -161,7 +222,13 @@ def _reconcile(rows, stream, seed, code, *, problems=None):
             row["started"] = event[0] == "start"
             active[key] = timestamp
         elif event[0] == "finish":
-            _, _, status, duration, reason = event
+            _, _, status, duration, reason, *extra = event
+            if extra:
+                if (reason != "exception" or len(extra) != 1
+                        or not isinstance(extra[0], list) or len(extra[0]) != 3):
+                    raise ValueError("invalid exception detail")
+                if details is not None:
+                    details[key] = extra[0]
             if (key not in active or reason not in REASONS[status] or type(duration) not in (int, float)
                     or not 0 <= duration <= 86400 or (not row["started"] and status not in ("failed", "skipped"))):
                 raise ValueError("invalid result")

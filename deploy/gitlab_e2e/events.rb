@@ -7,6 +7,7 @@ class GitCrabEvents
 
   def initialize(output)
     @output = output
+    @source = File.expand_path('..', Dir.pwd) + '/'
   end
 
   def start(notification)
@@ -46,7 +47,9 @@ class GitCrabEvents
              when :pending then 'upstream_pending'
              else ''
              end
-    emit('finish', example.id, status, result.run_time, reason)
+    fields = ['finish', example.id, status, result.run_time, reason]
+    fields << diagnostic(example.exception) if reason == 'exception'
+    emit(*fields)
   end
 
   def dump_summary(summary)
@@ -66,6 +69,41 @@ class GitCrabEvents
   end
 
   HTTP_CODES = %w[400 401 403 404 409 422 429 500 502 503 504].freeze
+
+  DIAGNOSTIC_CLASSES = %w[
+    RuntimeError StandardError ArgumentError KeyError TypeError NameError NoMethodError IndexError
+    FrozenError IOError EOFError Errno::ENOENT Errno::EACCES JSON::ParserError Timeout::Error
+    Capybara::ExpectationNotMet Capybara::Ambiguous Capybara::ModalNotFound Capybara::WindowError
+    Selenium::WebDriver::Error::WebDriverError Selenium::WebDriver::Error::TimeoutError
+    Selenium::WebDriver::Error::StaleElementReferenceError Selenium::WebDriver::Error::ElementClickInterceptedError
+    Selenium::WebDriver::Error::ElementNotInteractableError Selenium::WebDriver::Error::InvalidArgumentError
+    QA::Page::Base::NoRequiredElementsError QA::Page::Validator::ValidationError
+    QA::Page::Validatable::PageValidationError
+    QA::Runtime::Browser::NotRespondingError QA::Runtime::User::InvalidTokenError
+    QA::Runtime::User::InvalidCredentialsError QA::Runtime::Feature::SetFeatureError
+    QA::Runtime::Feature::UnknownFeatureFlagError QA::Support::PageErrorChecker::PageError
+    QA::Support::Run::CommandError QA::Support::Run::CommandTimeoutError QA::Service::Shellout::CommandError
+    QA::Resource::Errors::ResourceNotFoundError QA::Resource::Errors::ResourceFabricationFailedError
+    QA::Resource::Errors::ResourceUpdateFailedError QA::Resource::Errors::ResourceQueryError
+    QA::Resource::Errors::ResourceNotDeletedError QA::Resource::Errors::ResourceURLMissingError
+    QA::Resource::Errors::InternalServerError QA::Resource::Base::NoValueError
+  ].freeze
+
+  def diagnostic(error)
+    exception = error.respond_to?(:all_exceptions) ? error.all_exceptions.first : error
+    name = exception.class.name
+    name = 'unknown' unless DIAGNOSTIC_CLASSES.include?(name)
+    Array(exception&.backtrace_locations).each do |location|
+      path = location.absolute_path
+      next unless path && path.start_with?(@source)
+
+      relative = path.delete_prefix(@source)
+      next unless relative.match?(%r{\Aqa/qa/[A-Za-z0-9_/-]+\.rb\z})
+
+      return [name, relative, location.lineno]
+    end
+    [name, nil, nil]
+  end
 
   def category(error)
     name = error.class.name

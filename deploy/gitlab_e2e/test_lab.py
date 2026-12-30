@@ -3,6 +3,7 @@ from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -21,13 +22,15 @@ class Lab(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
-        for item in ("chromedriver", "ruby/bin/bundle", "ruby/bin/ruby", "forge-server",
+        for item in ("qa-browser/bin/chromedriver", "qa-browser/bin/chrome", "ruby/bin/bundle", "ruby/bin/ruby", "forge-server",
                      "source/qa/Gemfile"):
             path = self.root / item
             path.parent.mkdir(parents=True, exist_ok=True)
             path.touch(mode=0o700)
+        (self.root / "chromedriver").symlink_to(self.root / "qa-browser/bin/chromedriver")
         (self.root / "gems").mkdir()
-        env = patch.dict(os.environ, FORGE_BIN=str(self.root / "forge-server"),
+        env = patch.dict(os.environ, GITHUB_ACTIONS="true", RUNNER_TEMP=str(self.root),
+                         FORGE_BIN=str(self.root / "forge-server"),
                          QA_RSPEC_DRY_RUN="true", SPEC_OPTS="--dry-run", RSPEC_OPTS="--dry-run",
                          GITHUB_TOKEN="not-for-qa", DATABASE_URL="not-the-lab")
         env.start()
@@ -86,6 +89,10 @@ class Lab(unittest.TestCase):
         self.assertTrue(env["GITLAB_SANDBOX_NAME"])
         self.assertEqual((env["QA_NO_ADMIN_ENV"], env["QA_CREATE_UNIQUE_TEST_USERS"]), ("false", "false"))
         self.assertEqual((env["QA_BROWSER"], env["WEBDRIVER_HEADLESS"]), ("chrome", "true"))
+        self.assertEqual(env["SE_BROWSER_PATH"], str(self.root / "qa-browser/bin/chrome"))
+        self.assertEqual(env["CHROME_BIN"], env["SE_BROWSER_PATH"])
+        self.assertIn(str(self.root / "qa-browser/bin"), env["PATH"].split(os.pathsep))
+        self.assertNotIn("SE_CHROMEDRIVER", env)
         self.assertEqual(env["BUNDLE_GEMFILE"], str(self.root / "source/qa/Gemfile"))
         for key in ("QA_RSPEC_DRY_RUN", "SPEC_OPTS", "RSPEC_OPTS", "DATABASE_URL", "GITHUB_TOKEN"):
             self.assertNotIn(key, env)
@@ -138,6 +145,20 @@ class Lab(unittest.TestCase):
             self.fail("unexpected server")
         self.cluster.assert_not_called()
         self.assertEqual(os.environ["DATABASE_URL"], "not-the-lab")
+
+    def test_missing_paired_chrome_fails_before_provisioning(self):
+        (self.root / "qa-browser/bin/chrome").unlink()
+        with self.assertRaises(ValueError), lab.lab(self.root, "gitlab", "ordinary", "chrome"):
+            self.fail("unexpected system browser")
+        self.ce.assert_not_called()
+
+    def test_local_chromium_path_is_explicit(self):
+        (self.root / "qa-browser/bin/chrome").unlink()
+        chromium = self.root / "chromium"
+        chromium.touch(mode=0o700)
+        with patch.dict(os.environ, PATH=str(self.root), GITHUB_ACTIONS="false"), \
+                lab.lab(self.root, "gitlab", "ordinary", "chrome") as (_, env):
+            self.assertEqual(env["SE_BROWSER_PATH"], str(chromium))
 
     def test_external_address_is_rejected_before_provisioning(self):
         self.private["FORGE_TEST_CE_URL"] = "https://example.invalid"
@@ -195,6 +216,97 @@ class Lab(unittest.TestCase):
         self.assertNotIn("admin-token", str(cmd.args))
         self.assertEqual(cmd.kwargs["data"], b"admin-token")
         self.api.assert_any_call(ORIGIN, "admin-token", "/user")
+
+
+class Browser(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.qa = self.root / "source/qa"
+        self.qa.mkdir(parents=True)
+        (self.qa / "Gemfile").touch()
+        (self.root / "gems").mkdir()
+        self.bin = self.root / "qa-browser/bin"
+        self.bin.mkdir(parents=True)
+        for driver in ("chromedriver", "geckodriver"):
+            (self.root / driver).symlink_to(self.bin / driver)
+        (self.root / "ruby/bin").mkdir(parents=True)
+        self.script(self.root / "timeout", 'shift 2; exec "$@"')
+        self.script(self.bin / "chrome", "exit 1")
+        self.script(self.bin / "chromedriver", 'echo "ChromeDriver 138.0.7204.183 (build)"')
+        self.script(self.bin / "geckodriver", "exit 1")
+        self.script(self.root / "ruby/bin/bundle", """
+[[ $1 == exec && $2 == ruby && $3 == */ce_qa_browser.rb ]]
+[[ $BUNDLE_GEMFILE == "$PWD/Gemfile" && $BUNDLE_FROZEN == true && $SE_OFFLINE == true ]]
+[[ $HOME == "$TMPDIR" && -z ${QA_TOKEN:-}${SE_CHROMEDRIVER:-} ]]
+if [[ $QA_BROWSER == chrome ]]; then
+    [[ $SE_BROWSER_PATH == "$CHROME_BIN" && -x $SE_BROWSER_PATH ]]
+    [[ -x "$(command -v chromedriver)" ]]
+else
+    [[ -x $SE_GECKODRIVER && -z ${SE_BROWSER_PATH:-} ]]
+fi
+echo hidden-diagnostic >&2
+exec ruby "$3"
+""")
+        (self.qa / "qa.rb").write_text("""
+module QA; end
+module QA::Runtime
+  def self.define(*args); end
+  def self.configure!; end
+  def self.browser; ENV.fetch('QA_BROWSER').to_sym; end
+  Scenario = Browser = Env = self
+end
+module Capybara
+  class Session
+    attr_reader :driver, :current_url
+    def initialize(browser)
+      version, driver_version = File.read('versions').split
+      caps = Struct.new(:browser_name, :browser_version, :chrome).new(
+        browser.to_s, version, { 'chromedriverVersion' => "#{driver_version} (build)" })
+      webdriver = Struct.new(:browser, :capabilities).new(browser, caps)
+      @driver = Struct.new(:browser) { def quit; end }.new(webdriver)
+    end
+    def visit(url); @current_url = url; end
+    def reset!; File.write('reset', 'done'); end
+  end
+end
+""")
+
+    def script(self, path, body):
+        path.write_text("#!/bin/bash\nset -eu\n" + body + "\n")
+        path.chmod(0o700)
+
+    def probe(self, chrome, driver, browser="chrome", actions="true"):
+        (self.qa / "versions").write_text(chrome + " " + driver)
+        result = subprocess.run(["bash", lab.ROOT / "deploy/check-gitlab-qa-browser.sh", self.root],
+                                env=dict(os.environ, PATH=f"{self.root}:/usr/bin:/bin", QA_BROWSER=browser,
+                                         GITHUB_ACTIONS=actions, RUNNER_TEMP=str(self.root),
+                                         QA_TOKEN="private", SE_CHROMEDRIVER="system", SE_BROWSER_PATH="system"),
+                                capture_output=True, timeout=10)
+        self.assertNotIn(b"hidden-diagnostic", result.stdout + result.stderr)
+        return result.returncode
+
+    def test_reset_requires_matching_capabilities(self):
+        version = "138.0.7204.183"
+        for chrome, driver in (("158.0.0.0", version), (version, "138.0.0.0")):
+            self.assertNotEqual(self.probe(chrome, driver), 0)
+            self.assertFalse((self.qa / "reset").exists())
+        self.assertEqual(self.probe(version, version), 0)
+        self.assertEqual((self.qa / "reset").read_text(), "done")
+
+    def test_firefox_does_not_require_chrome(self):
+        (self.bin / "chrome").unlink()
+        self.assertEqual(self.probe("140.0", "0.37", browser="firefox"), 0)
+
+    def test_local_chromium_must_match_driver_and_cannot_replace_the_ci_pair(self):
+        version = "140.0.1.2"
+        self.script(self.bin / "chromedriver", f'echo "ChromeDriver {version} (build)"')
+        self.assertNotEqual(self.probe(version, version), 0)
+        (self.bin / "chrome").unlink()
+        self.script(self.root / "chromium", "exit 1")
+        self.assertEqual(self.probe(version, version, actions="false"), 0)
+        self.assertNotEqual(self.probe("141.0.1.2", version, actions="false"), 0)
 
 
 class Network(unittest.TestCase):

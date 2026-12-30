@@ -45,8 +45,9 @@ supply an existing server, database, production data or credentials.
 - Install Bash, Git, Python 3.12, standard build tools, curl and OpenSSH.
   Preparation fetches the pinned QA checkout and installs its frozen gems.
   Preinstall Ruby 3.4.10 and Bundler 4.0.19 to avoid building Ruby locally.
-- Provide Chrome or Chromium and a matching ChromeDriver on `PATH`, or Firefox
-  and geckodriver. Preparation checks the driver even for API selections.
+- For local runs, put Chrome or Chromium and a matching ChromeDriver on `PATH`,
+  or use Firefox and geckodriver with `--browser firefox`. The CLI uses the
+  installed pair even for API selections.
 - GitCrab needs the [server prerequisites](../../CONTRIBUTING.md) and PostgreSQL
   16 server tools on `PATH`. Local mode builds the locked `forge-server` binary
   once with two jobs unless `FORGE_BIN` points to an existing candidate.
@@ -60,6 +61,32 @@ can have two CE containers running at once. Allow disk space for the Rust build,
 QA gems and Docker images. Run one shard at a time per VM. Local mode does this
 serially. Every target, shard and retry gets a fresh lab. Keep QA directories
 private and separate between concurrent jobs. Dispose of the VM after the run.
+
+### Browser setup and session checks
+
+The pinned [GitLab QA Dockerfile](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/qa/Dockerfile#L2)
+selects Chrome 138. Chrome 158 rejects the wildcard origin Capybara 3.40.0
+uses to clear storage during [session reset](../native-qa.md#check-browser-session-cleanup).
+For Chrome jobs, [CI setup](../prepare-gitlab-qa-browser.sh) downloads Chrome
+for Testing and ChromeDriver 138.0.7204.183 into the runner's temporary
+directory. It verifies both SHA-256 digests before extraction and checks both
+versions. Use this pair only on isolated VMs with synthetic data.
+
+Local mode and CI run the [browser check](../check-gitlab-qa-browser.sh)
+before creating test accounts. Local Chrome runs prefer a `chrome` executable
+beside ChromeDriver, then look for `google-chrome`, `chromium` or
+`chromium-browser` on `PATH`. The browser and driver versions reported by
+the Chrome session must both match the prepared driver's full version.
+The check visits `about:blank` and resets Capybara for either browser. A
+failed check blocks the shard. The check itself runs no examples. Keep
+Firefox and Chrome results separate.
+
+If invoking `--mode run` directly, check the prepared QA root first. Match
+`QA_BROWSER` to the shard's `--browser` setting.
+
+```sh
+QA_BROWSER=chrome bash deploy/check-gitlab-qa-browser.sh "$ROOT"
+```
 
 ## Profiles and limits
 
@@ -163,6 +190,11 @@ occur after execution starts. A `browser_session` error counts as an
 infrastructure problem even if GitLab passes. Compare first attempts before
 attributing a failure to GitCrab. A diagnostic such as `feature_flag_404` requires an explicit
 upstream marker. It does not by itself establish the cause.
+
+For a generic `exception`, the [runner](runner.py) may log the example ID,
+an allowlisted exception class or `unknown`, and one upstream source location.
+It checks the Ruby path against the pinned `qa/qa/` tree and the line number
+against the file. The job log omits raw exception messages and backtraces.
 
 With `--retry-failed`, only failed IDs get one retry. A subsequent pass marks
 the example flaky and preserves the original failure. The report returns
