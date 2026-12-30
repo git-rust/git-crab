@@ -35,6 +35,49 @@ def digest(obj):
     return hashlib.sha256(raw).hexdigest()
 
 
+def verified_attempts(ledger, directory, record, now):
+    """Keep both sides of each latest F02 attempt pinned by the lab record."""
+    if (not isinstance(record, dict) or record.keys() != {"receipt", "run_sha256", "expires", "attempts"}
+            or not isinstance(record["attempts"], list) or not record["attempts"]
+            or not all(isinstance(record[k], str) and re.fullmatch(r"[0-9a-f]{64}", record[k])
+                       for k in ("receipt", "run_sha256"))
+            or type(record["expires"]) is not int or not now < record["expires"]):
+        raise ValueError("invalid or expired ledger record")
+
+    expected = {}
+    for target in record["attempts"]:
+        if (not isinstance(target, dict) or target.keys() != {"case_id", "leg", "attempt"}
+                or not isinstance(target["case_id"], str) or not isinstance(target["leg"], str)
+                or type(target["attempt"]) is not int or target["attempt"] < 1):
+            raise ValueError("invalid ledger attempt")
+        key = target["case_id"], target["leg"]
+        if key in expected:
+            raise ValueError("duplicate ledger case and leg")
+        expected[key] = target["attempt"]
+
+    run, _, profile, rows = ledger.verify(directory, record["receipt"])
+    raw = json.dumps(run, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    if hashlib.sha256((raw + "\n").encode("ascii")).hexdigest() != record["run_sha256"]:
+        raise ValueError("unexpected ledger run")
+
+    latest = {(case["case_id"], leg): 0 for case in profile for leg in case["legs"]}
+    if expected.keys() != latest.keys():
+        raise ValueError("ledger targets disagree with the profile")
+    selected = []
+    for event, observation in rows:
+        key = event["case_id"], event["leg"]
+        latest[key] = max(latest[key], event["attempt"])
+        if event["state"] == "missing":
+            reason = observation.get("reason")
+            if not isinstance(reason, str) or not reason.strip():
+                raise ValueError("missing ledger observation requires a reason")
+        if event["attempt"] == expected[key]:
+            selected.append((event, observation))
+    if latest != expected:
+        raise ValueError("latest ledger attempts disagree with the lab record")
+    return selected
+
+
 def identity(raw):
     env = raw["environment"]
     clients = env["clients"]
