@@ -14,6 +14,71 @@ import smoke
 import work_item_session
 
 
+def pipeline_reports(page, api, api_root, url):
+    branch = "reports"
+    config = "check:\n  script: echo check\n  rules:\n    - if: '$CI_PIPELINE_SOURCE == \"api\"'\n"
+    api(api_root + "/repository/commits", "POST", {
+        "branch": branch, "start_branch": "main", "commit_message": "Configure CI",
+        "actions": [{"action": "create", "file_path": ".gitlab-ci.yml", "content": config}],
+    }, 201)
+    review = api(api_root + "/merge_requests", "POST", {
+        "source_branch": branch, "target_branch": "main", "title": "Check reports",
+    }, 201)
+    pipeline = api(api_root + "/pipeline", "POST", {"ref": branch}, 201)
+    page.set_viewport_size({"width": 390, "height": 844})
+    assert page.goto(f"{url}/{review['iid']}/reports").ok
+    expect(page.get_by_text("Pipeline is running", exact=True)).to_be_visible()
+    link = page.get_by_role("link", name="View running pipeline")
+    expect(link).to_have_attribute("href", urlsplit(pipeline["web_url"]).path)
+    api(f"{api_root}/pipelines/{pipeline['id']}/cancel", "POST")
+    expect(link).to_have_count(0, timeout=20000)
+    widget = page.request.get(f"{url}/{review['iid']}/cached_widget.json").json()
+    assert widget["pipeline"]["active"] is False
+    assert widget["pipeline"]["iid"] == pipeline["iid"]
+    assert widget["pipeline"]["project_path"] == urlsplit(url).path.split("/-/")[0]
+
+
+def sidebar_activity(page, api, api_root):
+    review = api_root + "/merge_requests/1"
+    tracker = page.get_by_test_id("time-tracker")
+    dialog = page.get_by_role("dialog")
+    expect(tracker).to_contain_text("No estimate or time spent")
+    tracker.get_by_test_id("set-time-estimate-button").click()
+    dialog.locator("#time-estimate").fill("1h 30m")
+    dialog.get_by_role("button", name="Save", exact=True).click()
+    expect(tracker).to_contain_text("1h 30m")
+    tracker.get_by_test_id("add-time-entry-button").click()
+    dialog.locator("#time-spent").fill("30m")
+    dialog.locator("#summary").fill("Check the estimate")
+    dialog.get_by_role("button", name="Save", exact=True).click()
+    expect(dialog).to_be_hidden()
+    page.reload()
+    expect(tracker).to_contain_text("Spent 30m")
+    stats = api(review + "/time_stats")
+    assert stats["time_estimate"] == 5400 and stats["total_time_spent"] == 1800
+    tracker.get_by_test_id("reportLink").click()
+    expect(dialog).to_contain_text("Check the estimate")
+    dialog.get_by_role("button", name="Delete time spent").click()
+    expect(tracker.get_by_test_id("estimateOnlyPane")).to_be_visible()
+    assert api(review + "/time_stats")["total_time_spent"] == 0
+    page.reload()
+
+    title = "Browser controlled link"
+    api(api_root + "/issues", "POST", {"title": title}, 201)
+    sidebar = page.get_by_test_id("related-work-items-container")
+    sidebar.get_by_test_id("add-work-item-button").click()
+    dialog.get_by_placeholder("Search existing items", exact=False).fill("Browser controlled")
+    dialog.get_by_text(title, exact=True).click()
+    dialog.get_by_test_id("add-work-item-confirm").click()
+    expect(dialog).to_be_hidden()
+    page.reload()
+    expect(sidebar).to_contain_text(title)
+    sidebar.get_by_role("button", name="Remove work item").click()
+    expect(sidebar).to_contain_text("None")
+    page.reload()
+    expect(sidebar).to_contain_text("None")
+
+
 def sidebar_attributes(page, api, path):
     def saved_operation(name):
         return page.expect_response(lambda r: urlsplit(r.url).path == "/api/graphql" and
@@ -226,6 +291,7 @@ def exercise(root):
                 expect(page.get_by_test_id("description-content").locator("strong")).to_have_text("setup")
                 assert page.get_by_test_id("description-content").locator("strong").inner_text()=="setup"
                 expect(page.get_by_test_id("assignee-block-container")).to_contain_text("owner")
+                sidebar_activity(page, api, api_root)
                 sidebar_attributes(page, api, api_root + "/merge_requests/1")
                 viewer_id=api("/api/v4/users?username=outsider")[0]["id"]
                 api(api_root+"/members","POST",{"user_id":viewer_id,"access_level":20},201)
@@ -309,6 +375,7 @@ def exercise(root):
                 page.get_by_test_id("mr-code-dropdown").get_by_test_id("base-dropdown-toggle").click()
                 assert page.get_by_test_id("download-email-patches-menu-item").get_attribute("href").endswith("/1.patch")
                 assert page.get_by_test_id("download-plain-diff-menu-item").get_attribute("href").endswith("/1.diff")
+                pipeline_reports(page, api, api_root, url)
                 assert not errors, errors
                 browser.close()
             mr=api(api_root+"/merge_requests/1")
@@ -323,9 +390,9 @@ def exercise(root):
             expected_patch = smoke.git(env,"format-patch","--stdout","--binary","--signature=GitLab",
                                        base_sha+".."+commit,"--",cwd=checkout).stdout
             assert status==200 and patch==expected_patch and b"GIT binary patch" in patch
-            for suffix in ["/1","/1.diff","/1.patch","/1/commits","/1/edit","/new",""]:
+            for suffix in ["/1","/1.diff","/1.patch","/1/commits","/1/reports","/1/edit","/new",""]:
                 assert smoke.api(base,review_path+suffix,auth["outsider"])[0]==404
-            assert smoke.api(base,review_path+"/2",auth["owner"])[0]==404
+            assert smoke.api(base,review_path+"/3",auth["owner"])[0]==404
             native="/api/projects/"+quote("parent/child",safe="")+"/reviews/reviews/"
             item=api(native+"1")["review"]
             assert api(native+item["id"])["review"]==item

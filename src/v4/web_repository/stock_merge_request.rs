@@ -37,6 +37,8 @@ mod notes;
 mod pipelines;
 
 const ENTRY: &str = "/assets/webpack/pages.projects.merge_requests.show.19f70f99.chunk.js";
+const REPORTS_ENTRY: &str =
+    "/assets/webpack/pages.projects.merge_requests.reports.bedcb7f2.chunk.js";
 const ASSETS: &str = include_str!("stock_merge_request_assets.html");
 
 #[derive(Clone, Copy)]
@@ -306,8 +308,34 @@ impl View {
             .repo
             .commit(Some(&format!("refs/heads/{}", self.row.target_branch)))
             .await?;
+        let pipeline = data
+            .get("head_pipeline")
+            .filter(|head| head.is_object())
+            .map(|head| {
+                let active = matches!(
+                    head["status"].as_str(),
+                    Some(
+                        "waiting_for_resource"
+                            | "preparing"
+                            | "waiting_for_callback"
+                            | "pending"
+                            | "running"
+                    )
+                );
+                let path = &head["detailed_status"]["details_path"];
+                let project_path = path
+                    .as_str()
+                    .and_then(|path| path.rsplit_once("/-/pipelines/"))
+                    .map(|(project, _)| project);
+                json!({
+                    "id":head["id"], "iid":head["iid"], "active":active,
+                    "path":path, "project_path":project_path,
+                    "details":{"status":head["detailed_status"]},
+                })
+            });
         Ok(json!({
             "id":self.row.api_id,"iid":self.row.iid,"title":self.row.title,"description":self.row.description,"state":self.state(),
+            "pipeline":pipeline,
             "source_branch":self.row.source_branch,"target_branch":self.row.target_branch,"target_branch_sha":target_sha,
             "source_project_id":data["source_project_id"],"target_project_id":self.project.api_id,
             "source_branch_exists":source_tree.is_some() && self.state.revisions.is_some() && self.state.source_removed != Some(true),
@@ -736,7 +764,12 @@ impl View {
         let show_pipelines = ci_visibility::stored(&app.db, &self.project)
             .await?
             .is_none_or(|settings| settings.builds_access_level != ci_visibility::Level::Disabled);
-        if active_action == "reports" && !show_pipelines {
+        let show_reports = show_pipelines
+            && app
+                .stock_ce_assets
+                .as_ref()
+                .is_some_and(|assets| assets.contains(REPORTS_ENTRY));
+        if active_action == "reports" && !show_reports {
             return Err(missing());
         }
         let pipeline_count = if show_pipelines {
@@ -798,9 +831,11 @@ impl View {
                 json!("-"),
             ),
         ];
-        let visible_tabs = candidate_tabs
-            .iter()
-            .filter(|(tab, ..)| show_pipelines || !matches!(*tab, "pipelines" | "reports"));
+        let visible_tabs = candidate_tabs.iter().filter(|(tab, ..)| match *tab {
+            "pipelines" => show_pipelines,
+            "reports" => show_reports,
+            _ => true,
+        });
         let tabs_data = visible_tabs
             .clone()
             .map(|(_, action, label, href, _, count)| json!([action, label, href, count]))
@@ -1052,7 +1087,7 @@ impl View {
             } else {
                 String::new()
             },
-            reports = if show_pipelines {
+            reports = if show_reports {
                 let active = if active_action == "reports" {
                     " active"
                 } else {
@@ -1083,6 +1118,15 @@ impl View {
         } else {
             "Merge requests"
         };
+        // CE marks the initial tab as loaded before the first click. A deep link
+        // must therefore mount Reports through its own entry point.
+        let report_assets;
+        let (assets, page_id) = if active_action == "reports" {
+            report_assets = ASSETS.replace(ENTRY, REPORTS_ENTRY);
+            (report_assets.as_str(), "projects:merge_requests:reports")
+        } else {
+            (ASSETS, "projects:merge_requests:show")
+        };
         stock_shell::render(
             app,
             &self.project,
@@ -1091,8 +1135,8 @@ impl View {
                 lang,
                 active: "project_merge_request_list",
                 body: &body,
-                assets: ASSETS,
-                id: "projects:merge_requests:show",
+                assets,
+                id: page_id,
                 type_id: &iid.to_string(),
                 title: &format!(
                     "{} (!{iid}) · {section} · {} / {}",

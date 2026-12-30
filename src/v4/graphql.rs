@@ -1354,6 +1354,9 @@ impl ProjectObject {
         iid: Option<String>,
         first: Option<i32>,
         state: Option<work_items::IssuableState>,
+        search: Option<String>,
+        #[graphql(name = "in")] search_in: Option<Vec<mr_list::IssuableSearchableField>>,
+        work_item_type_ids: Option<Vec<work_items::WorkItemsTypeId>>,
     ) -> Result<work_items::WorkItemConnection> {
         work_items::WorkItemConnection::new(
             self.0.clone(),
@@ -1361,6 +1364,9 @@ impl ProjectObject {
             work_items::CountInput {
                 iid,
                 state,
+                search,
+                search_in,
+                work_item_type_ids,
                 ..Default::default()
             },
         )

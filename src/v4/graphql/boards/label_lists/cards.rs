@@ -2,7 +2,11 @@ use super::{LabelObject, ListObject, graphql_error, internal, window};
 use crate::{
     App,
     v4::graphql::{
-        ApiRequest, Time, pipeline_header::PipelineUser, planning::MilestoneStateEnum,
+        ApiRequest, Time,
+        mr_list::Pagination,
+        pipeline_header::PipelineUser,
+        planning::MilestoneStateEnum,
+        time_tracking::{Logs, Timelog, Tracking, duration},
         work_items::WorkItemType,
     },
 };
@@ -398,6 +402,8 @@ struct CardAssignees {
 #[graphql(name = "Issue", complex)]
 pub(in crate::v4::graphql) struct Card {
     id: ID,
+    #[graphql(skip)]
+    issue_id: i64,
     iid: String,
     title: String,
     title_html: String,
@@ -416,7 +422,7 @@ pub(in crate::v4::graphql) struct Card {
     user_notes_count: i64,
     merge_requests_count: i64,
     time_estimate: i64,
-    total_time_spent: i64,
+    total_time_spent: i32,
     emails_disabled: bool,
     hidden: bool,
     web_path: String,
@@ -443,7 +449,41 @@ impl Card {
         self.user_notes_count
     }
     async fn human_time_estimate(&self) -> Option<String> {
-        crate::v4::graphql::time_tracking::duration::display(self.time_estimate as i32)
+        duration::display(self.time_estimate as i32)
+    }
+
+    async fn human_total_time_spent(&self) -> Option<String> {
+        duration::display(self.total_time_spent)
+    }
+
+    #[graphql(complexity = "10 + child_complexity")]
+    async fn timelogs(
+        &self,
+        ctx: &Context<'_>,
+        first: Option<i32>,
+        after: Option<String>,
+        last: Option<i32>,
+        before: Option<String>,
+    ) -> Result<Logs<Timelog>> {
+        let request = ctx.data::<ApiRequest>()?;
+        let source = crate::v4::issues::Context::issue_reader_for(
+            &request.app,
+            request.actor.clone(),
+            &self.project_path,
+        )
+        .await
+        .map_err(graphql_error)?;
+        Tracking::issue(&source.project, self.issue_id)
+            .logs(
+                ctx,
+                Pagination {
+                    first,
+                    after,
+                    last,
+                    before,
+                },
+            )
+            .await
     }
     async fn task_completion_status(&self) -> crate::v4::graphql::TaskCompletionStatus {
         crate::v4::graphql::TaskCompletionStatus::from_description(
@@ -493,6 +533,7 @@ struct StoredCard {
     note_count: i64,
     merge_requests_count: i64,
     time_estimate: i32,
+    total_time_spent: i32,
     position: Option<i64>,
     issue_type: String,
     project_path: String,
@@ -522,6 +563,7 @@ impl StoredCard {
         let path = format!("{}/-/issues/{}", self.project_path, self.iid);
         Card {
             id: ID(format!("gid://gitlab/Issue/{}", self.id)),
+            issue_id: self.id,
             iid: self.iid.to_string(),
             title_html: crate::web::escape(&self.title),
             title: self.title,
@@ -541,7 +583,7 @@ impl StoredCard {
             moved: false,
             merge_requests_count: self.merge_requests_count,
             time_estimate: i64::from(self.time_estimate),
-            total_time_spent: 0,
+            total_time_spent: self.total_time_spent,
             emails_disabled: false,
             hidden: false,
             web_path: format!("/{path}"),
@@ -582,6 +624,7 @@ const FIELDS: &str = "i.id,i.iid,i.title,i.confidential,i.author_id,i.author,coa
     CASE WHEN NOT i.description_is_null THEN i.description END AS description,
     i.created_at,i.updated_at,i.upvotes,i.downvotes,i.note_count,i.is_closed,
     (SELECT time_estimate FROM issues WHERE id=i.id) AS time_estimate,
+    (SELECT coalesce(sum(t.time_spent),0)::int FROM timelogs t WHERE t.issue_id=i.id) AS total_time_spent,
     (SELECT count(*) FROM merge_closing_links l JOIN reviews r ON r.id=l.review_id
        WHERE l.issue_id=i.id AND forge_merge_requests_available(r.project_id,$1)) AS merge_requests_count,
     i.closed_at,i.start_date,i.due_date,i.issue_type,p.owner || '/' || p.name AS project_path,i.milestone,

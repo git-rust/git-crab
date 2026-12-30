@@ -155,6 +155,23 @@ fn issue_and_merge_request_time_tracking_matches_the_sidebar() {
         assert_eq!(current["totalTimeSpent"], 4500);
         if kind == "issues" {
             assert_eq!(current["type"], "TIME_TRACKING");
+            let issue = api(
+                &dev,
+                "/api/graphql",
+                Some(json!({
+                    "query":"query($path:ID!){project(fullPath:$path){issue(iid:\"1\"){totalTimeSpent humanTotalTimeSpent timelogs(first:1){count nodes{timeSpent}}}}}",
+                    "variables":{"path":project["path_with_namespace"]}
+                })),
+                200,
+            );
+            assert_eq!(
+                issue["data"]["project"]["issue"],
+                json!({
+                    "totalTimeSpent":4500, "humanTotalTimeSpent":"1h 15m",
+                    "timelogs":{"count":2,"nodes":[{"timeSpent":-900}]}
+                }),
+                "{issue}"
+            );
             assert_eq!(
                 current["humanReadableAttributes"]["timeEstimate"],
                 "1w 2d 3h 4m 5s"
@@ -216,7 +233,7 @@ fn issue_and_merge_request_time_tracking_matches_the_sidebar() {
         saved["data"]["mergeRequestUpdate"]["mergeRequest"]["timeEstimate"],
         5400
     );
-    let create = "mutation($input:TimelogCreateInput!){timelogCreate(input:$input){errors timelog{id summary timeSpent spentAt issue{id} mergeRequest{id totalTimeSpent}}}}";
+    let create = "mutation($input:TimelogCreateInput!){timelogCreate(input:$input){errors timelog{id summary timeSpent spentAt issue{id humanTotalTimeSpent timelogs{count}} mergeRequest{id totalTimeSpent}}}}";
     let mut input = json!({"issuableId":format!("gid://gitlab/MergeRequest/{}",review["id"]),
         "timeSpent":"30m","summary":"Review changes","spentAt":"2025-06-12T14:00:00Z"});
     assert!(!mutate(&reporter, create, input.clone())["errors"].is_null());

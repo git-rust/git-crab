@@ -2,5 +2,13 @@
   "/assets/webpack/25427.25ae4476.chunk.js": {
     "bytes": 71754,
     "sha256": "318a1041e7899efcb862268e4b2253308204e510af7b74ace5d12051616f89ad"
+  },
+  "/assets/webpack/empty-job-pending-md.9502f396.svg": {
+    "bytes": 3061,
+    "sha256": "e493f75e52fdae96e059502a9ea46c60231c69319d22f6bd6ff26c6f5d9cab14"
+  },
+  "/assets/webpack/pages.projects.merge_requests.reports.bedcb7f2.chunk.js": {
+    "bytes": 52118,
+    "sha256": "1a627b0c3941446c48a25208a5f5a939c5d1b7237e1e8a62497974b8a4738466"
   }
 }

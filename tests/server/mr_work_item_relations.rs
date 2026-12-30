@@ -68,6 +68,30 @@ fn exercise(base: &str, owner: &NamedTempFile, peer: &NamedTempFile, project: &V
     });
     let [close, mention, hidden, commit, sample] =
         issues.each_ref().map(|issue| issue["iid"].to_string());
+    let search = |actor: &NamedTempFile, term: &str| {
+        let response = api(
+            base,
+            "/api/graphql",
+            actor,
+            "POST",
+            Some(json!({
+                "query":r#"query projectWorkItems($path:ID!,$term:String,$in:[IssuableSearchableField!],$types:[WorkItemsTypeID!]) {
+                    project(fullPath:$path) {
+                        workItems(search:$term,state:opened,in:$in,workItemTypeIds:$types) {
+                            nodes { id title iid titleHtml confidential webUrl namespace { id fullPath } workItemType { id name iconName } }
+                        }
+                    }
+                }"#,
+                "variables":{"path":project["path_with_namespace"],"term":term,"in":["TITLE"]}
+            })),
+            200,
+        );
+        assert!(response.get("errors").is_none(), "{response}");
+        response["data"]["project"]["workItems"]["nodes"].clone()
+    };
+    assert_eq!(search(owner, "Confidential")[0]["iid"], hidden);
+    assert_eq!(search(peer, "Confidential"), json!([]));
+    assert_eq!(search(peer, "Closing")[0]["iid"], close);
     create(
         "repository/commits",
         json!({"branch":"topic","start_branch":"main","commit_message":format!("Fixes #{commit}"),
