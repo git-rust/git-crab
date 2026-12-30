@@ -188,8 +188,57 @@ def blockers(row):
     return failed
 
 
+RESOURCE_PAIRS = {row["id"]: (row, pair) for row, pair in ce.resource_pairs()}
+PAIR_ROUTES = {name for _, pair in RESOURCE_PAIRS.values() for _, name in pair}
+
+
+class ResourceLinks:
+    """Validate both registered siblings independently of inventory row order."""
+    def __init__(self):
+        self.files = {}
+        self.routes = {}
+        self.sources = []
+        self.uses = Counter()
+        self.shapes = Counter()
+
+    def observe(self, row):
+        kind, name = key(row)
+        if kind == "ce_api" and name in ce.RESOURCE_LOOPS:
+            self.files[name] = row
+        elif kind == "rest":
+            self.shapes[normalize(name)] += 1
+            if name in PAIR_ROUTES:
+                self.routes[name] = row
+        elif kind == "ce_api_route" and row["disposition"] == "linked":
+            self.uses.update(map(tuple, link_targets(row)))
+            if "targets" in row:
+                self.sources.append(row)
+
+    def valid(self, source):
+        path = source["ce_source"].partition("#")[0]
+        origin = self.files.get(path)
+        if not origin or origin.get("ce_blob") != ce.RESOURCE_LOOPS[path][0] or origin["domain"] != source["domain"]:
+            return False
+        for family, name in link_targets(source):
+            target = self.routes.get(name)
+            shape = normalize(name)
+            if (not target or self.uses[family, name] != 1 or self.shapes[shape] != 1
+                    or target["disposition"] != "required" or target["suite"] != "T02"
+                    or target["domain"] != source["domain"] or target.get("matrix_id") != shape
+                    or target.get("ce_source") != "lib/api/api.rb#L4" or target.get("ce_blob") != ce.MOUNT_BLOB
+                    or target.get("route_catalog") != f"{FIXTURES}/ce-19.6.2-registered-routes.json"
+                    or target["required_legs"] != LEGS or target["exclusion"] is not None):
+                return False
+        return True
+
+
 def link_targets(row):
-    """Keep the original single-key format and allow complete T01 groups only."""
+    """A shared source needs all siblings. It cannot count as an independent case."""
+    if row.get("kind") == "ce_api_route" and row.get("id") in RESOURCE_PAIRS:
+        original, expected = RESOURCE_PAIRS[row["id"]]
+        if row != dict(original, disposition="linked", targets=expected, routing_hint="reviewed"):
+            raise ValueError("expected complete group and project routes for the pinned declaration")
+        return row["targets"]
     group = "targets" in row
     if group and ("target" in row or row["kind"] != "ce_qa_file" or row["suite"] != "T01"):
         raise ValueError("unexpected QA group")
@@ -203,6 +252,10 @@ def link_targets(row):
                   or targets != sorted(targets) or len({name for _, name in targets}) != len(targets)):
         raise ValueError("invalid QA group")
     return targets
+
+
+def route_uses(rows):
+    return Counter(tuple(pair) for row in rows if "target" in row or "targets" in row for pair in link_targets(row))
 
 
 def qa_link_matches(source, examples):
@@ -278,9 +331,7 @@ def review(row, updates, entries):
             raise ValueError("support disposition needs a reason and review")
     elif {"reason", "review"} & updates.keys():
         raise ValueError("orphan review metadata")
-    if state == "linked":
-        link_targets(row | updates)
-    elif {"target", "targets"} & updates.keys():
+    if state != "linked" and {"target", "targets"} & updates.keys():
         raise ValueError("unexpected link")
     if state != "required" and updates.keys() & {
         "scenario_ids",
@@ -295,6 +346,8 @@ def review(row, updates, entries):
         # A scenario binding cannot resolve an unclassified owner.
         if state != "required":
             updates["routing_hint"] = "reviewed"
+    if state == "linked":
+        link_targets(row | updates)
     if "flag_review" in updates:
         note = updates["flag_review"]
         flag = row.get("flag", {})
@@ -388,6 +441,7 @@ def freeze(target, rows, revision, inputs):
     dispositions = Counter()
     required = set()
     links = Counter()
+    resources = ResourceLinks()
     documents = []
     operations = defaultdict(list)
     qa_files, examples = [], defaultdict(list)
@@ -399,6 +453,7 @@ def freeze(target, rows, revision, inputs):
                 raise ValueError(f"duplicate inventory row {key(row)}")
             seen.add(key(row))
             counts[row["kind"]] += 1
+            resources.observe(row)
             state = row["disposition"]
             dispositions[state] += 1
             if row["kind"] == "qa":
@@ -417,8 +472,8 @@ def freeze(target, rows, revision, inputs):
                     and row["target"][0] == "graphql_operations"
                 ):
                     documents.append(row)
-                else:
-                    links[tuple(row["target"])] += 1
+                elif row["kind"] != "ce_api_route" or "targets" not in row:
+                    links.update(map(tuple, link_targets(row)))
             failures.update(blockers(row))
             if "e8_assignment" in row:
                 assigned[row["kind"]] += 1
@@ -428,6 +483,9 @@ def freeze(target, rows, revision, inputs):
     for target_key, amount in links.items():
         if target_key not in required:
             failures["broken_link"] += amount
+    for source in resources.sources:
+        if not resources.valid(source):
+            failures["broken_link"] += 1
     for source in qa_files:
         if not qa_link_matches(source, examples[source["id"]]):
             failures["broken_link"] += 1

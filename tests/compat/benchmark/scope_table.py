@@ -124,6 +124,7 @@ def collect(path, lock, cases, ce_source, links):
     missing.writerow(("domain", "kind", "id", "implementation", "reason"))
     failures, assigned, dispositions = Counter(), Counter(), Counter()
     required, targets = set(), set()
+    resources = inventory.ResourceLinks()
     documents, operations = [], defaultdict(list)
     qa_files, examples = [], defaultdict(list)
     checksum = hashlib.sha256()
@@ -135,6 +136,7 @@ def collect(path, lock, cases, ce_source, links):
                 row = json.loads(raw, object_pairs_hook=inventory.unique)
                 count(row, cases, selected, groups, missing, exclusions, metadata, ce_source)
                 state = row["disposition"]
+                resources.observe(row)
                 dispositions[state] += 1
                 failures.update(inventory.blockers(row))
                 kind = row["kind"]
@@ -180,6 +182,7 @@ def collect(path, lock, cases, ce_source, links):
         review = scoring.reconcile(checked(), lock, cases, blockers)
     ledger.require(checksum.hexdigest() == lock["plan_sha256"] and targets <= required
                    and selected == cases.keys(), "unreconciled scope")
+    ledger.require(all(resources.valid(source) for source in resources.sources), "wrong REST resource pair")
     for source in qa_files:
         ledger.require(inventory.qa_link_matches(source, examples[source["id"]]), "wrong QA group")
     for document in documents:

@@ -125,7 +125,7 @@ def propose(checkout, sources, files, handlers, targets, reviewed):
     entries = {p: row["ce_blob"] for p, row in files.items()}
     originals = {row["id"]: row for row in ce_sources.discover(checkout, entries, {}, {}) if row["kind"] == "ce_api_route"}
     _, proofs, _ = routes.propose(originals, targets, declarations, set())
-    uses = Counter(tuple(row["target"]) for row in handlers.values() if "target" in row)
+    uses = inventory.route_uses(handlers.values())
     patches, anchors, skipped = [], [], Counter()
     seen = set()
     for proof in proofs:

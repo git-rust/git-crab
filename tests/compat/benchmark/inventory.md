@@ -125,6 +125,47 @@ proposed `ce_api_route` IDs, with no additions, removals or exclusions.
 The profile must remain byte-identical. Exit 1 still indicates a blocked
 draft when unresolved rows remain.
 
+## Review a declaration shared by groups and projects
+
+Use `rest_declarations.py` with `--resource-pairs` and the same inputs as
+the literal declaration pass. First rebuild the prior scope using this
+compiler, the existing reviews and the same E8 export. Verify that the
+inventory is byte-identical. Record the new lock digest before running
+the following commands in a private directory.
+
+```bash
+b=tests/compat/benchmark
+args=(--resource-pairs --scope "$SCOPE" --scope-receipt "$SCOPE_RECEIPT"
+      --ce-source "$CE" --e8 "$E8" --reviews "$REVIEWS" --profile "$PROFILE"
+      --profile-receipt "$PROFILE_RECEIPT" --out "$PRIVATE/resource-pairs")
+python3 -B "$b/rest_declarations.py" write "${args[@]}"
+python3 -B "$b/rest_declarations.py" verify "${args[@]}"
+python3 -B scripts/compat.py run compat.benchmark.test_rest_pairs
+```
+
+Each of four reviewed CE files declares a literal loop over the two
+resource names and passes the plural name to Grape. The review pins the
+file blob and its unique v4 mount. Inspect the loop, resource and verb
+line numbers in `source-links.jsonl`.
+
+| Source under `lib/api/` | Loop | Resource | Shared declarations |
+| --- | ---: | ---: | ---: |
+| `access_requests.rb` | 13 | 24 | 4 |
+| `badges.rb` | 24 | 32 | 6 |
+| `invitations.rb` | 31 | 35 | 2 |
+| `resource_access_tokens.rb` | 16 | 17 | 5 |
+
+For a draft with none of these declarations reviewed, expect 17 links
+to 34 registered routes. Keep the two invitation handlers with an email
+parameter open because their declared and registered domains differ.
+A shared declaration must name the exact group and project routes
+together, in that order. Verify both parameter spellings and owners.
+A second claim on either route or another registration with the same
+normalized shape blocks approval. The inventory and public scope table
+check these links independently. No shared declaration contributes a
+behavioral case. Both target routes still require their own fixtures,
+scenarios and live checks.
+
 ## Review named wildcard routes
 
 Use [the wildcard pass](rest_wildcards.py) on a draft with the inputs above.

@@ -142,11 +142,9 @@ def propose(checkout, files, sources, targets, reviewed):
     _, proofs, _ = routes.propose(originals, targets, declarations, set())
     exact = {proof["path"]: proof for proof in proofs}
     by_path = defaultdict(list)
-    uses = Counter()
+    uses = inventory.route_uses(sources.values())
     for key, row in sources.items():
         by_path[row["ce_source"].split("#")[0]].append(key)
-        if "target" in row:
-            uses[tuple(row["target"])] += 1
 
     patches, anchors, skipped = [], [], Counter()
     for path, source in sorted(files.items()):

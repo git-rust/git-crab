@@ -284,18 +284,64 @@ def registration(checkout, lock, files, targets):
                    "different REST registration")
 
 
+def resource_pairs(checkout, files, sources, targets, reviewed):
+    """Only the four reviewed loops, with both registrations for each shared declaration."""
+    raw = rest.git_blob(checkout, ledger.CE, MOUNT)
+    ledger.require(blob_id(raw) == inventory.ce.MOUNT_BLOB, "different v4 registry")
+    mounted = mounts(raw)
+    resource = "resource source_type.pluralize, requirements: ::API::NAMESPACE_OR_PROJECT_REQUIREMENTS do"
+    links = inventory.ResourceLinks()
+    for family in (files, sources, targets):
+        for row in family.values():
+            links.observe(row)
+    proposals, evidence, skipped = [], [], Counter()
+    for path, (blob, owner, loop, scope, declarations) in inventory.ce.RESOURCE_LOOPS.items():
+        source = rest.git_blob(checkout, ledger.CE, path)
+        lines = source.decode().splitlines()
+        ledger.require(blob_id(source) == blob == files[path]["ce_blob"] and len(mounted[owner]) == 1
+                       and re.fullmatch(r"%w\[(?:group project|project group)\]\.each do \|source_type\|",
+                                        lines[loop - 1].strip()) and lines[scope - 1].strip() == resource,
+                       "different resource loop")
+        for line, symbol in declarations.items():
+            key = f"{path}#{symbol}@1"
+            original, pair = inventory.RESOURCE_PAIRS[key]
+            if inventory.key(original) in reviewed:
+                skipped["reserved"] += 1
+                continue
+            ledger.require(sources[key] == original and lines[line-1].strip() in
+                           (symbol + " do", symbol + ", urgency: :low do"), "wrong resource endpoint")
+            update = dict(disposition="linked", targets=pair)
+            row = inventory.review(original, update, {})
+            links.observe(row)
+            ledger.require(links.valid(row), "missing or conflicting registered sibling")
+            patch = dict(kind=row["kind"], id=key, **update)
+            proposals.append(patch)
+            evidence.append(dict(patch, path=path, ce_blob=blob, owner=owner, mounts=mounted[owner],
+                                 mount_blob=inventory.ce.MOUNT_BLOB, scope_lines=[loop, scope], line=line,
+                                 domain=row["domain"], family=symbol.split()[0].upper(), source_only=True))
+    return proposals, evidence, skipped
+
+
+def options(parser):
+    parser.add_argument("--resource-pairs", action="store_true",
+                        help="draft the two exact registrations of each reviewed group/project declaration")
+
+
 def run(args):
     kinds = ("ce_api_route", "ce_api", "rest")
     lock, prior, reviews, reviewed, rows = ruby_sources.draft(args, kinds)
     sources, files, targets = (rows[k] for k in kinds)
     registration(args.ce_source, lock, files, targets)
-    paths = sorted({row["ce_source"].split("#")[0] for row in sources.values()})
-    declarations = collect(args.ce_source, files, paths)
-    patches, evidence, skipped = propose(sources, targets, declarations, reviewed)
+    if args.resource_pairs:
+        patches, evidence, skipped = resource_pairs(args.ce_source, files, sources, targets, reviewed)
+    else:
+        paths = sorted({row["ce_source"].split("#")[0] for row in sources.values()})
+        declarations = collect(args.ce_source, files, paths)
+        patches, evidence, skipped = propose(sources, targets, declarations, reviewed)
     return ruby_sources.publish(args, lock, prior, reviews, patches, evidence, skipped,
                                 sources=len(sources), routes=len(targets), requests_executed=0)
 
 
 if __name__ == "__main__":
     os.umask(0o077)
-    ruby_sources.main(__doc__, run)
+    ruby_sources.main(__doc__, run, options=options)
