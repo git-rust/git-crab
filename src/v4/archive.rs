@@ -498,7 +498,11 @@ async fn respond(
         .ok_or_else(|| internal("missing Git archive output"))?
         .try_into()
         .map_err(internal)?;
-    let mut codec = clean_command("/proc/self/exe")
+    #[cfg(target_os = "linux")]
+    let executable = "/proc/self/exe";
+    #[cfg(not(target_os = "linux"))]
+    let executable = std::env::current_exe().map_err(internal)?;
+    let mut codec = clean_command(executable)
         .arg("internal-archive")
         .arg(format.ext())
         .arg(if include_lfs_blobs {

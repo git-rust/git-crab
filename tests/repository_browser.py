@@ -62,8 +62,12 @@ def pipeline_template(page, project, base):
     expect(page).to_have_url(project.web_url + "/-/ci/editor?template=Rust")
     expect(page.locator(".monaco-editor").first).to_contain_text("rust:latest")
     page.goto(project.web_url + "/-/pipelines")
-    with page.expect_popup() as popup:
+    with page.context.expect_event(
+        "request", predicate=lambda r: r.url.endswith("/api/graphql") and "getPipelineIid" in (r.post_data or "")
+    ) as pipeline, page.expect_popup() as popup:
         page.get_by_role("link", name="Try test template").click()
+    revision = pipeline.value.post_data_json["variables"]["sha"]
+    assert revision == project.branches.get(project.default_branch).commit["id"]
     editor = popup.value
     expect(editor).to_have_url(project.web_url + "/-/ci/editor?template=Getting-Started")
     expect(editor.get_by_test_id("source-branch-field")).to_have_value(project.default_branch)
@@ -72,7 +76,8 @@ def pipeline_template(page, project, base):
     expect(monaco).to_contain_text(template.splitlines()[0][:24])
     with editor.expect_response(lambda r: r.url.endswith("/api/graphql") and "commitCIFile" in r.request.post_data) as saved:
         editor.get_by_test_id("commit-changes-button").click()
-    assert saved.value.ok
+    assert saved.value.request.post_data_json["variables"]["lastCommitId"] == revision
+    assert saved.value.ok and not saved.value.json().get("errors"), saved.value.json()
     assert project.files.raw(".gitlab-ci.yml", ref=project.default_branch).decode() == template
     editor.goto(project.web_url)
     editor.get_by_test_id("project-buttons").get_by_role("link", name="CI/CD configuration").click()
@@ -439,7 +444,7 @@ def exercise(root):
                 expect(second.locator(monaco).first).to_contain_text(template.splitlines()[0][:24])
                 for tab, content in ((first, "stages: [test]\n"), (second, "stale change\n")):
                     tab.locator(monaco).first.click()
-                    tab.keyboard.press("Control+a")
+                    tab.keyboard.press("ControlOrMeta+a")
                     tab.keyboard.insert_text(content)
                     tab.get_by_test_id("blob-edit-header-commit-button").click()
                     tab.get_by_test_id("commit-change-modal-commit-button").click()
