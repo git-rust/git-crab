@@ -89,15 +89,16 @@ pub(in crate::v4::graphql) async fn labels(
         .map(|id| global_id(id, &["ProjectLabel", "GroupLabel", "Label"]))
         .collect::<Result<_>>()?;
     let mut change = merge_requests::Change::default();
-    let destination = match input
-        .operation_mode
-        .unwrap_or(MutationOperationMode::Replace)
-    {
-        MutationOperationMode::Replace => &mut change.metadata.labels.labels,
-        MutationOperationMode::Append => &mut change.metadata.labels.add_labels,
-        MutationOperationMode::Remove => &mut change.metadata.labels.remove_labels,
-    };
-    *destination = Some(labels::Names::Ids(ids));
+    change.metadata.label_ids = Some(
+        match input
+            .operation_mode
+            .unwrap_or(MutationOperationMode::Replace)
+        {
+            MutationOperationMode::Replace => labels::ReviewLabels::Replace(ids),
+            MutationOperationMode::Append => labels::ReviewLabels::Append(ids),
+            MutationOperationMode::Remove => labels::ReviewLabels::Remove(ids),
+        },
+    );
     update(ctx, input.target, change).await
 }
 

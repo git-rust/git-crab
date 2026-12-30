@@ -531,18 +531,10 @@ pub(super) async fn delete(
 pub(super) enum Names {
     Text(String),
     List(Vec<String>),
-    #[serde(skip)]
-    Ids(Vec<i64>),
 }
 impl Names {
-    async fn parsed(&self, conn: &mut PgConnection, project: Uuid) -> WebResult<BTreeSet<String>> {
+    fn parsed(&self) -> WebResult<BTreeSet<String>> {
         let values = match self {
-            Self::Ids(ids) => {
-                let names = names_by_id(conn, project, ids)
-                    .await?
-                    .ok_or_else(|| bad_request("Invalid label selection"))?;
-                return Ok(names.into_iter().collect());
-            }
             Self::Text(raw) if raw.trim().is_empty() => vec![],
             Self::Text(raw) => raw.split(',').collect(),
             Self::List(v) => v.iter().map(String::as_str).collect(),
@@ -557,28 +549,72 @@ impl Names {
     }
 }
 
-pub(super) async fn names_by_id(
-    conn: &mut PgConnection,
-    project: Uuid,
-    ids: &[i64],
-) -> WebResult<Option<Vec<String>>> {
-    let names = sqlx::query_scalar(
-        "SELECT name FROM project_labels WHERE id=ANY($1) AND NOT archived
-         AND forge_planning_scope($2,project_id,group_id) FOR SHARE",
-    )
-    .bind(ids)
-    .bind(project)
-    .fetch_all(conn)
-    .await
-    .map_err(internal)?;
-    Ok((names.len() == ids.len()).then_some(names))
+pub(super) enum ReviewLabels {
+    Replace(Vec<i64>),
+    Append(Vec<i64>),
+    Remove(Vec<i64>),
+}
+
+impl ReviewLabels {
+    pub(super) async fn apply(
+        &self,
+        conn: &mut PgConnection,
+        project: Uuid,
+        iid: i64,
+    ) -> WebResult<()> {
+        let ids = match self {
+            Self::Replace(ids) | Self::Append(ids) | Self::Remove(ids) => ids,
+        };
+        let selected: Vec<i64> = sqlx::query_scalar(
+            "SELECT id FROM project_labels WHERE id=ANY($1) AND NOT archived
+             AND forge_planning_scope($2,project_id,group_id) FOR SHARE",
+        )
+        .bind(ids)
+        .bind(project)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(internal)?;
+        if selected.len() != ids.len() {
+            return Err(bad_request("Invalid label selection"));
+        }
+        let previous: BTreeSet<i64> = sqlx::query_scalar(
+            "SELECT label_id FROM review_labels WHERE project_id=$1 AND review_iid=$2",
+        )
+        .bind(project)
+        .bind(iid)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(internal)?
+        .into_iter()
+        .collect();
+        let selected: BTreeSet<_> = selected.into_iter().collect();
+        let wanted = match self {
+            Self::Replace(_) => selected,
+            Self::Append(_) => &previous | &selected,
+            Self::Remove(_) => &previous - &selected,
+        };
+        if wanted.len() > 100 {
+            return Err(bad_request("At most 100 labels are allowed"));
+        }
+        let removed: Vec<_> = previous.difference(&wanted).copied().collect();
+        let added: Vec<_> = wanted.difference(&previous).copied().collect();
+        if !removed.is_empty() {
+            sqlx::query("DELETE FROM review_labels WHERE project_id=$1 AND review_iid=$2 AND label_id=ANY($3)")
+                .bind(project).bind(iid).bind(removed).execute(&mut *conn).await.map_err(internal)?;
+        }
+        if !added.is_empty() {
+            sqlx::query("INSERT INTO review_labels(project_id,review_iid,label_id) SELECT $1,$2,unnest($3::bigint[])")
+                .bind(project).bind(iid).bind(added).execute(conn).await.map_err(internal)?;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Default, Deserialize)]
 pub(super) struct Changes {
-    pub(super) labels: Option<Names>,
-    pub(super) add_labels: Option<Names>,
-    pub(super) remove_labels: Option<Names>,
+    labels: Option<Names>,
+    add_labels: Option<Names>,
+    remove_labels: Option<Names>,
 }
 impl Changes {
     pub(super) fn for_push(add: Vec<String>, remove: Vec<String>) -> Self {
@@ -606,15 +642,15 @@ impl Changes {
         let previous:BTreeSet<String>=sqlx::query_scalar(&format!("SELECT l.name FROM {kind}_labels x JOIN project_labels l ON l.id=x.label_id WHERE x.project_id=$1 AND x.{kind}_iid=$2"))
             .bind(project).bind(iid).fetch_all(&mut *conn).await.map_err(internal)?.into_iter().collect();
         let mut wanted = if let Some(set) = &self.labels {
-            set.parsed(conn, project).await?
+            set.parsed()?
         } else {
             previous.clone()
         };
         if let Some(add) = &self.add_labels {
-            wanted.extend(add.parsed(conn, project).await?);
+            wanted.extend(add.parsed()?);
         }
         if let Some(remove) = &self.remove_labels {
-            for key in remove.parsed(conn, project).await? {
+            for key in remove.parsed()? {
                 wanted.remove(&key);
             }
         }

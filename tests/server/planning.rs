@@ -823,6 +823,59 @@ fn merge_request_sidebar_edits_use_project_scoped_choices_and_require_write_acce
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn merge_request_sidebar_preserves_same_named_label_ids() {
+    fixture(|owner, peer, group, project| {
+        let group_label = label(owner, group, "triage");
+        let project_label = label(owner, project, "triage");
+        let inherited = format!("gid://gitlab/GroupLabel/{}", group_label["id"]);
+        let local = format!("gid://gitlab/ProjectLabel/{}", project_label["id"]);
+        owner.post(
+            &format!("{project}/repository/commits"),
+            json!({"branch":"topic","start_branch":"main","commit_message":"Add guide",
+                "actions":[{"action":"create","file_path":"guide.md","content":"Test"}]}),
+        );
+        let mr = owner.post(
+            &format!("{project}/merge_requests"),
+            json!({"title":"Guide","source_branch":"topic","target_branch":"main"}),
+        );
+        let change = |actor, mode: &str, ids: &[&str]| {
+            graphql(actor, "mutation($input: MergeRequestSetLabelsInput!) {
+                mergeRequestSetLabels(input:$input) { errors mergeRequest { labels { nodes { id } } } }
+            }", json!({"input":{"projectPath":"almanac/leaf","iid":mr["iid"].to_string(),
+                "labelIds":ids,"operationMode":mode}}))
+        };
+        let check = |mode: &str, ids: &[&str], expected: &[&str]| {
+            let reply = change(owner, mode, ids);
+            let result = &reply["data"]["mergeRequestSetLabels"];
+            assert_eq!(result["errors"], json!([]), "{reply}");
+            let nodes = &result["mergeRequest"]["labels"]["nodes"];
+            assert_eq!(
+                nodes.as_array().map(Vec::len),
+                Some(expected.len()),
+                "{reply}"
+            );
+            for id in expected {
+                assert!(
+                    nodes
+                        .as_array()
+                        .is_some_and(|rows| rows.iter().any(|row| row["id"] == *id)),
+                    "{reply}"
+                );
+            }
+        };
+        check("APPEND", &[&inherited], &[&inherited]);
+        check("APPEND", &[&inherited], &[&inherited]);
+        check("APPEND", &[&local], &[&inherited, &local]);
+        assert!(change(peer, "REMOVE", &[&local])["errors"].is_array());
+        check("REMOVE", &[&inherited], &[&local]);
+        check("REMOVE", &[&inherited], &[&local]);
+        check("REPLACE", &[&inherited], &[&inherited]);
+        check("REPLACE", &[], &[]);
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn project_merge_requests_exclude_reviewer_by_integer_id() {
     fixture(|api, peer, _, project| {
         let list = format!("{project}/merge_requests");

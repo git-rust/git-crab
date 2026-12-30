@@ -764,9 +764,18 @@ pub(super) async fn create_locked(
         ctx.require_writer()?;
         super::labels::lock(tx, ctx.project.id).await?;
         if !input.label_ids.is_empty() {
-            let names = super::labels::names_by_id(tx, ctx.project.id, &input.label_ids)
-                .await?
-                .ok_or_else(|| parameter_error("Invalid label selection"))?;
+            let names: Vec<String> = sqlx::query_scalar(
+                "SELECT name FROM project_labels WHERE id=ANY($1) AND NOT archived
+                 AND forge_planning_scope($2,project_id,group_id) FOR SHARE",
+            )
+            .bind(&input.label_ids)
+            .bind(ctx.project.id)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(internal)?;
+            if names.len() != input.label_ids.len() {
+                return Err(parameter_error("Invalid label selection").into());
+            }
             input.metadata = super::labels::Changes::for_push(names, vec![]);
         }
     }

@@ -34,7 +34,9 @@ impl Kind {
 #[derive(Default, Deserialize)]
 pub(crate) struct ReviewMetadata {
     #[serde(flatten)]
-    pub(super) labels: labels::Changes,
+    labels: labels::Changes,
+    #[serde(skip)]
+    pub(super) label_ids: Option<labels::ReviewLabels>,
     #[serde(flatten)]
     pub(super) assignment: members::Assignment,
     reviewer_ids: Option<super::reviewers::ReviewerIds>,
@@ -43,13 +45,17 @@ impl ReviewMetadata {
     pub(crate) fn for_push(add: Vec<String>, remove: Vec<String>, assignee: Option<i64>) -> Self {
         Self {
             labels: labels::Changes::for_push(add, remove),
+            label_ids: None,
             assignment: members::Assignment::single(assignee),
             reviewer_ids: None,
         }
     }
 
     pub(crate) fn requested(&self) -> bool {
-        self.labels.requested() || self.assignment.requested() || self.reviewer_ids.is_some()
+        self.label_ids.is_some()
+            || self.labels.requested()
+            || self.assignment.requested()
+            || self.reviewer_ids.is_some()
     }
 
     pub(crate) async fn lock_labels(
@@ -57,7 +63,7 @@ impl ReviewMetadata {
         conn: &mut PgConnection,
         project: Uuid,
     ) -> WebResult<()> {
-        if self.labels.requested() {
+        if self.label_ids.is_some() || self.labels.requested() {
             labels::lock(conn, project).await?;
         }
         Ok(())
@@ -73,7 +79,11 @@ impl ReviewMetadata {
         if let Some(reviewers) = &self.reviewer_ids {
             reviewers.apply(conn, project, iid, actor).await?;
         }
-        self.labels.apply(conn, project, Kind::Review, iid).await?;
+        if let Some(ids) = &self.label_ids {
+            ids.apply(conn, project, iid).await?;
+        } else {
+            self.labels.apply(conn, project, Kind::Review, iid).await?;
+        }
         self.assignment
             .apply(conn, project, Kind::Review, iid, actor)
             .await?;
