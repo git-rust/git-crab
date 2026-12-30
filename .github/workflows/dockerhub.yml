@@ -4,6 +4,8 @@ on:
   pull_request:
     paths:
       - .github/workflows/dockerhub.yml
+      - .github/workflows/compat-cleanup.yml
+      - tools/ce
       - .github/release.yml
       - .dockerignore
       - Dockerfile
@@ -54,6 +56,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Check release benchmark workflows against tools/ce
+        run: |
+          pin=$(git rev-parse HEAD:tools/ce)
+          ruby -ryaml - "$pin" <<'RUBY'
+          workflows = {"dockerhub" => ["benchmark", "benchmark"],
+                       "compat-cleanup" => ["cleanup", "benchmark-cleanup"]}
+          workflows.each do |file, (job, target)|
+            workflow = YAML.safe_load(File.read(".github/workflows/#{file}.yml"))
+            expected = "git-rust/git-crab-compat/.github/workflows/#{target}.yml@#{ARGV.fetch(0)}"
+            abort "#{file}.yml: #{job} must match tools/ce" unless workflow.dig("jobs", job, "uses") == expected
+          end
+          RUBY
       # An invalid manual run must fail. Install and deploy rely on its conclusion.
       - if: github.event_name == 'workflow_dispatch'
         env:
@@ -238,6 +252,8 @@ jobs:
 
   release:
     needs: attest
+    outputs:
+      published_attempt: ${{ steps.publish.outputs.published_attempt }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -252,8 +268,24 @@ jobs:
           name: signed
           path: assets
       - name: Verify bundles, tag the exact commit and check the draft downloads
+        id: publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           bash deploy/verify-release.sh assets "$EXPECTED_SHA" "$VERSION"
           python3 deploy/github_release.py
+
+  benchmark:
+    needs: release
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'git-rust/git-crab' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.sha == inputs.expected_sha &&
+      needs.release.outputs.published_attempt != '' &&
+      needs.release.outputs.published_attempt == github.run_attempt
+    permissions:
+      contents: read
+    uses: git-rust/git-crab-compat/.github/workflows/benchmark.yml@e852a0cf164fae53fba7cfb19044faa3f1088dbf
+    with:
+      published_attempt: ${{ needs.release.outputs.published_attempt }}

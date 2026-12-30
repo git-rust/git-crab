@@ -50,7 +50,17 @@ After merge, wait for a successful **Quality** push on the current main SHA. Wit
 
 The workflow loads only the current run's images and checks their IDs and labels. It writes `sha-<commit>-<arch>`, `sha-<commit>` and `v<version>` in Docker Hub and GHCR, then verifies them anonymously by digest. It signs the two indexes, archives and checksums, tags the reviewed SHA and downloads all draft assets for comparison before publishing a prerelease. The versioned changelog supplies the notes. The [category configuration](../.github/release.yml) is available when generating a draft changelog for review.
 
+## Compatibility after publication
+
+The [Docker Hub workflow](../.github/workflows/dockerhub.yml) calls the [companion benchmark](https://github.com/git-rust/git-crab-compat/tree/main/benchmark) after this attempt publishes a new GitHub prerelease. Keep the two reusable workflow references in `dockerhub.yml` and [compat-cleanup.yml](../.github/workflows/compat-cleanup.yml) at the same commit as `tools/ce`. The caller verifies the released GitCrab commit. The companion checks its own pin and the public tag before it can rent one Vultr VM.
+
+Configure the `benchmark` environment for protected `main` in both repositories as described in the [runbook](https://github.com/git-rust/git-crab-compat/blob/main/benchmark/tools/vultr/README.md). Budget at least one hour for a short run. Use a disposable local Linux VM for routine checks. No cloud instance is needed for a pull request.
+
+Review the filtered benchmark artifact for import, review, CI history and rollback results. File confirmed differences on [GitCrab](https://github.com/git-rust/git-crab/issues/new?template=compatibility.yml). Track runner failures and missing evidence in [the companion](https://github.com/git-rust/git-crab-compat/issues). Performance and two-way database exchange need separate evidence.
+
 ## Retry and recovery
+
+If compatibility fails after publication, the prerelease still exists. Installation and deployment wait for a successful Docker Hub run. Check the original failure, filtered report and [cleanup](../.github/workflows/compat-cleanup.yml) before retrying. Replaying a completed publication does not rent another VM. A skipped benchmark on retry gives no compatibility credit.
 
 Never start a second dispatch for the same commit. Installation and deployment require the newest manual run for that SHA to succeed. A later failed run blocks them even if an earlier run passed. Use the signed manifest's workflow URL to identify the original run. If a separate dispatch has superseded it, prepare a new revision and version.
 

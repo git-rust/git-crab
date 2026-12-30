@@ -3,6 +3,7 @@
 import io
 import json
 from pathlib import Path
+import subprocess
 import tarfile
 import tempfile
 import unittest
@@ -113,6 +114,54 @@ class GuardTests(unittest.TestCase):
 
 
 class DraftTests(unittest.TestCase):
+    def test_only_confirmed_publication_emits_attempt(self):
+        tag = f"v{VERSION}"
+        draft = dict(
+            id=42,
+            tag_name=tag,
+            prerelease=True,
+            draft=True,
+            body="notes",
+            name=f"GitCrab {tag}",
+            html_url="https://example.invalid/release",
+            assets=[],
+        )
+        published = dict(draft, draft=False)
+        responses = {
+            f"git/matching-refs/tags/{tag}": [{"ref": f"refs/tags/{tag}"}],
+            f"git/ref/tags/{tag}": {"object": {"type": "commit", "sha": SHA}},
+            "releases/42": draft,
+        }
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.dict(
+                "os.environ", GITHUB_OUTPUT=f"{tmp}/output", GITHUB_RUN_ATTEMPT="3"
+            ),
+            patch.object(github_release, "existing", return_value=draft) as existing,
+            patch.object(github_release, "api", side_effect=responses.__getitem__),
+            patch.object(github_release, "gate"),
+            patch.object(github_release, "gh") as writes,
+        ):
+            output = Path(tmp) / "output"
+            output.write_text("other=value\n")
+            writes.side_effect = [
+                subprocess.CalledProcessError(1, "gh"),
+                json.dumps(draft),
+                json.dumps(published),
+            ]
+            with self.assertRaises(subprocess.CalledProcessError):
+                github_release.finish(tag, SHA, "notes", {})
+            with self.assertRaisesRegex(ValueError, "Expected published prerelease"):
+                github_release.finish(tag, SHA, "notes", {})
+            self.assertEqual(output.read_text(), "other=value\n")
+
+            github_release.finish(tag, SHA, "notes", {})
+            self.assertEqual(output.read_text(), "other=value\npublished_attempt=3\n")
+            existing.return_value = published
+            with patch.dict("os.environ", GITHUB_RUN_ATTEMPT="4"):
+                github_release.finish(tag, SHA, "notes", {})
+            self.assertEqual(output.read_text(), "other=value\npublished_attempt=3\n")
+
     def test_completed_release_retry_is_read_only(self):
         tag = f"v{VERSION}"
         state = dict(
