@@ -75,9 +75,16 @@ def wait_for(work, expected, original):
             time.sleep(delay)
         current = dict(candidates(work.name, None, original)).get(work.name, {})
         if identity(current) == identity(expected):
+            # A zero counter can coexist with the VM's explicit group reference.
+            # candidates() verifies every reference. Require zero before group deletion.
             if GROUP not in current or current[GROUP]["instance_count"] == int(VM in expected):
                 return
-    raise LabError(f"{work.name} could not confirm resource identity, detachment or deletion")
+            if VM in expected and current[GROUP]["instance_count"] == 0:
+                print(f"{work.name} confirmed VM reference despite zero firewall counter", flush=True)
+                return
+    if identity(current) == identity(expected):
+        raise LabError(f"{work.name} firewall counter still shows unexpected attachments")
+    raise LabError(f"{work.name} could not confirm resource identity or deletion")
 
 
 def remove(name, group):
