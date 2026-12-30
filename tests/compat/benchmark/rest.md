@@ -730,6 +730,41 @@ with HTTP 200. Only the local process compares response bytes across
 restart. The review package contains projections. All six paired legs
 remain blocked until both engines and the transfer cases run.
 
+## Project resource groups and waiting jobs (W07 and W07R)
+
+Use `--resource-groups` with `rest_local.py` and both `rest_tag_bindings.py`
+commands. Run
+`python3 -B scripts/compat.py run compat.benchmark.test_rest_resource_groups --timeout 90`
+for the offline checks. The [plan](rest_resource_groups.py) covers
+`GET /projects/:id/resource_groups`, GET and PUT on `/:key`, and GET on
+`/:key/current_job` and `/:key/upcoming_jobs`. Each route exercises the
+owner, Maintainer, Developer, Reporter, Guest, outsider and anonymous roles.
+
+The [fixture](rest_queue_fixture.py) pushes five revisions into a private
+project. A manual job keeps one resource group idle. A deployment holds
+the second while two newer deployments wait. A sixth job in the test
+stage prevents the last deployment from becoming ready. Two local
+registrations use the coordinator protocol without running job scripts.
+Require an empty 204 from the competing runner while the resource is held.
+
+Walk the full queue and individual pages for all four process modes.
+Oldest and newest first include the later stage. Newest ready first
+excludes it. Compare every job with the independent project jobs response,
+including the commit, pipeline and job IDs. Check the exact JobBasic field
+set and compare the advancing wait clock against surrounding observations.
+Read both groups as owner after each PUT, including denied writes, invalid
+modes, missing keys, retries and omitted parameters. Check stable IDs and
+timestamps. Release the first holder and require the second runner to
+receive the newest ready deployment.
+
+The initial 125 observations include 16 PUTs. Repeat the final 83 GETs
+after restarting GitCrab. Require matching selections, bodies, usable
+pagination and persisted state for draft bindings. Keep differences in
+error responses, pagination parameters and the waiting job status visible.
+The source-based expectations for links and out-of-range pages still need
+a paired CE run. Only projected checks leave the local process. All six
+paired legs remain unverified.
+
 ## Latest pipeline and JUnit reports (W07)
 
 Use `--pipeline-reports` with `rest_local.py` and both `rest_tag_bindings.py`
