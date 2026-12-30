@@ -241,6 +241,22 @@ No case IDs, paths or run labels appear in the estimate.
   for every exceeded limit in `excess`. Invalid inputs, a stale pin or
   capacity work on this controller exit 2 without an estimate.
 
+For a breakdown, use `--wave-demand` instead of `--budget-only`.
+The same checks and exit codes apply. Each `wave_demand` row gives the
+one-based wave number, concurrent `workers`, `slots` and `deadline_s`.
+The following fields appear both per wave and as totals across all waves.
+
+* `leg_attempts` counts attempts across legs, before multiplying by steps
+  and sides. `peak_leg_attempts` is the largest wave count.
+* `worker_seconds` adds each worker's timeout once, including all attempts
+  within that timeout. Two simultaneous workers with 5 s and 25 s budgets
+  reserve 30 worker-seconds within a 25 s wave. These are planned limits.
+* `worker_bytes` counts logical JSON bytes that the fixed offline children
+  would write on complete delivery, including final newlines. Hard-linked
+  deliveries count once. `peak_wave_bytes` gives the largest single wave.
+  Worker files persist across waves, so allow for the total plus filesystem
+  overhead, tickets, reports and ledger storage. No trials are expanded.
+
 The same limits apply during execution. Altering concurrency can change
 the wave deadline but cannot reduce the number of observations. Never
 drop retries, legs or cases to fit a full plan. A draft estimate carries

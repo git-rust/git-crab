@@ -156,10 +156,10 @@ class Owned(unittest.TestCase):
                 self.execute()
             start.assert_not_called()
 
-    def inspect_budget(self):
+    def inspect_budget(self, mode="--budget-only"):
         args = self.cli()
         pos = args.index("--out")
-        args[pos:pos + 2] = ["--budget-only"]
+        args[pos:pos + 2] = [mode]
         result = subprocess.run([sys.executable, "-B", str(Path(owned.__file__).resolve()), *args],
                                 cwd=self.home, env={}, capture_output=True, timeout=30)
         self.assertFalse(self.out.exists())
@@ -198,13 +198,87 @@ class Owned(unittest.TestCase):
 
     def test_budget_rejects_stale_pins_and_capacity(self):
         self.inputs[3]["prepare"]["timeout_s"] += 1
-        result = self.inspect_budget()
-        self.assertEqual((result.returncode, result.stdout), (2, b""))
+        for mode in ("--budget-only", "--wave-demand"):
+            result = self.inspect_budget(mode)
+            self.assertEqual((result.returncode, result.stdout), (2, b""))
         self.inputs[2][0]["driver"] = "capacity"
         self.inputs[0]["profile_sha256"] = shards.digest(self.inputs[2])
         self.pin = shards.digest(shards.schedule(*self.inputs))
-        result = self.inspect_budget()
-        self.assertEqual((result.returncode, result.stdout), (2, b""))
+        for mode in ("--budget-only", "--wave-demand"):
+            result = self.inspect_budget(mode)
+            self.assertEqual((result.returncode, result.stdout), (2, b""))
+
+    def test_wave_demand_matches_worker_files_and_independent_deadlines(self):
+        self.inputs[3]["git"].update(attempts=10, timeout_s=5)
+        self.inputs[3]["rest"].update(attempts=1, timeout_s=25)
+        self.pin = shards.digest(shards.schedule(*self.inputs))
+        result = self.inspect_budget("--wave-demand")
+        self.assertEqual((result.returncode, result.stderr), (0, b""))
+        self.assertEqual(result.stdout, self.inspect_budget("--wave-demand").stdout)
+        report = ledger.decode(result.stdout)
+        budget = ledger.decode(self.inspect_budget().stdout)
+        self.assertNotIn("wave_demand", budget)
+        self.assertEqual({key: report[key] for key in budget}, budget)
+        self.assertNotIn(self.inputs[0]["run_id"].encode(), result.stdout)
+        rows = report["wave_demand"]
+        self.assertEqual([row["wave"] for row in rows], [1, 2, 3])
+        self.assertEqual([row["workers"] for row in rows], [1, 2, 1])
+        self.assertEqual([row["leg_attempts"] for row in rows], [4, 22, 4])
+        self.assertEqual([row["slots"] for row in rows], [16, 88, 16])
+        self.assertEqual([row["deadline_s"] for row in rows], [60, 25, 60])
+        self.assertEqual([row["worker_seconds"] for row in rows], [60, 30, 60])
+        self.assertEqual(report["required"]["deadline_s"], 145)
+        self.assertEqual((report["leg_attempts"], report["peak_leg_attempts"], report["worker_seconds"]), (30, 22, 150))
+        receipt = self.execute()
+        sizes = [0] * 3
+        for name, job in receipt["jobs"].items():
+            sizes[job["wave"] - 1] += (self.out/"workers"/name).stat().st_size
+        self.assertEqual([row["worker_bytes"] for row in rows], sizes)
+        self.assertEqual((report["worker_bytes"], report["peak_wave_bytes"]), (sum(sizes), max(sizes)))
+
+    def test_worker_bytes_include_decimal_attempt_widths_and_variable_labels(self):
+        job = shards.schedule(*self.inputs)["waves"][0][0]
+        job.update(legs=list(ledger.LEGS), steps=["x", "r"*128], driver="browser")
+        request = dict(job=job, run_id="run.test-1", run_sha256="a"*64, schedule_sha256="b"*64, owner_sha256="c"*64)
+        for attempts in (1, 9, 10, 11, 99, 100, 101):
+            with self.subTest(attempts=attempts):
+                job["attempts"] = attempts
+                actual = ledger.encode(owned.shard_blocked.blocked(request))
+                self.assertEqual(owned.worker_bytes(request["run_id"], job), len(actual))
+
+    def test_parallelism_only_moves_work_between_waves(self):
+        serial = owned.wave_demand(shards.schedule(*self.inputs, parallel=1))
+        parallel = owned.wave_demand(shards.schedule(*self.inputs, parallel=2))
+        for key in ("leg_attempts", "worker_seconds", "worker_bytes"):
+            self.assertEqual(serial[key], parallel[key])
+        self.assertEqual([len(report["wave_demand"]) for report in (serial, parallel)], [4, 3])
+        self.assertEqual((serial["peak_leg_attempts"], parallel["peak_leg_attempts"]), (4, 8))
+        self.assertLess(serial["peak_wave_bytes"], parallel["peak_wave_bytes"])
+
+    def test_large_wave_does_not_expand_attempts_or_bypass_caps(self):
+        attempts = 10**12
+        self.inputs[3]["prepare"]["attempts"] = attempts
+        plan = shards.schedule(*self.inputs)
+        self.pin = shards.digest(plan)
+        blocked = owned.shard_blocked.blocked
+
+        def bounded(request):
+            self.assertEqual(owned.size(request["job"]), 2)
+            return blocked(request)
+
+        with patch.object(owned.shard_blocked, "blocked", side_effect=bounded):
+            estimate = owned.wave_demand(plan)
+        self.assertEqual(estimate["leg_attempts"], attempts*2 + 12)
+        self.assertEqual(estimate["peak_leg_attempts"], attempts*2)
+        self.assertEqual(estimate["worker_seconds"], 240)
+        result = self.inspect_budget("--wave-demand")
+        self.assertEqual((result.returncode, result.stderr), (1, b""))
+        report = ledger.decode(result.stdout)
+        self.assertEqual(report["excess"], dict(slots=attempts*8+48-100000, per_job=attempts*8-4096))
+        self.assertEqual(report["wave_demand"], estimate["wave_demand"])
+        self.assertEqual(report["behavioral_passes"], 0)
+        for field in ("executed", "paired", "release"):
+            self.assertIs(report[field], False)
 
     def test_budget_is_inclusive_at_each_local_limit(self):
         plan = shards.schedule(*self.inputs)
