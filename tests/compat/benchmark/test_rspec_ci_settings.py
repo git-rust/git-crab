@@ -155,7 +155,7 @@ class SuccessGate(unittest.TestCase):
     def test_exact_roundtrip_and_three_dependent_examples(self):
         self.assertEqual(probe.gate_verdict(self.collect()), "local_match")
         self.assertEqual([setting.family.MAPPING[k][0] for k in probe.GATE_IDS], [77, 141, 188])
-        self.assertTrue(set(probe.GATE_IDS) < set(setting.DEPENDENTS))
+        self.assertLess(set(probe.GATE_IDS), set(setting.DEPENDENTS))
 
     def test_helper_200_alone_does_not_confirm_any_phase(self):
         for index, (_, _, wanted) in enumerate(probe.GATE_STEPS):
