@@ -1,6 +1,6 @@
 """R02 offline exercise of a complete schedule with supervised, non-networked children."""
 import argparse
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from dataclasses import asdict
 import os
 from pathlib import Path
@@ -20,6 +20,8 @@ import shard_blocked
 import shard_watch as watch
 import shards
 
+SLOT_LIMIT = 100_000
+
 
 def lease_digest(trusted, origins):
     """The trusted supervisor keeps administrator material out of the pin and every child."""
@@ -35,7 +37,7 @@ def size(job):
 
 def budget(plan):
     """Count the pinned workload without expanding trials, starting workers or naming cases."""
-    limits = dict(jobs=4096, slots=100_000, per_job=4096, deadline_s=86400)
+    limits = dict(jobs=4096, slots=SLOT_LIMIT, per_job=4096, deadline_s=86400)
     waves = plan["waves"]
     counts = [[size(job) for job in wave] for wave in waves]
     required = dict(jobs=sum(map(len, counts)), slots=sum(map(sum, counts)),
@@ -266,9 +268,8 @@ def verify(out, run, scope, profile, bindings, *, parallel, trusted, owner_recei
     return expected
 
 
-def exercise(out, run, scope, profile, bindings, *, parallel, trusted, origins=None, lease_sha256=None):
-    spool = out/"collection"
-    plan = rehearsal_plan(out, run, scope, profile, bindings, parallel, trusted)
+@contextmanager
+def supervise(out, plan, trusted, origins=None, lease_sha256=None):
     controller = Controller(out/"workers", plan, trusted, origins, lease_sha256)
     out.mkdir(mode=0o700)
     receipt = dict(state="invalid", schedule_sha256=trusted, lease_sha256=lease_sha256,
@@ -280,16 +281,7 @@ def exercise(out, run, scope, profile, bindings, *, parallel, trusted, origins=N
             controller.root.mkdir(mode=0o700)
             entry = controller.root.lstat()
             controller.storage = entry.st_dev, entry.st_ino
-            status = watch.collect(spool, run, scope, profile, bindings, parallel=parallel,
-                                   trusted=trusted, controller=controller)
-            ledger.require(not controller.active and controller.digests == status["deliveries"]
-                           and controller.jobs.keys() == controller.digests.keys(), "incomplete local ownership")
-            checked = watch.verify(spool, run, scope, profile, bindings, parallel=parallel, trusted=trusted,
-                                   status_sha256=shards.digest(status))
-            expected = completed(out, plan, checked, controller.owner, lease_sha256)
-            ledger.require(ledger.encode(controller.jobs) == ledger.encode(expected["jobs"]), "changed worker handoff")
-            controller.guard()
-            receipt = expected
+            yield controller, receipt
         except KeyboardInterrupt:
             receipt["state"] = "interrupted"
             raise
@@ -299,6 +291,22 @@ def exercise(out, run, scope, profile, bindings, *, parallel, trusted, origins=N
         finally:
             controller.stop()
             watch.publish(out, "owner.json", receipt)
+
+
+def exercise(out, run, scope, profile, bindings, *, parallel, trusted, origins=None, lease_sha256=None):
+    spool = out/"collection"
+    plan = rehearsal_plan(out, run, scope, profile, bindings, parallel, trusted)
+    with supervise(out, plan, trusted, origins, lease_sha256) as (controller, receipt):
+        status = watch.collect(spool, run, scope, profile, bindings, parallel=parallel,
+                               trusted=trusted, controller=controller)
+        ledger.require(not controller.active and controller.digests == status["deliveries"]
+                       and controller.jobs.keys() == controller.digests.keys(), "incomplete local ownership")
+        checked = watch.verify(spool, run, scope, profile, bindings, parallel=parallel, trusted=trusted,
+                               status_sha256=shards.digest(status))
+        expected = completed(out, plan, checked, controller.owner, lease_sha256)
+        ledger.require(ledger.encode(controller.jobs) == ledger.encode(expected["jobs"]), "changed worker handoff")
+        controller.guard()
+        receipt.update(expected)
     return receipt
 
 
