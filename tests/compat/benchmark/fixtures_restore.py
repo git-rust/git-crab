@@ -2,6 +2,7 @@
 import argparse
 from contextlib import contextmanager
 from copy import copy
+from datetime import datetime, timezone
 from hashlib import file_digest
 from itertools import combinations
 import os
@@ -256,11 +257,20 @@ def expected_memberships(reporter, developer):
 
 def change(tenant, name):
     ledger.require(memberships(tenant) == expected_memberships(True, True), "wrong grants before marker write")
-    issue = tenant.request("owner", "POST", tenant.project+"/issues", dict(title=name), status=201)
-    ledger.require(fixtures.positive(issue.get("iid")) and issue.get("title") == name, "missing mutation")
+    # The source and restored tenants are shallow copies of the same checkpoint.
+    index = len(tenant.graph["issues"])
+    tenant.graph = dict(tenant.graph, issues=[*tenant.graph["issues"], name],
+                        counts=dict(tenant.graph["counts"], issues=index+1))
+    tenant.ids = dict(tenant.ids, issues=tenant.ids["issues"].copy())
+    tenant.issue_records = tenant.issue_records.copy()
+    tenant.window = fixtures.ProvisionWindow(lambda: datetime.now(timezone.utc))
+    try:
+        tenant.create_issue(index, {row[0] for row in tenant.issue_records.values()})
+    finally:
+        tenant.window = None
     path = tenant.project+"/repository/branches"
     tenant.request("owner", "POST", path, dict(branch=name, ref="main"), status=201)
-    return issue["iid"]
+    return tenant.issue_records[index][0]
 
 
 def missing(tenant, iid):
@@ -311,10 +321,12 @@ def role_access(tenant, role, iid, name):
 
 def observe(tenant, iid, name):
     account_check(tenant)
-    issue = tenant.request("owner", "GET", tenant.project+f"/issues/{iid}")
+    index = len(tenant.graph["issues"])-1
+    ledger.require(tenant.graph["issues"][index] == name and tenant.issue_records[index][0] == iid,
+                   "wrong marker issue")
+    tenant.issue_readback()
     branch = tenant.request("owner", "GET", tenant.project+"/repository/branches/"+name)
-    ledger.require(issue.get("title") == name and fixtures.positive(issue.get("iid")) and issue["iid"] == iid
-                   and branch.get("name") == name and branch.get("commit", {}).get("id") == tenant.commits[-1],
+    ledger.require(branch.get("name") == name and branch.get("commit", {}).get("id") == tenant.commits[-1],
                    "missing owner witness")
     other = RESTORED if name == BRANCH else BRANCH
     code, _ = access_read(tenant, "owner", tenant.project+"/repository/branches/"+other)

@@ -1,5 +1,6 @@
 """Offline controls for F04 shard restore and isolation observations."""
-from copy import deepcopy
+from copy import copy, deepcopy
+from datetime import datetime, timezone
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
@@ -331,6 +332,99 @@ class Restore(unittest.TestCase):
             tenant.request.side_effect = [[guest], [guest, row]]
             with self.subTest(row=row), self.assertRaises(ValueError):
                 restore.memberships(tenant)
+
+    def seeded(self, profile="small"):
+        graph = fixtures.plan(35, profile)
+        clock = datetime(2025, 1, 1, tzinfo=timezone.utc)
+        lease = fixtures.Lease("source", 1, "owner", "db", "repos")
+        tenant = fixtures.Tenant(fixtures.Origin(lease, lambda: lease, "admin"), "candidate", graph,
+                                 fixtures.ProvisionWindow(lambda: clock))
+        tenant.ids["users"]["owner"] = 9
+        tenant.ids["projects"]["private"] = 10
+        tenant.tokens["owner"] = "owner"
+        tenant.commits = ["a"*40]
+        rows = [dict(id=i+101, iid=i+1, title=title, project_id=10, state="opened", author=dict(id=9),
+                     created_at=clock.isoformat(), updated_at=clock.isoformat())
+                for i, title in enumerate(graph["issues"])]
+        with patch.object(fixtures.client, "request", side_effect=[(201, {}, row) for row in rows]):
+            tenant.issues()
+        tenant.window = None
+        return tenant, rows
+
+    def write(self, original, rows, name, **edits):
+        tenant = copy(original)
+        now = datetime(2025, 1, 2, tzinfo=timezone.utc)
+        marker = dict(rows[-1], id=223, iid=123, title=name, created_at=now.isoformat(), updated_at=now.isoformat())
+        marker.update(edits)
+        with (patch.object(restore, "datetime") as clock,
+              patch.object(restore, "memberships", return_value=restore.expected_memberships(True, True)),
+              patch.object(fixtures.client, "request", side_effect=[(201, {}, marker), (201, {}, {})]) as request):
+            clock.now.return_value = now
+            iid = restore.change(tenant, name)
+            self.assertEqual(iid, marker["iid"])
+            self.assertEqual(request.call_count, 2)
+            self.assertEqual(request.call_args_list[0].args[2:], ("POST", tenant.project+"/issues", dict(title=name)))
+        self.assertIsNone(tenant.window)
+        return tenant, [marker, *reversed(rows)]
+
+    def observe_restart(self, tenant, rows, *, detail=None):
+        lease = fixtures.Lease("restarted", 1, "owner", "db", "repos")
+        tenant.origin = fixtures.Origin(lease, lambda: lease, "admin")
+        marker = rows[0]
+
+        def respond(origin, token, method, path, body):
+            self.assertEqual((origin, token, method), ("restarted", "owner", "GET"))
+            if "/issues?" in path:
+                start = (int(path.split("=")[-1])-1)*fixtures.PAGE
+                return 200, {}, rows[start:start+fixtures.PAGE]
+            if "/issues/" in path:
+                iid = int(path.split("/")[-1])
+                if detail and detail["iid"] == iid:
+                    return 200, {}, detail
+                return 200, {}, next(row for row in rows if row["iid"] == iid)
+            if path.endswith("/branches/"+marker["title"]):
+                return 200, {}, dict(name=marker["title"], commit=dict(id=tenant.commits[-1]))
+            return 404, {}, dict(message="not found")
+
+        with (patch.object(restore, "account_check"), patch.object(restore.repeat, "database"),
+              patch.object(restore, "memberships"), patch.object(restore, "role_access"),
+              patch.object(fixtures.client, "request", side_effect=respond) as request):
+            restore.observe(tenant, marker["iid"], marker["title"])
+            return [call.args[3] for call in request.call_args_list]
+
+    def test_restored_and_source_markers_keep_independent_issue_pages_on_restart(self):
+        original, rows = self.seeded("populated")
+        before = deepcopy((original.graph, original.ids, original.issue_records))
+        source = self.write(original, rows, restore.BRANCH)
+        restored = self.write(original, rows, restore.RESTORED)
+        for tenant, issues in (restored, source):
+            paths = self.observe_restart(tenant, issues)
+            self.assertIn(tenant.project+"/issues?per_page=20&page=3", paths)
+            for row in issues:
+                self.assertIn(tenant.project+"/issues/"+str(row["iid"]), paths)
+        self.assertEqual(before, (original.graph, original.ids, original.issue_records))
+
+    def test_restart_rejects_changed_seed_or_marker_on_list_and_detail(self):
+        original, rows = self.seeded()
+        for name in (restore.BRANCH, restore.RESTORED):
+            tenant, issues = self.write(original, rows, name)
+            for index, row in enumerate(issues):
+                stale = dict(row, updated_at="2020-01-01T00:00:00Z")
+                changed = issues.copy()
+                changed[index] = stale
+                with self.subTest(name=name, index=index), self.assertRaisesRegex(fixtures.FixtureError, "in list"):
+                    self.observe_restart(tenant, changed)
+                with self.subTest(name=name, index=index), self.assertRaisesRegex(fixtures.FixtureError, "in detail"):
+                    self.observe_restart(tenant, issues, detail=stale)
+            with self.assertRaisesRegex(fixtures.FixtureError, "pagination"):
+                self.observe_restart(tenant, issues[:1])
+
+    def test_marker_requires_new_identity_and_its_own_creation_window(self):
+        original, rows = self.seeded()
+        for edits in (dict(id=rows[0]["id"]), dict(iid=rows[0]["iid"]), dict(author=dict(id=2)),
+                      dict(project_id=12), dict(created_at=rows[0]["created_at"]), dict(state="closed")):
+            with self.subTest(edits=edits), self.assertRaises(fixtures.FixtureError):
+                self.write(original, rows, restore.RESTORED, **edits)
 
     def test_missing_grant_stops_the_first_marker_write(self):
         tenant = Mock()
