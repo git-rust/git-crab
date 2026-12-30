@@ -98,7 +98,7 @@ GitCrab покрывает часть GitLab CE. Для второй колон�
 
 ### Сборка из исходников в Linux
 
-Установите [нужную версию Rust](rust-toolchain.toml), Git, `flock` и PostgreSQL. Запустите PostgreSQL и возьмите локальную роль, которой можно создавать базы. Каталог сокета поправьте под свою систему.
+Установите [нужную версию Rust](rust-toolchain.toml), Git с поддержкой `git show-ref --exists`, `flock` из util-linux с параметром `--no-fork` и PostgreSQL. Запустите PostgreSQL и возьмите локальную роль, которой можно создавать базы. Каталог сокета поправьте под свою систему.
 
 ```sh
 cargo build --locked --bin forge-server
