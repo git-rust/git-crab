@@ -463,6 +463,11 @@ exact match, while `alp` can match Alpha (`lib/gitlab/sql/pattern.rb:48-83`).
 Verify all six fields exposed by `Entities::PublicGroupDetails` and its
 base, including the nullable avatar. Check counts, previous and next page
 numbers, and the complete Link relations including filters and resource ID.
+On an out-of-range page expect an empty `X-Prev-Page` and no `prev` link.
+This expectation follows the shared offset paginator and
+`spec/requests/api/search_spec.rb:263-266`. Both destination routes still
+need a paired run to confirm it. Check the full effective project membership
+and absence of group shares as well as each expected inherited grant.
 
 Known local order, substring, entity, pagination and denial variants
 remain visible as differences. Unknown shapes, inconsistent pages,

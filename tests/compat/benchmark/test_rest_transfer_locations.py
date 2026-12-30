@@ -35,7 +35,8 @@ def details():
         rows[path] = dict(detail, shared_with_groups=[])
         grants = {"mu": [(11, 50)], "lima": [(12, 50), (11, 40)], "nova": [(13, 50), (11, 10)]}
         rows[path+"/members/all"] = [dict(id=i, access_level=n) for i, n in grants.get(key, [(11, 50), (15, 30)])]
-    rows["/projects/41"] = dict(id=41, path_with_namespace="zulu/sample", visibility="private")
+    rows["/projects/41"] = dict(id=41, path_with_namespace="zulu/sample", visibility="private", shared_with_groups=[])
+    rows["/projects/41/members/all"] = [dict(id=15, access_level=30), dict(id=11, access_level=50)]
     for actor, level in ((11, 50), (15, 30)):
         rows[f"/projects/41/members/all/{actor}"] = dict(id=actor, access_level=level)
     return rows
@@ -122,6 +123,16 @@ class Locations(TestCase):
             rows[f"/groups/{IDS[key]}/members/all"][-1]["access_level"] = 20
             with self.assertRaises(ValueError):
                 controls(rows)
+
+    def test_fixture_rejects_an_extra_project_member_or_share_despite_unchanged_individual_grants(self):
+        rows = details()
+        rows["/projects/41/members/all"].append(dict(id=ACTORS["outsider"], access_level=40))
+        with self.assertRaises(ValueError):
+            controls(rows)
+        rows = details()
+        rows["/projects/41"]["shared_with_groups"].append(dict(group_id=IDS["nova"]))
+        with self.assertRaises(ValueError):
+            controls(rows)
 
     def test_both_addresses_and_unowned_sources(self):
         self.assertEqual(loc.target(request(loc.GROUP, "full-path"), IDS),
@@ -280,14 +291,21 @@ class Locations(TestCase):
         with self.assertRaises(ValueError):
             loc.require_reads(data)
 
-    def test_empty_tail_cannot_hide_lost_previous_link_or_gain_a_target(self):
+    def test_empty_tail_cannot_gain_a_previous_link_or_a_target(self):
         for route, last in ((loc.GROUP, "page-3"), (loc.PROJECT, "page-6")):
             req = request(route, last)
             status, headers, raw = reply(req, True)
             row = inspect(req, (status, headers, raw))
-            self.assertEqual(row["differences"], ["link", "x-prev-page", "navigation"])
+            self.assertEqual(row["differences"], ["link", "navigation"])
             self.assertEqual(row["fields"], "empty")
-            for response in (reply(req), (status, headers, ledger.encode([loc.public("mu", IDS, BASE)]))):
+            self.assertEqual(loc.pagination(req, IDS)["x-prev-page"], "")
+            self.assertNotIn("prev", loc.pagination(req, IDS)["link"])
+            prev = str(req["page"] - 1)
+            url = BASE + loc.target(req, IDS).partition("?")[0]
+            link = headers["link"] + f', <{url}?page={prev}&per_page=1>; rel="prev"'
+            for response in (reply(req), (status, headers | {"x-prev-page": prev}, raw),
+                             (status, headers | {"link": link}, raw),
+                             (status, headers, ledger.encode([loc.public("mu", IDS, BASE)]))):
                 data = capture(True)
                 for phase in ("initial", "reloaded"):
                     data[phase][PLAN.index(req)] = inspect(req, response)

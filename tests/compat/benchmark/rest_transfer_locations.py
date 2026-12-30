@@ -54,6 +54,7 @@ PINS = ledger.unique((path, sha) for sha, path in (
     ("882bb56ab3ed9093d92ca45b20d566e30deeaabfc7e796a2d3416ec2530d7e25", "spec/lib/gitlab/sql/pattern_spec.rb"),
     ("e84fd37aca45a45bd1506a6f5d6ac193131c3147c7e9cc1fd9880c356a307a58", "spec/requests/api/groups_spec.rb"),
     ("d8d4494d7e45e59998db206f1c27655dbd9d254c2adc767c2f1e8be19d03eaaa", "spec/requests/api/projects_spec.rb"),
+    ("f7521b3f2da4e6c0762e9cb349b80a7832cbc4cd2431f616a17a0353ec41f1e1", "spec/requests/api/search_spec.rb"),
 ))
 
 
@@ -147,7 +148,12 @@ def controls(api, origin, credentials, ids, actors):
         ledger.require(ledger.encode(pairs) == ledger.encode(sorted(levels.items())), "changed transfer membership")
     project = f"/projects/{ids['project']}"
     ledger.require(matches(api(origin, credentials["owner"], project), dict(
-        id=ids["project"], path_with_namespace=ancestry("parent")+"/sample", visibility="private")), "changed source")
+        id=ids["project"], path_with_namespace=ancestry("parent")+"/sample", visibility="private",
+        shared_with_groups=[])), "changed source")
+    members = api(origin, credentials["owner"], project+"/members/all")
+    levels = sorted((m["id"], m["access_level"]) for m in members)
+    ledger.require(ledger.encode(levels) == ledger.encode(sorted(effective["parent"].items())),
+                   "changed project membership")
     for actor, level in (("owner", 50), ("developer", 30)):
         grant = api(origin, credentials["owner"], f"{project}/members/all/{actors[actor]}")
         ledger.require(matches(grant, dict(id=actors[actor], access_level=level)), "wrong inherited project grant")
@@ -213,7 +219,7 @@ def pagination(req, ids, local=False):
         params["search"] = req["search"]
     page = pages.page_fields(req["page"], len(visible(req, local)), per_page=req["size"], **params)
     fields = {k.removeprefix("/headers/"): v for k, v in page.items() if k.startswith("/headers/")}
-    if local and req["page"] > 1 and not selection(req, True):
+    if req["page"] > 1 and not selection(req, local):
         fields["link"].pop("prev")
         fields["x-prev-page"] = ""
     return fields
@@ -266,8 +272,6 @@ def projection(req, status, media, headers, order, fields, navigation, denial):
             changed = ["link"]
             if req["step"] == "short":
                 changed.append("x-total")
-            if req["page"] > 1 and not selection(req):
-                changed.append("x-prev-page")
             ledger.require(headers == ([] if navigation == "ce" else changed), "inconsistent transfer navigation")
         body = order == "ce" and fields in ("public", "empty")
     else:
