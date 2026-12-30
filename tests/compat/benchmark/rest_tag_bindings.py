@@ -29,6 +29,7 @@ import rest_pypi as pypi
 import rest_helm as helm
 import rest_composer as composer
 import rest_conan as conan
+import rest_archive as archive
 import rest_maven as maven
 import rest_npm as npm
 import rest_approvals as approvals
@@ -66,6 +67,7 @@ PYPI = "fc06ac6d04d78e3da08b3909438b2699423475597e148e4f131b390b9ce0c7b2"
 HELM = "4f49647ddfba4529232f93b529be160dad85dae9087a849f3994a49eb1c4374a"
 COMPOSER = "d5c64e507ef145ce5872937da72c881987478c3b70890fa4e4612b93f1ceb3d4"
 CONAN = "2e2b521939d500d540df5d758e5c93177d56cdb0bb8a2267dfdfa03b0d2114c0"
+ARCHIVE = "69aa0bc315f89112901e9e3e8508d2efd974184d5c1e34a16a573a99c67f7f36"
 MAVEN = "13ac69bce33cda47d18fd445a4e24bc0ec5dd95649f3f0130fdfff3f6914dca9"
 NPM = "c39d634e1b0eed19463771646020d9795a7b7575694160ac80a42237dd050c4d"
 APPROVALS = "bc541fb302198dee3846db9b448ae3d97fe3801f2d2c821e475bd684309461cf"
@@ -164,10 +166,10 @@ def replay(data, source, binary, driver, *, unsigned=False, file_head=False, com
            markdown_uploads=False, group_uploads=False, badge_scope=False, label_scope=False,
            milestone_scope=False, board_scope=False, schedule_scope=False, integration_scope=False,
            variable_scope=False, snippet_scope=False, note_scope=False, template_scope=False, work_scope=False, validation_scope=False,
-           rule_scope=False, audience_scope=False, time_scope=False, delivery_scope=False, award_scope=False, thread_scope=False, protection_scope=False, subscription_scope=False, nuget_scope=False, terraform_scope=False, pypi_scope=False, helm_scope=False, composer_scope=False, conan_scope=False, maven_scope=False, npm_scope=False, approval_scope=False, write_scope=False, action_scope=False, draft_scope=False, index_scope=False):
+           rule_scope=False, audience_scope=False, time_scope=False, delivery_scope=False, award_scope=False, thread_scope=False, protection_scope=False, subscription_scope=False, nuget_scope=False, terraform_scope=False, pypi_scope=False, helm_scope=False, composer_scope=False, conan_scope=False, maven_scope=False, archive_scope=False, npm_scope=False, approval_scope=False, write_scope=False, action_scope=False, draft_scope=False, index_scope=False):
     ledger.require(sum((unsigned, file_head, commit_statuses, markdown_uploads, group_uploads, badge_scope,
                         label_scope, milestone_scope, board_scope, schedule_scope, integration_scope, variable_scope, snippet_scope,
-                        note_scope, template_scope, work_scope, validation_scope, rule_scope, audience_scope, time_scope, delivery_scope, award_scope, thread_scope, protection_scope, subscription_scope, nuget_scope, terraform_scope, pypi_scope, helm_scope, composer_scope, conan_scope, maven_scope, npm_scope, approval_scope, write_scope, action_scope, draft_scope, index_scope)) <= 1,
+                        note_scope, template_scope, work_scope, validation_scope, rule_scope, audience_scope, time_scope, delivery_scope, award_scope, thread_scope, protection_scope, subscription_scope, nuget_scope, terraform_scope, pypi_scope, helm_scope, composer_scope, conan_scope, maven_scope, archive_scope, npm_scope, approval_scope, write_scope, action_scope, draft_scope, index_scope)) <= 1,
                    "mixed T02 plans")
     pins = selector_inventory.pins("rest", data)
     ledger.require(pins == dict(driver_sha=driver, source_sha_declared=source, binary_sha256=binary),
@@ -177,7 +179,7 @@ def replay(data, source, binary, driver, *, unsigned=False, file_head=False, com
                   "request_plan_sha256".split())
     ledger.hexadecimal(data["commit"], 40)
     if (milestone_scope or board_scope or schedule_scope or integration_scope or variable_scope or snippet_scope
-            or note_scope or template_scope or work_scope or validation_scope or rule_scope or audience_scope or time_scope or delivery_scope or award_scope or thread_scope or protection_scope or subscription_scope or nuget_scope or terraform_scope or pypi_scope or helm_scope or composer_scope or conan_scope or maven_scope or npm_scope or approval_scope or write_scope or action_scope or draft_scope or index_scope):
+            or note_scope or template_scope or work_scope or validation_scope or rule_scope or audience_scope or time_scope or delivery_scope or award_scope or thread_scope or protection_scope or subscription_scope or nuget_scope or terraform_scope or pypi_scope or helm_scope or composer_scope or conan_scope or maven_scope or archive_scope or npm_scope or approval_scope or write_scope or action_scope or draft_scope or index_scope):
         if delivery_scope:
             ledger.require(data["request_plan_sha256"] == delivery.digest() == DELIVERY, "wrong delivery plan")
             return resource_cases(data, delivery.MODE, delivery.ROUTES, delivery.DOMAINS, delivery.FIXTURE,
@@ -232,6 +234,13 @@ def replay(data, source, binary, driver, *, unsigned=False, file_head=False, com
                                   conan.STATE, conan.requests, lambda req, r: conan.project(
                                       req, r["status"], r["media_ok"], r["headers"], r["body_ok"],
                                       r["schema_ok"], r["protocol_ok"], r["alternate_ok"], r["file_ok"], r["ready_ok"]))
+        elif archive_scope:
+            ledger.require(data["request_plan_sha256"] == archive.digest() == ARCHIVE, "wrong archive plan")
+            return resource_cases(data, archive.MODE, archive.ROUTES, "W03", archive.FIXTURE,
+                                  archive.STATE, archive.requests, lambda req, r: archive.project(
+                                      req, r["status"], r["media_ok"], r["headers"], r["body_ok"],
+                                      r["schema_ok"], r["commit_ok"], r["filename_ok"], r["cache_ok"],
+                                      r["etag_ok"], r["variant_ok"], r["transfer_ok"], r["condition_ok"]))
         elif maven_scope:
             ledger.require(data["request_plan_sha256"] == maven.digest() == MAVEN, "wrong Maven plan")
             result = resource_cases(data, maven.MODE, maven.ROUTES, "W08", maven.FIXTURE,
@@ -395,7 +404,7 @@ def replay(data, source, binary, driver, *, unsigned=False, file_head=False, com
 
 
 def bind(row, cases, route=rest_tags.ROUTE):
-    resource = route in uploads.ALIASES or any(route in m.ROUTES for m in (badges, labels, milestones, boards, schedules, integrations, variables, snippets, conversations, templates, items, validation, rules, audiences, times, delivery, reactions, threads, protections, subscriptions, nuget, modules, pypi, helm, composer, conan, maven, npm, approvals, drafts, indexes, actions, writes))
+    resource = route in uploads.ALIASES or any(route in m.ROUTES for m in (badges, labels, milestones, boards, schedules, integrations, variables, snippets, conversations, templates, items, validation, rules, audiences, times, delivery, reactions, threads, protections, subscriptions, nuget, modules, pypi, helm, composer, conan, maven, archive, npm, approvals, drafts, indexes, actions, writes))
     ledger.require(route in SLUGS or resource, "unknown route")
     domain, roles = "W03", list(ROLES)
     if resource:
@@ -435,6 +444,10 @@ def bind(row, cases, route=rest_tags.ROUTE):
             fixture, state, domain = conan.FIXTURE, conan.STATE, "W08"
             plan = conan.requests(False)
             slug = conan.ROUTES[route]
+        elif route in archive.ROUTES:
+            fixture, state, domain = archive.FIXTURE, archive.STATE, "W03"
+            plan = archive.requests(False)
+            slug = archive.ROUTES[route]
         elif route in maven.ROUTES:
             fixture, state, domain = maven.FIXTURE, maven.STATE, "W08"
             plan = maven.requests(False)
@@ -598,6 +611,8 @@ def run(args):
         composer.check_ce(args.ce_source)
     elif args.conan:
         conan.check_ce(args.ce_source)
+    elif args.archive:
+        archive.check_ce(args.ce_source)
     elif args.maven:
         maven.check_ce(args.ce_source)
     elif args.npm:
@@ -669,7 +684,9 @@ def run(args):
                           template_scope=args.template_catalog, work_scope=args.work_items, validation_scope=args.integration_validation,
                           rule_scope=args.registry_rules, audience_scope=args.feature_audiences, time_scope=args.issuable_time,
                           delivery_scope=args.deployment_windows, award_scope=args.issuable_awards,
-                          thread_scope=args.discussions, protection_scope=args.protections, subscription_scope=args.subscriptions, nuget_scope=args.nuget, terraform_scope=args.terraform, pypi_scope=args.pypi, helm_scope=args.helm, composer_scope=args.composer, conan_scope=args.conan, maven_scope=args.maven, npm_scope=args.npm, approval_scope=args.approvals, write_scope=args.commit_actions, action_scope=args.merge_actions, draft_scope=args.drafts, index_scope=args.group_issues)
+                          thread_scope=args.discussions, protection_scope=args.protections, subscription_scope=args.subscriptions, nuget_scope=args.nuget, terraform_scope=args.terraform, pypi_scope=args.pypi, helm_scope=args.helm, composer_scope=args.composer, conan_scope=args.conan, maven_scope=args.maven, archive_scope=args.archive, npm_scope=args.npm, approval_scope=args.approvals, write_scope=args.commit_actions, action_scope=args.merge_actions, draft_scope=args.drafts, index_scope=args.group_issues)
+    if args.archive:
+        archive.require_downloads(data)
     routes = data["routes"]
     matches = {}
 
@@ -706,6 +723,8 @@ def run(args):
             prefix = composer.ROUTES[route]
         elif route in conan.ROUTES:
             prefix = conan.ROUTES[route]
+        elif route in archive.ROUTES:
+            prefix = archive.ROUTES[route]
         elif route in maven.ROUTES:
             prefix = maven.ROUTES[route]
         elif route in npm.ROUTES:
@@ -776,12 +795,12 @@ def run(args):
                    unchanged=data["unchanged"], outcome=data["outcome"], paired=False, approved=False,
                    behavioral_passes=0, blocked_legs=list(ledger.LEGS),
                    files={name: ledger.digest(raw) for name, raw in files.items()})
-    if (args.deployment_windows or args.protections or args.nuget or args.terraform or args.pypi or args.helm or args.composer or args.conan or args.maven or args.npm or args.approvals or args.commit_actions or args.merge_actions or args.drafts or args.group_issues or args.subscriptions or args.discussions or args.issuable_awards or args.issuable_time or args.feature_audiences or args.registry_rules or args.integration_validation or args.work_items or args.template_catalog or args.snippet_notes or args.snippet_files or args.ci_variables or args.task_integrations or args.schedules or args.boards or args.milestones or args.labels or args.badges or args.unsigned_refs or args.file_head or args.commit_statuses
+    if (args.deployment_windows or args.protections or args.nuget or args.terraform or args.pypi or args.helm or args.composer or args.conan or args.maven or args.archive or args.npm or args.approvals or args.commit_actions or args.merge_actions or args.drafts or args.group_issues or args.subscriptions or args.discussions or args.issuable_awards or args.issuable_time or args.feature_audiences or args.registry_rules or args.integration_validation or args.work_items or args.template_catalog or args.snippet_notes or args.snippet_files or args.ci_variables or args.task_integrations or args.schedules or args.boards or args.milestones or args.labels or args.badges or args.unsigned_refs or args.file_head or args.commit_statuses
             or args.markdown_uploads or args.group_uploads):
         summary["routes"] = routes
     else:
         summary["route"] = rest_tags.ROUTE
-    if args.deployment_windows or args.protections or args.nuget or args.terraform or args.pypi or args.helm or args.composer or args.conan or args.maven or args.npm or args.approvals or args.commit_actions or args.merge_actions or args.drafts or args.group_issues or args.subscriptions or args.discussions or args.issuable_awards or args.issuable_time or args.feature_audiences or args.registry_rules or args.integration_validation or args.work_items or args.template_catalog or args.snippet_notes or args.snippet_files or args.ci_variables or args.task_integrations or args.schedules:
+    if args.deployment_windows or args.protections or args.nuget or args.terraform or args.pypi or args.helm or args.composer or args.conan or args.maven or args.archive or args.npm or args.approvals or args.commit_actions or args.merge_actions or args.drafts or args.group_issues or args.subscriptions or args.discussions or args.issuable_awards or args.issuable_time or args.feature_audiences or args.registry_rules or args.integration_validation or args.work_items or args.template_catalog or args.snippet_notes or args.snippet_files or args.ci_variables or args.task_integrations or args.schedules:
         summary.update(route_gaps=route_gaps(observed), observed_steps=len(observed))
     if args.boards:
         summary.update(route_gaps=route_gaps(observed), observed_steps=len(observed),
@@ -808,6 +827,7 @@ def main():
     plan.add_argument("--helm", action="store_true")
     plan.add_argument("--composer", action="store_true")
     plan.add_argument("--conan", action="store_true")
+    plan.add_argument("--archive", action="store_true")
     plan.add_argument("--maven", action="store_true")
     plan.add_argument("--npm", action="store_true")
     plan.add_argument("--approvals", action="store_true")

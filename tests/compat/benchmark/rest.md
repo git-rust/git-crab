@@ -730,6 +730,46 @@ with HTTP 200. Only the local process compares response bytes across
 restart. The review package contains projections. All six paired legs
 remain blocked until both engines and the transfer cases run.
 
+## Private repository archives (W03)
+
+Use `--archive` with `rest_local.py` and both `rest_tag_bindings.py` commands.
+Run `python3 -B scripts/compat.py run compat.benchmark.test_rest_archive --timeout 90`
+for offline checks. The [plan](rest_archive.py) targets
+`GET /projects/:id/repository/archive`. Test the default format and
+all ten CE suffixes using both numeric and URL-encoded project paths.
+HEAD exercises the GET alias without adding a route. Repeat the same
+100 requests after restart. Use an owner, Maintainer, Developer,
+Reporter, Guest, authenticated outsider and anonymous visitor.
+
+The [fixture](rest_archive_git.py) pushes two commits to a disposable
+private project. A branch and a tag share a name but point to different
+commits. Check both explicit ref types, the implicit tag choice, qualified
+names, a short commit ID and full IDs. Filter by exact file, subdirectory,
+link and exclusion list. Cover empty paths, comma-separated lists, arrays,
+whitespace, duplicates and reordered exclusions. Test missing refs,
+missing paths, missing exclusions and malformed parameters.
+
+Compare a local `git archive` against the selected fixture tree, including
+export-ignore, export-subst, an executable, a symbolic link, long names,
+empty files and binary data. Upload one synthetic LFS object to the local
+GitCrab instance. Verify its contents and the remote refs on both passes.
+Check the object and the Git pointer under opposite LFS settings. Parse
+TAR, gzip, bzip2 and ZIP in memory with size limits. Compare the commit
+embedded in the archive, directory prefix, names, member types, executable
+bits and every file. No remote file is written or executed.
+
+Check private Cache-Control, strong ETags, cache variants, download
+filenames, transfer encoding, media types and error bodies separately.
+Use a previously observed validator for conditional GET and HEAD. Preserve
+HTTP differences even if the bytes match. A draft binding requires actual
+200 downloads in each phase for all suffixes, all authorized roles,
+both sides of the shared ref name, path and exclusion selections and
+both LFS representations. A HEAD, 304 or denial cannot meet that condition.
+The local capture contains projected checks. A paired CE run and the
+transfer legs remain outstanding. The private denial and parameter
+validation cases use a strict `no-store` expectation pending live CE
+evidence. CE explicitly resets that header on missing archives.
+
 ## Repository writes, submodules and changelogs (W03)
 
 Use `--commit-actions` with `rest_local.py` and `rest_tag_bindings.py`.

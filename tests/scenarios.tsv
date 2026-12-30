@@ -431,6 +431,8 @@ compat.benchmark.rest_terraform	tests/compat/benchmark/rest_terraform.py	helper	
 compat.benchmark.rest_helm	tests/compat/benchmark/rest_helm.py	helper	0	benchmark-rest	fixture	python	compat.benchmark.test_rest_helm	-
 compat.benchmark.rest_composer	tests/compat/benchmark/rest_composer.py	helper	0	benchmark-rest	fixture	python	compat.benchmark.test_rest_composer	-
 compat.benchmark.rest_conan	tests/compat/benchmark/rest_conan.py	helper	0	benchmark-rest	fixture	python	compat.benchmark.test_rest_conan	-
+compat.benchmark.rest_archive	tests/compat/benchmark/rest_archive.py	helper	0	benchmark-rest	fixture	python	compat.benchmark.test_rest_archive	-
+compat.benchmark.rest_archive_git	tests/compat/benchmark/rest_archive_git.py	helper	0	benchmark-rest	fixture	python	compat.benchmark.test_rest_archive	-
 compat.benchmark.rest_maven	tests/compat/benchmark/rest_maven.py	helper	0	benchmark-rest	fixture	python	compat.benchmark.test_rest_maven	-
 compat.benchmark.rest_maven_scopes	tests/compat/benchmark/rest_maven_scopes.py	helper	0	benchmark-rest	fixture	python	compat.benchmark.test_rest_maven	-
 compat.benchmark.rest_commit_actions	tests/compat/benchmark/rest_commit_actions.py	helper	0	benchmark-rest	fixture	python	compat.benchmark.test_rest_commit_actions	-
@@ -462,6 +464,7 @@ compat.benchmark.test_rest_terraform	tests/compat/benchmark/test_rest_terraform.
 compat.benchmark.test_rest_helm	tests/compat/benchmark/test_rest_helm.py	pr	15	benchmark-rest	fixture	python	-	-
 compat.benchmark.test_rest_composer	tests/compat/benchmark/test_rest_composer.py	pr	18	benchmark-rest	fixture	python	-	-
 compat.benchmark.test_rest_conan	tests/compat/benchmark/test_rest_conan.py	pr	22	benchmark-rest	fixture	python	-	-
+compat.benchmark.test_rest_archive	tests/compat/benchmark/test_rest_archive.py	pr	25	benchmark-rest	fixture	python	-	-
 compat.benchmark.test_rest_maven	tests/compat/benchmark/test_rest_maven.py	pr	23	benchmark-rest	fixture	python	-	-
 compat.benchmark.test_rest_commit_actions	tests/compat/benchmark/test_rest_commit_actions.py	pr	16	benchmark-rest	fixture	python	-	-
 compat.benchmark.test_rest_merge_actions	tests/compat/benchmark/test_rest_merge_actions.py	pr	15	benchmark-rest	fixture	python	-	-
