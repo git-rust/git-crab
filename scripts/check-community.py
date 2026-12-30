@@ -8,6 +8,7 @@ from urllib.parse import unquote
 ROOT = Path(__file__).resolve().parents[1]
 DOCUMENTS = (
     "README.md",
+    "README.ru.md",
     "CHANGELOG.md",
     "CLEANUP_PLAN.md",
     "CONTRIBUTING.md",

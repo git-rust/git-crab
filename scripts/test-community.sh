@@ -35,9 +35,11 @@ done
 mv tools/frontend saved-frontend
 reject 'tools/frontend:' python3 scripts/check-community.py
 mv saved-frontend tools/frontend
-mv qa/gitlab_e2e/README.md saved-guide
-reject 'qa/gitlab_e2e/README.md:1: missing regular file' python3 scripts/check-community.py
-mv saved-guide qa/gitlab_e2e/README.md
+for guide in README.ru.md qa/gitlab_e2e/README.md; do
+    mv "$guide" saved-guide
+    reject "$guide:1: missing regular file" python3 scripts/check-community.py
+    mv saved-guide "$guide"
+done
 printf '\n[Broken](missing-contributor-page.md)\n' >> README.md
 reject 'missing-contributor-page.md' python3 scripts/check-community.py
 

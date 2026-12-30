@@ -13,6 +13,8 @@
 
 [Try it](#try-gitcrab) · [What works](#what-works-today) · [Contribute](#make-your-first-contribution) · [Roadmap](https://github.com/git-rust/git-crab/issues/22) · [Quality checks](https://github.com/git-rust/git-crab/actions/workflows/quality.yml) · [Get help](SUPPORT.md) · [Report a vulnerability](SECURITY.md)
 
+**English** · [Русский](README.ru.md)
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/project-dark.webp">
   <img src="docs/screenshots/project-light.webp" alt="Project page with files, the last commit and its pipeline status" width="860">
