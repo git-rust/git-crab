@@ -2,14 +2,14 @@
 check_schema_version() {
     local version=$1
     case $version in
-        28[4-9]|29[0-9]|30[0-9]|31[01]|31[5-9]|320|387) ;;
+        28[4-9]|29[0-9]|30[0-9]|31[01]|31[5-9]|320|387|395) ;;
         *)
             if [[ $version =~ ^[0-9]+$ ]]; then
                 echo "Unsupported SQLx migration $version" >&2
             else
                 echo 'No valid SQLx migration version found.' >&2
             fi
-            echo 'Reverse conversion requires a complete SQLx history ending at 284-311 or 315-320, or the pinned 387 tree.' >&2
+            echo 'Reverse conversion requires a complete SQLx history ending at 284-311 or 315-320, or a pinned tree at 387 or 395.' >&2
             return 1 ;;
     esac
 }
@@ -30,13 +30,14 @@ check_candidate_schema() {
     versions=$(awk -F_ '/^[0-9]+_.*[.]sql$/ {print $1+0}' <<<"$files") || return 1
     version=$(awk '$1>v {v=$1} END {print v}' <<<"$versions") || return 1
     check_schema_version "$version" || return 1
-    if [[ $version == 387 ]]; then
+    if (( version > 320 )); then
         local tree
         tree=$(GIT_NO_LAZY_FETCH=1 git rev-parse --verify "$revision:migrations") || return 1
-        [[ $tree == ac2d6c7823aaf7635c90c0a35fd047b5ffbeafc2 ]] || {
-            echo 'Unexpected SQLx 387 migration tree' >&2
-            return 1
-        }
+        case "$version:$tree" in
+            387:ac2d6c7823aaf7635c90c0a35fd047b5ffbeafc2) ;;
+            395:a3f1e6bbc79dba8e37b0745b9ad778d13217ea35) ;;
+            *) echo "Unexpected SQLx $version migration tree" >&2; return 1 ;;
+        esac
     fi
     check_sqlx_prefix "$version" <<<"$versions" || {
         echo "SQLx migration history does not match the supported GitCrab schema through $version." >&2
@@ -144,9 +145,12 @@ SQL
         ) || return 1
         [[ $page == t ]] || { echo 'Cannot replay unexpected wiki page on CE' >&2; return 1; }
     fi
-    if [[ $version == 387 ]]; then
+    if (( version > 320 )); then
         check_early_state "$version" || return 1
         check_late_state || return 1
+        if [[ $version == 395 ]]; then
+            check_current_state || return 1
+        fi
     fi
     echo "$count"
 }
@@ -165,13 +169,14 @@ check_sqlx_history() {
         echo "SQLx migration history does not match the supported GitCrab schema through $version." >&2
         return 1
     fi
-    if [[ $version == 387 ]]; then
+    if [[ $version == 387 || $version == 395 ]]; then
         local digest
         digest=$(sha256sum <<<"$expected") || return 1
-        [[ ${digest%% *} == 691dbc21ebea6e404b96a982adfdac44072db8c7fc2c9b3b2f79e9f25e5419e1 ]] || {
-            echo 'Unexpected SQLx 387 checksums' >&2
-            return 1
-        }
+        case "$version:${digest%% *}" in
+            387:691dbc21ebea6e404b96a982adfdac44072db8c7fc2c9b3b2f79e9f25e5419e1) ;;
+            395:d2c643c5049b1d94ddfe8277c70128fbd1a8581538ebe27a176d7f8133909996) ;;
+            *) echo "Unexpected SQLx $version checksums" >&2; return 1 ;;
+        esac
     fi
     wc -l <<<"$expected"
 }

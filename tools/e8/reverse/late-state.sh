@@ -57,6 +57,35 @@ SQL
     check_completed_delivery
 }
 
+check_current_state() {
+    local problem
+    problem=$(source_sql <<'SQL'
+SELECT CASE
+ WHEN EXISTS (SELECT FROM public.projects WHERE remove_source_branch_after_merge IS NOT TRUE)
+   THEN '388 remove_source_branch_after_merge'
+ WHEN EXISTS (SELECT FROM public.namespaces WHERE request_access_enabled IS NOT TRUE)
+   OR EXISTS (SELECT FROM public.projects WHERE request_access_enabled IS NOT TRUE)
+   THEN '389 request_access_enabled'
+ WHEN EXISTS (SELECT FROM public.membership_requests) THEN '389 pending membership request'
+ WHEN EXISTS (SELECT FROM public.accounts WHERE isfinite(created_at) IS NOT TRUE
+              OR isfinite(updated_at) IS NOT TRUE OR updated_at<created_at)
+   THEN '390 invalid account updated_at'
+ WHEN EXISTS (SELECT FROM public.project_repository_health) THEN '391 repository health'
+ WHEN EXISTS (SELECT FROM public.projects WHERE skip_branch_pipelines_for_mrs IS NOT FALSE)
+   THEN '392 skip_branch_pipelines_for_mrs'
+ WHEN EXISTS (SELECT FROM public.projects WHERE group_runners_enabled IS NOT TRUE)
+   THEN '392 group_runners_enabled'
+ WHEN EXISTS (SELECT FROM public.ci_jobs WHERE services IS DISTINCT FROM '[]'::jsonb)
+   THEN '394 CI job services'
+ WHEN EXISTS (SELECT FROM public.ci_jobs WHERE retry_remaining IS DISTINCT FROM 0)
+   THEN '395 CI job retry_remaining'
+ ELSE 'ok'
+END;
+SQL
+    ) || return 1
+    [[ $problem == ok ]] || { echo "Cannot replay SQLx ${problem:-395 missing state check}" >&2; return 1; }
+}
+
 # The temporary push hook is deleted after delivery. Its journal disappears
 # with the hook, while the independent queue claim and receiver digest remain.
 check_completed_delivery() {

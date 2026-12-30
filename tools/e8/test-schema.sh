@@ -125,7 +125,12 @@ current_version=$(source_sql -c 'SELECT max(version) FROM _sqlx_migrations')
 current_count=$(check_sqlx_history migrations "$current_version")
 [[ $current_count == 343 ]]
 if check_schema migrations "$current_version" 2>"$root/error"; then exit 1; fi
-grep -Fxq 'Unsupported SQLx migration 395' "$root/error"
+grep -Fxq 'Missing Git project ID for wiki verification' "$root/error"
+(
+    source_sql -d template1 -c 'CREATE DATABASE current_state TEMPLATE postgres'
+    export PGDATABASE=current_state
+    source tools/e8/test-late-state.sh
+)
 
 # Compare the current source and dump before simulating older prefixes. Keep
 # these projects in a separate database so they cannot affect the wiki tests.
@@ -212,6 +217,11 @@ SQL
         FROM namespaces WHERE kind='user' AND personal_owner='tester'") == t ]]
     source_inventory | cmp - "$root/fetch.counts"
     snapshot -c "$readback" | cmp - "$root/fetches"
+    if check_current_state 2>"$root/error"; then
+        echo 'Accepted non-default project settings after restore' >&2
+        exit 1
+    fi
+    grep -Fq 'Cannot replay SQLx 388 remove_source_branch_after_merge' "$root/error"
 
     # Roll each mutation back on the disposable restored copy. Equal totals
     # can hide swapped counts. The API window ending on Feb 1 omits Jan 2.

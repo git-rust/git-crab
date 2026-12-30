@@ -30,7 +30,9 @@ data_directory=$(source_sql -c 'SHOW data_directory')
 schema=$(source_sql -c 'SELECT max(version) FROM _sqlx_migrations WHERE success')
 failed_migrations=$(source_sql -c 'SELECT count(*) FROM _sqlx_migrations WHERE NOT success')
 [[ $failed_migrations == 0 ]]
-if [[ $schema == 387 ]]; then
+standalone_required=0
+if [[ $schema == 387 || $schema == 395 ]]; then
+    standalone_required=1
     (cd "$CHECKPOINT" && grep -E '^[0-9a-f]{64}  forge-deliveries[.]json$' SHA256SUMS | sha256sum --quiet -c -)
 fi
 git_id=$(source_sql -v name="$E7_LABEL-git" <<<"SELECT id FROM public.projects WHERE name=:'name'")
@@ -92,7 +94,7 @@ ci_id=$(source_sql -c "SELECT id FROM projects WHERE name='$E7_LABEL-ci'")
 ci_dir=$FBASE/repos/$ci_id.git
 ci_head=$(git --git-dir="$ci_dir" rev-parse --verify refs/heads/main)
 ci_push=0
-if [[ $schema == 387 ]]; then
+if (( standalone_required )); then
     jq -e --arg sha "$ci_head" '.[1].commit_sha==$sha' "$CHECKPOINT/forge-deliveries.json" >/dev/null
     ci_push=1
 fi
@@ -106,7 +108,7 @@ if [[ -n ${E8_A:-} ]]; then
                    .supplemental.standalone_push.sha==$head) | 1
         else 0 end' "$E8_A")
 fi
-[[ $schema != 387 || $ci_push == 1 ]]
+[[ $standalone_required == 0 || $ci_push == 1 ]]
 if (( ci_push )); then
     [[ $(git --git-dir="$ci_dir" rev-parse --verify refs/heads/e8-proof-a) == "$ci_head" ]]
 else
@@ -125,8 +127,7 @@ fi
 # Older captures predate the role-specific browser pass or the CI README.
 git_visit=0
 if (( schema >= 286 )); then git_visit=1; fi
-ci_visit=0
-if [[ $schema == 387 ]]; then ci_visit=1; fi
+ci_visit=$standalone_required
 if [[ -n ${E8_A:-} ]]; then
     ci_visit=$(jq -er '.rounds.A.state.forge.supplemental |
         if has("standalone_readme") then select(.standalone_readme.passed==true) | 1
@@ -134,7 +135,7 @@ if [[ -n ${E8_A:-} ]]; then
 fi
 # On a slow host, the Owner can return to the UI project after the
 # 15-minute deduplication interval. Account for every such visit.
-[[ $schema != 387 || $ci_visit == 1 ]]
+[[ $standalone_required == 0 || $ci_visit == 1 ]]
 visits=$(visit_table "$schema")
 source_sql -v visits="$visits" -v label="$E7_LABEL" -v git="$git_visit" -v ci="$ci_visit" <<'SQL' | grep -E "^${visits}[|][1-9][0-9]*$" >>expected.counts
 WITH history AS (

@@ -105,22 +105,27 @@ SQL
 ce <<'SQL'
 CREATE TABLE users(id bigint PRIMARY KEY,username text,state text DEFAULT 'active',admin boolean DEFAULT false,
     current_sign_in_at timestamp,last_sign_in_at timestamp,sign_in_count int DEFAULT 0,confirmed_at timestamp,
-    last_activity_on date,color_scheme_id bigint DEFAULT 1,encrypted_password text DEFAULT 'unchanged');
+    last_activity_on date,color_scheme_id bigint DEFAULT 1,encrypted_password text DEFAULT 'unchanged',updated_at timestamp);
 INSERT INTO users(id,username,confirmed_at) VALUES(41,'owner','2026-10-25'),(42,'developer','2026-10-24'),
     (43,'reporter','2026-10-23'),(44,'outsider',NULL);
 CREATE TABLE namespaces(id bigint PRIMARY KEY,owner_id bigint,type text,parent_id bigint,path text,state int DEFAULT 0,
-    shared_runners_enabled boolean DEFAULT true,allow_descendants_override_disabled_shared_runners boolean DEFAULT false);
+    shared_runners_enabled boolean DEFAULT true,allow_descendants_override_disabled_shared_runners boolean DEFAULT false,
+    request_access_enabled boolean NOT NULL DEFAULT true);
 INSERT INTO namespaces(id,owner_id,type,path) SELECT id+10,id,'User',username FROM users;
 INSERT INTO namespaces(id,type,path,state) VALUES(55,'Group','e712345678-team-deletion_scheduled-55',2);
 CREATE TABLE projects(id bigint PRIMARY KEY, namespace_id bigint, project_namespace_id bigint,path text,
-    shared_runners_enabled boolean DEFAULT true,updated_at timestamp DEFAULT '2025-11-15');
+    shared_runners_enabled boolean DEFAULT true,updated_at timestamp DEFAULT '2025-11-15',
+    request_access_enabled boolean NOT NULL DEFAULT true,remove_source_branch_after_merge boolean);
 INSERT INTO projects(id,namespace_id,project_namespace_id,path)
     SELECT i+200,51,i+300,'e712345678-'||kind FROM (VALUES(1,'git'),(2,'registry'),(3,'ui'),(4,'ci')) p(i,kind);
 INSERT INTO namespaces(id,type,parent_id,path) SELECT project_namespace_id,'Project',namespace_id,path FROM projects;
+CREATE TABLE project_ci_cd_settings(project_id bigint UNIQUE NOT NULL,group_runners_enabled boolean NOT NULL DEFAULT true,
+    skip_branch_pipelines_for_mrs boolean NOT NULL DEFAULT false);
+INSERT INTO project_ci_cd_settings(project_id) SELECT id FROM projects;
 CREATE TABLE application_settings(default_syntax_highlighting_theme int,shared_runners_enabled boolean);
 INSERT INTO application_settings VALUES(1,true);
 CREATE TABLE members(id bigint PRIMARY KEY,source_type text,source_id bigint,user_id bigint,member_namespace_id bigint,
-    access_level int,expires_at date,state int DEFAULT 0,created_by_id bigint,created_at timestamp);
+    access_level int,expires_at date,state int DEFAULT 0,created_by_id bigint,created_at timestamp,requested_at timestamp);
 INSERT INTO members SELECT p.id*100+u.id,'Project',p.id,u.id,p.project_namespace_id,
    CASE WHEN u.id=42 THEN 30 ELSE 20 END,NULL,0,41,'2026-10-26'
    FROM projects p CROSS JOIN users u WHERE p.id<=202 AND u.id IN(42,43);
@@ -154,6 +159,7 @@ FBASE=$root/unconfirmed reject import 'unconfirmed target with known source conf
 [[ $(ce -c 'SELECT confirmed_at IS NULL FROM users WHERE id=41') == t ]]
 ce -c "UPDATE users SET confirmed_at='2026-10-25' WHERE id=41"
 bash "$driver" import
+[[ $(ce -c 'SELECT count(*) FROM users WHERE updated_at IS NULL') == 4 ]]
 [[ $(ce -c "SELECT count(*) FROM users WHERE sign_in_count=0 AND encrypted_password='unchanged'") == 4 ]]
 [[ $(ce -c "SELECT current_sign_in_at,last_sign_in_at,confirmed_at,last_activity_on,color_scheme_id FROM users WHERE id=41") == \
     '2026-03-03 00:00:00.123456|2026-03-01 00:01:02|2025-11-12 08:55:22.765432|2026-03-03|7' ]]
@@ -165,7 +171,8 @@ bash "$driver" import
 [[ $(ce -c "SELECT count(*) FROM projects WHERE updated_at='2025-11-15'") == 4 ]]
 digest() {
     ce -c 'SELECT u FROM users u ORDER BY id; SELECT m FROM members m ORDER BY id;
-           SELECT p FROM projects p ORDER BY id; SELECT n FROM namespaces n ORDER BY id;' | sha256sum
+           SELECT p FROM projects p ORDER BY id; SELECT n FROM namespaces n ORDER BY id;
+           SELECT s FROM project_ci_cd_settings s ORDER BY project_id;' | sha256sum
 }
 before=$(digest)
 bash "$driver" import
@@ -204,6 +211,57 @@ reject import 'lost receipt'
 reject verify 'lost receipt'
 echo 'Verified four accounts, four direct members, runner defaults, read-only replay and identity drift.'
 
+src <<'SQL'
+ALTER TABLE accounts ADD COLUMN created_at timestamptz NOT NULL DEFAULT '2025-01-01';
+\i migrations/0388_project_remove_source_branch.sql
+\i migrations/0389_membership_requests.sql
+\i migrations/0390_account_updated_at.sql
+\i migrations/0392_project_ci_controls.sql
+UPDATE _sqlx_migrations SET version=395;
+UPDATE projects SET remove_source_branch_after_merge=true;
+UPDATE accounts SET updated_at=timestamptz '2026-11-01 02:00:00.123450+03'+api_id*interval '1 microsecond';
+SQL
+ce <<'SQL'
+UPDATE users SET current_sign_in_at=NULL,last_sign_in_at=NULL,color_scheme_id=1,last_activity_on=NULL;
+UPDATE projects SET remove_source_branch_after_merge=true;
+SQL
+mkdir "$root/current"
+cp "$FBASE"/{map.json,relations.json,group.map,version} "$root/current/"
+FBASE=$root/current
+src -c "UPDATE accounts SET updated_at='infinity' WHERE api_id=1"
+reject import 'non-finite update'
+[[ ! -e $FBASE/late-identity.started ]]
+src -c "UPDATE accounts SET updated_at='2026-10-31 23:00:00.123451+00' WHERE api_id=1"
+PGTZ=Pacific/Honolulu bash "$driver" import
+[[ $(ce -c "SELECT count(*) FROM users WHERE updated_at=timestamp '2026-10-31 23:00:00.123450'+(id-40)*interval '1 microsecond'") == 4 ]]
+before=$(digest)
+bash "$driver" import
+bash "$driver" verify
+[[ $(digest) == "$before" ]]
+drift src "UPDATE accounts SET updated_at=updated_at+interval '1 microsecond' WHERE api_id=2" \
+    "UPDATE accounts SET updated_at=updated_at-interval '1 microsecond' WHERE api_id=2"
+drift ce "UPDATE users SET updated_at=updated_at+interval '1 microsecond' WHERE id=43" \
+    "UPDATE users SET updated_at=updated_at-interval '1 microsecond' WHERE id=43"
+src -c "UPDATE accounts SET updated_at=updated_at+interval '1 microsecond' WHERE api_id=1"
+drift ce "UPDATE users SET updated_at=updated_at+interval '1 microsecond' WHERE id=41" \
+    "UPDATE users SET updated_at=updated_at-interval '1 microsecond' WHERE id=41"
+grep -Fq 'Changed identity receipt' "$root/error"
+src -c "UPDATE accounts SET updated_at=updated_at-interval '1 microsecond' WHERE api_id=1"
+drift ce 'UPDATE users SET updated_at=NULL WHERE id=44' "UPDATE users SET updated_at='2026-10-31 23:00:00.123454' WHERE id=44"
+drift src 'INSERT INTO membership_requests(group_id,user_id) VALUES(15,4)' 'DELETE FROM membership_requests'
+drift src 'UPDATE projects SET group_runners_enabled=false WHERE api_id=101' 'UPDATE projects SET group_runners_enabled=true'
+drift ce 'UPDATE projects SET remove_source_branch_after_merge=NULL WHERE id=202' 'UPDATE projects SET remove_source_branch_after_merge=true'
+drift ce 'UPDATE projects SET request_access_enabled=false WHERE id=201' 'UPDATE projects SET request_access_enabled=true'
+drift ce 'UPDATE namespaces SET request_access_enabled=false WHERE id=54' 'UPDATE namespaces SET request_access_enabled=true'
+drift ce 'UPDATE namespaces SET request_access_enabled=false WHERE id=55' 'UPDATE namespaces SET request_access_enabled=true'
+drift ce 'UPDATE members SET requested_at=now() WHERE id=20142' 'UPDATE members SET requested_at=NULL'
+drift ce 'UPDATE project_ci_cd_settings SET skip_branch_pipelines_for_mrs=true WHERE project_id=204' \
+    'UPDATE project_ci_cd_settings SET skip_branch_pipelines_for_mrs=false'
+drift ce 'UPDATE project_ci_cd_settings SET group_runners_enabled=false WHERE project_id=203' \
+    'UPDATE project_ci_cd_settings SET group_runners_enabled=true'
+bash "$driver" verify
+echo 'Verified SQLx 395 UTC update times, project and namespace defaults and read-only identity replay.'
+
 # Reuse the isolated CE model as the frozen input to the opposite direction.
 # Build the account and member receipts as the two CLI importers leave them.
 source tools/e8/forward-identity.sh
@@ -234,7 +292,7 @@ if [[ -n ${FORGE_BIN:-} ]]; then
             'access_level',m.access_level,'state',m.state,'expires_at',m.expires_at,'created_at',m.created_at AT TIME ZONE 'UTC',
             'forge_import_restricted',false) FROM members m ORDER BY id" > "$source/members"
     "$FORGE_BIN" import-accounts --source "$source/accounts" --source-instance "$E7_LABEL" > "$work/users.tsv"
-    [[ $(src -c 'SELECT max(version) FROM _sqlx_migrations WHERE success') == 387 ]]
+    [[ $(src -c 'SELECT max(version) FROM _sqlx_migrations WHERE success') == 395 ]]
     git init -q -b main "$root/git"
     git -C "$root/git" -c user.name=Fixture -c user.email=fixture@example.invalid commit --allow-empty -qm seed
     git -C "$root/git" bundle create "$root/source.bundle" --all
@@ -294,6 +352,19 @@ refuse_forward() {
     [[ $(forge_digest) == "$before" ]]
 }
 refuse_forward verify 'no input'
+capture_forward_identity false | jq -e '(.users|length)==4 and all(.users[]; has("updated_at")|not)' >/dev/null
+ce -c 'UPDATE users SET updated_at=NULL WHERE id=44'
+refuse_forward import 'missing update time'
+ce -c "UPDATE users SET updated_at='2026-10-31 23:00:00.123454' WHERE id=44"
+ce -c 'UPDATE projects SET remove_source_branch_after_merge=NULL WHERE id=201'
+refuse_forward import 'unknown branch removal setting'
+ce -c 'UPDATE projects SET remove_source_branch_after_merge=true WHERE id=201'
+ce -c 'UPDATE project_ci_cd_settings SET group_runners_enabled=false WHERE project_id=204'
+refuse_forward import 'disabled group runners'
+ce -c 'UPDATE project_ci_cd_settings SET group_runners_enabled=true WHERE project_id=204'
+ce -c 'UPDATE members SET requested_at=now() WHERE id=20142'
+refuse_forward import 'pending request'
+ce -c 'UPDATE members SET requested_at=NULL WHERE id=20142'
 ce -c 'UPDATE users SET color_scheme_id=8 WHERE id=44'
 refuse_forward import 'unsupported scheme'
 ce -c 'UPDATE users SET color_scheme_id=1 WHERE id=44'
@@ -308,12 +379,15 @@ auth_digest() {
             SELECT project_id,username,role,expires_at,created_at FROM members ORDER BY project_id,username;' | sha256sum
 }
 auth=$(auth_digest)
+src -c "UPDATE accounts SET updated_at='2026-10-31 23:00:00.123451+00' WHERE username='owner'"
 mkdir "$root/failed"
 src -c 'UPDATE gitlab_member_imports SET source_created_at=NULL WHERE source_member=20243'
 work=$root/failed refuse_forward import 'date mismatch after profile writes'
 src -c 'UPDATE gitlab_member_imports i SET source_created_at=m.created_at FROM members m WHERE m.project_id=i.project_id AND m.username=i.username'
 forward_identity import
 [[ $(auth_digest) == "$auth" ]]
+[[ $(src -c "SELECT username,updated_at AT TIME ZONE 'UTC' FROM accounts ORDER BY username") == \
+    "$(ce -c 'SELECT username,updated_at FROM users ORDER BY username')" ]]
 [[ $(src -c "SELECT current_sign_in_at,last_sign_in_at,account_confirmed_at,last_activity_on,color_scheme_id FROM accounts WHERE api_id=1") == \
     '2026-03-03 00:00:00.123456+00|2026-03-01 00:01:02+00|2025-11-12 08:55:22.765432+00|2026-03-03|7' ]]
 [[ $(src -c 'SELECT last_sign_in_at,account_confirmed_at FROM accounts WHERE api_id=2') == '|2026-10-24 00:00:00+00' ]]
@@ -338,6 +412,11 @@ src -c 'UPDATE gitlab_member_imports i SET source_created_at=m.created_at FROM m
 src -c 'UPDATE accounts SET account_confirmed_at=now() WHERE api_id=4'
 refuse_forward import 'unexpected confirmation'
 src -c 'UPDATE accounts SET account_confirmed_at=NULL WHERE api_id=4'
+src -c "UPDATE accounts SET updated_at='2026-10-31 23:00:00.123454+00' WHERE api_id=4"
+src -c "UPDATE accounts SET updated_at=updated_at+interval '1 microsecond' WHERE api_id=3"
+refuse_forward import 'changed update time'
+refuse_forward verify 'changed update time after restart'
+src -c "UPDATE accounts SET updated_at=updated_at-interval '1 microsecond' WHERE api_id=3"
 src -c "UPDATE namespaces SET shared_runners_enabled=false WHERE personal_owner='owner'"
 refuse_forward verify 'disabled personal runner policy'
 src -c "UPDATE namespaces SET shared_runners_enabled=true WHERE personal_owner='owner'"

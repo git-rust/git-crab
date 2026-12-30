@@ -74,20 +74,19 @@ export APPROVED_REVISION APPROVED_BINARY_SHA256
 ## Check the server before changing the lab
 
 Use the commit that built the selected server, including any `--access-log`
-override. The [reverse converter](reverse/README.md) accepts SQLx migrations
-284 through 311, 315 through 320 and the pinned 387 tree. From 302 onward, both migration state
-tables must exist and be empty. The converter guide lists additional
-empty tables from 303, CI fields that must stay null from 315 and the
-wiki and star checks for 318–320.
-Versions 321 through 386 still fail the candidate check. The 387 check
-requires the exact migration tree and the restored database must match all
-336 recorded digests. A passing candidate check only admits the synthetic
-fixture to testing. It does not establish that either transfer works.
-The current build has 343 migrations through 395, with 393 absent.
-It cannot complete the exchange.
+override. The [reverse converter](reverse/README.md) accepts complete SQLx
+histories ending at 284–311 or 315–320. Beyond 320 the candidate check
+requires the exact migration tree for 387 or 395. The restored database
+must match all 336 or 343 checksums respectively. There is no migration 393.
+Versions 321–386, 388–394 and all versions above 395 fail the check.
+
+From 302 onward, both migration state tables must exist and be empty.
+The converter guide lists the additional fixture checks for each version.
+Passing preflight only admits a build to the rehearsal. Both transfers,
+restart checks and round B still need to run.
 
 The [original migration 320 build](https://github.com/git-rust/git-crab/commit/a71ff5052bbda0a63fd10941b22b51a9fdffa3ce)
-also fails the history check. It lacks migrations 311 and 315 through 319.
+fails the history check. It lacks migrations 311 and 315 through 319.
 The [direct probe](direct.sh) requires the [project ID check](https://github.com/git-rust/git-crab/commit/c49e1038fcde9a520c4f28d59d93cf165d234356)
 added at migration 322. [Forward conversion](forward-ci.sh) requires
 [`import-ci-history --preflight`](https://github.com/git-rust/git-crab/commit/d93dfaf53fb0909e210fd511f32733cb9a42a2d5)
@@ -237,7 +236,9 @@ then verify them again after replay. The group created during B has a
 different name and ID. Missing or changed namespace IDs block direct
 interchange. Conversions can remap global IDs using their verified links.
 
-Preflight requires a distinct SQL dump for each origin. A successful
+Use the two independent sources from the same round A checkpoint.
+Preflight requires a distinct SQL dump for each origin. Never feed one
+converter's output into the other. A successful
 restore cannot override a blocked startup, an incompatible schema or an
 error from the direct probe. A verified conversion may reuse the restored
 dump after a failed direct probe.
