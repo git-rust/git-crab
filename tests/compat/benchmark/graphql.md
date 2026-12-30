@@ -275,6 +275,34 @@ the next draft. Check that the profile is byte-identical. These links show
 source locations only. They do not execute a request, check dynamic Ruby
 dispatch or complete a behavioral contract.
 
+## Review fields with methods on QueryType
+
+Use the direct resolver inputs with a fresh output directory. This separate
+pass covers ten fields defined by instance methods on the pinned CE type.
+
+```bash
+args=(--scope "$SCOPE" --scope-receipt "$SCOPE_RECEIPT" --ce-source "$CE"
+      --reviews "$REVIEWS" --e8 "$E8" --profile "$PROFILE"
+      --profile-receipt "$PROFILE_RECEIPT" --out "$PRIVATE/inline-links")
+python3 -B "$b/graphql_inline.py" write "${args[@]}"
+python3 -B "$b/graphql_inline.py" verify "${args[@]}"
+python3 -B scripts/compat.py run compat.benchmark.test_graphql_inline --timeout 90
+```
+
+Inspect the field, Ruby method and schema locations in `source-links.jsonl`.
+For example, `Query.milestone` at line 139 of `app/graphql/types/query_type.rb`
+uses a global ID and requests lookahead. The method on line 339 takes
+both required keywords. Ripper checks unique declarations and signatures
+against the reviewed blob. The field must agree with the required T03 root
+on nullability and the method must share its domain. Gitpod and restricted
+visibility levels have different method and root domains and stay open.
+The shared application settings helper has no direct field.
+
+Recompile with the verified reviews and the prior scope as `--previous`.
+Only the proposed `ce_method` keys should change. Check that the profile
+is identical. This pass makes no requests, verifies no runtime dispatch
+and awards zero behavioral passes.
+
 ## Trace reviewed Query resolvers to CE specs
 
 First recompile the F01 draft with the reviewed Query links. Use its
