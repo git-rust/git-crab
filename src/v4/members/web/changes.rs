@@ -1,10 +1,10 @@
-//! CE's role drawer and date picker send independent, nested PUTs. Read and
+//! CE's role drawer and date picker send independent PUTs. Read and
 //! write the direct grant under the existing membership lock, so changing an
 //! expiration never overwrites a concurrent role change.
 use super::{Source, groups};
 use crate::{
     App,
-    access::{WebResult, authenticated_v4, internal, lock_token, missing},
+    access::{WebResult, internal, missing},
     membership::Expiry,
     projects::{MemberChange, Role, change_member},
     sessions,
@@ -40,7 +40,7 @@ struct Patch {
 #[derive(Deserialize)]
 pub(super) struct Delete {
     #[serde(rename = "_method")]
-    method: String,
+    pub(super) method: String,
     remove_sub_memberships: Option<String>,
     unassign_issuables: Option<String>,
 }
@@ -56,22 +56,16 @@ enum Action {
 
 type Route = (String, i64, String);
 
-pub(super) async fn update(
-    State(app): State<App>,
-    headers: HeaderMap,
-    Path(route): Path<Route>,
-    Json(edit): Json<Edit>,
-) -> WebResult<StatusCode> {
+pub(super) fn fields(edit: Edit, kind: &str) -> WebResult<(Option<i32>, Expiry)> {
     // The drawer sends a flat role. The table sends a nested patch.
-    let group_link = route.0 == "project" && route.2.starts_with("link-");
     let patch = match (
-        route.0.as_str(),
+        kind,
         edit.project_member,
         edit.group_member,
         edit.group_link,
     ) {
         (_, None, None, None) => Patch {
-            access_level: if group_link {
+            access_level: if kind == "group_link" {
                 edit.group_access
             } else {
                 edit.access_level
@@ -79,8 +73,8 @@ pub(super) async fn update(
             expires_at: None,
             member_role_id: edit.member_role_id,
         },
-        ("project", None, None, Some(patch)) if group_link => patch,
-        ("project", Some(patch), None, None) if !group_link => patch,
+        ("group_link", None, None, Some(patch)) => patch,
+        ("project", Some(patch), None, None) => patch,
         ("group", None, Some(patch), None) => patch,
         _ => return Err(bad_request("Invalid member update")),
     };
@@ -97,16 +91,17 @@ pub(super) async fn update(
                 .map_err(|_| bad_request("Invalid expiration date"))?,
         )),
     };
-    apply(
-        &app,
-        &headers,
-        route,
-        Action::Update {
-            role: patch.access_level,
-            expiry,
-        },
-    )
-    .await?;
+    Ok((patch.access_level, expiry))
+}
+
+pub(super) async fn update(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path(route): Path<Route>,
+    Json(edit): Json<Edit>,
+) -> WebResult<StatusCode> {
+    let (role, expiry) = fields(edit, &route.0)?;
+    apply(&app, &headers, route, Action::Update { role, expiry }).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -132,19 +127,23 @@ pub(super) async fn remove(
     Ok(Redirect::to(&path))
 }
 
+pub(super) async fn transaction(
+    app: &App,
+    headers: &HeaderMap,
+) -> WebResult<(String, sqlx::Transaction<'static, sqlx::Postgres>)> {
+    if !sessions::same_origin(app, headers) || sessions::browser_session_digest(headers).is_none() {
+        return Err(issues::forbidden());
+    }
+    super::super::transaction(app, headers).await
+}
+
 async fn apply(
     app: &App,
     headers: &HeaderMap,
     (kind, id, user): Route,
     action: Action,
 ) -> WebResult<String> {
-    if !sessions::same_origin(app, headers) || sessions::browser_session_digest(headers).is_none() {
-        return Err(issues::forbidden());
-    }
-    let (actor, digest) = authenticated_v4(&app.db, headers).await?;
-    let mut tx = app.db.begin().await.map_err(internal)?;
-    groups::lock(&mut tx).await?;
-    lock_token(&mut tx, &actor, &digest).await?;
+    let (actor, mut tx) = transaction(app, headers).await?;
     let source = match kind.as_str() {
         "group" => {
             Source::group(groups::visible_members_group(&mut tx, &actor, &id.to_string()).await?)
@@ -159,16 +158,6 @@ async fn apply(
     }
     if let Some(project) = source.project {
         crate::v4::lifecycle::writable(&mut tx, project).await?;
-        if let Some(link) = user.strip_prefix("link-") {
-            let link = link.parse::<i64>().map_err(|_| missing())?;
-            let change = match action {
-                Action::Update { role, expiry } => Some((role, expiry)),
-                Action::Remove { .. } => None,
-            };
-            crate::v4::project_shares::change_link(&mut tx, &actor, id, link, change).await?;
-            tx.commit().await.map_err(internal)?;
-            return Ok(source.page());
-        }
     }
     if let Some(invite) = user.strip_prefix("invite-") {
         let invite = invite.parse::<i64>().map_err(|_| missing())?;

@@ -49,6 +49,10 @@ pub(crate) fn browser_routes() -> Router<App> {
             get(project_page),
         )
         .route(
+            "/{owner}/{project}/-/group_links/{link}",
+            put(links::update).post(links::remove),
+        )
+        .route(
             "/-/members/{kind}/{source}/{user}",
             put(changes::update).post(changes::remove),
         )

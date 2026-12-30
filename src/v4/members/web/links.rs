@@ -1,7 +1,14 @@
-use super::{Filters, Project, Source, access_level, groups};
+use super::{Filters, Project, Source, access_level, changes, groups};
 use crate::{
-    access::{WebResult, internal},
-    v4::bad_request,
+    App,
+    access::{WebResult, internal, missing},
+    v4::{bad_request, members, project_shares},
+};
+use axum::{
+    Form, Json,
+    extract::{Path, State},
+    http::HeaderMap,
+    response::Redirect,
 };
 use chrono::{DateTime, NaiveDate, Utc};
 use serde_json::{Value, json};
@@ -59,7 +66,49 @@ pub(super) async fn list(
         })
     }).collect::<Vec<_>>();
     Ok(
-        json!({"members":members,"member_path":source.member_path().replace(":id","link-:id"),
+        json!({"members":members,"member_path":format!("{}/-/group_links/:id",source.url()),
         "pagination":{"current_page":page,"per_page":20,"total_items":total,"param_name":"groups_page","params":{}}}),
     )
+}
+
+type Route = (String, String, i64);
+
+pub(super) async fn update(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path((owner, name, link)): Path<Route>,
+    Json(edit): Json<changes::Edit>,
+) -> WebResult<Json<Value>> {
+    let change = changes::fields(edit, "group_link")?;
+    let (actor, mut tx) = changes::transaction(&app, &headers).await?;
+    let project = members::managed_project(&mut tx, &actor, &format!("{owner}/{name}")).await?;
+    let expiry = project_shares::change_link(&mut tx, &actor, &project, link, Some(change)).await?;
+    tx.commit().await.map_err(internal)?;
+    let Some(date) = expiry else {
+        return Ok(Json(json!({})));
+    };
+    let title = date.format("%b %-d, %Y 12:00am");
+    let label = date.format("%b %d, %Y");
+    let time = format!(
+        r#"<time class="js-timeago" title="{title}" datetime="{date}T00:00:00Z" tabindex="0" aria-label="{title}" data-toggle="tooltip" data-placement="top" data-container="body">{label}</time>"#
+    );
+    Ok(Json(json!({
+        "expires_in":time, "expires_soon":(date - Utc::now().date_naive()).num_days() <= 7
+    })))
+}
+
+pub(super) async fn remove(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path((owner, name, link)): Path<Route>,
+    Form(form): Form<changes::Delete>,
+) -> WebResult<Redirect> {
+    if form.method != "delete" {
+        return Err(missing());
+    }
+    let (actor, mut tx) = changes::transaction(&app, &headers).await?;
+    let project = members::managed_project(&mut tx, &actor, &format!("{owner}/{name}")).await?;
+    project_shares::change_link(&mut tx, &actor, &project, link, None).await?;
+    tx.commit().await.map_err(internal)?;
+    Ok(Redirect::to(&Source::project(&project).page()))
 }

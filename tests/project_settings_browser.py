@@ -1,6 +1,7 @@
 """Submit stock CE project settings and confirm persisted values and access via REST."""
 
 import base64
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -96,7 +97,7 @@ def lifecycle(page, call, api, path):
     assert page.url.endswith(original + "/edit")
 
 
-def project_members(page, call, api, path):
+def project_members(page, outsider, base, call, api, path):
     source = call("/api/v4/projects", {"name": "Source project", "path": "source-project", "visibility": "internal"})
     page.goto("/" + source["path_with_namespace"] + "/edit")
     page.get_by_role("button", name="Expand Visibility", exact=False).click()
@@ -136,14 +137,31 @@ def project_members(page, call, api, path):
     drawer = page.get_by_test_id("role-details-drawer")
     drawer.get_by_role("combobox").click()
     page.get_by_role("option", name="Reporter").first.click()
-    with page.expect_response(lambda r: r.request.method == "PUT" and "/-/members/project/" in r.url) as updated:
+    with page.expect_response(lambda r: r.request.method == "PUT" and path + "/-/group_links/" in r.url) as updated:
         drawer.get_by_role("button", name="Update role").click()
-    assert updated.value.status == 204
+    assert updated.value.status == 200 and updated.value.json() == {}
     drawer.get_by_role("button", name="Close drawer").click()
     page.reload()
     expect(row.get_by_role("button", name="Reporter", exact=True)).to_be_visible()
     assert any(member["username"] == "colleague" and member["access_level"] == 20
                for member in call(api + "/members/all"))
+    link_url = updated.value.url
+    headers = {"Origin": base}
+    assert outsider.request.put(link_url, headers=headers, data={"group_access": 40}).status == 404
+    other = link_url.replace(path + "/-/", "/" + source["path_with_namespace"] + "/-/")
+    assert page.request.put(other, headers=headers, data={"group_access": 40}).status == 404
+    for days in (8, 7):
+        expiry = (datetime.now(timezone.utc).date() + timedelta(days=days)).isoformat()
+        response = page.request.put(link_url, headers=headers, data={"group_link": {"expires_at": expiry}})
+        assert response.status == 200 and response.json()["expires_soon"] == (days == 7)
+        assert expiry + "T00:00:00Z" in response.json()["expires_in"]
+        share = call(api)["shared_with_groups"][0]
+        assert share["expires_at"] == expiry and share["group_access_level"] == 20
+    page.reload()
+    with page.expect_response(lambda r: r.request.method == "PUT" and r.url == link_url) as cleared:
+        row.get_by_test_id("clear-button").click()
+    assert cleared.value.status == 200 and cleared.value.json() == {}
+    assert call(api)["shared_with_groups"][0]["expires_at"] is None
     row.get_by_test_id("remove-group-link-button").click()
     with page.expect_navigation():
         dialog.get_by_role("button", name="Remove group", exact=True).click()
@@ -323,7 +341,7 @@ def exercise(root, env):
                 assert outsider.goto(path + suffix).status == 404
             assert upload_avatar(outsider, base, path, png).status == 404
             assert call(api)["avatar_url"] is None
-            project_members(page, call, api, path)
+            project_members(page, outsider, base, call, api, path)
             assert not errors, errors
             browser.close()
     print("PASS: CE general, merge requests, CI/CD settings, project transfer, persistence and access")

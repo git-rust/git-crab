@@ -115,11 +115,10 @@ fn validate_level(level: i32, role: &str) -> WebResult<()> {
 pub(super) async fn change_link(
     conn: &mut sqlx::PgConnection,
     actor: &str,
-    project: i64,
+    project: &super::Project,
     link: i64,
     change: Option<(Option<i32>, crate::membership::Expiry)>,
-) -> WebResult<()> {
-    let project = members::managed_project(conn, actor, &project.to_string()).await?;
+) -> WebResult<Option<NaiveDate>> {
     let level: i32 = sqlx::query_scalar(&format!(
         "SELECT group_access FROM project_group_links l
          WHERE l.id=$2 AND l.project_id=$3 AND forge_membership_active(l.expires_at)
@@ -141,25 +140,25 @@ pub(super) async fn change_link(
             validate_level(role, &project.role)?;
         }
         validate_expiry(conn, expiry).await?;
-        sqlx::query(
+        sqlx::query_scalar(
             "UPDATE project_group_links SET group_access=coalesce($2,group_access),
-             expires_at=CASE WHEN $3 THEN $4 ELSE expires_at END WHERE id=$1",
+             expires_at=CASE WHEN $3 THEN $4 ELSE expires_at END WHERE id=$1 RETURNING expires_at",
         )
         .bind(link)
         .bind(role)
         .bind(expiry.is_some())
         .bind(expiry.flatten())
-        .execute(conn)
+        .fetch_one(conn)
         .await
-        .map_err(internal)?;
+        .map_err(internal)
     } else {
         sqlx::query("DELETE FROM project_group_links WHERE id=$1")
             .bind(link)
             .execute(conn)
             .await
             .map_err(internal)?;
+        Ok(None)
     }
-    Ok(())
 }
 
 async fn unshare(
