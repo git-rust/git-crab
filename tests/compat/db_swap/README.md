@@ -6,9 +6,9 @@ The [recorded baseline](compat_report.md) is a redacted report for GitCrab `58cc
 
 The initial seed checks [worker readiness](../benchmark/lab.md) after
 administrator setup and before creating workload accounts. Private worker
-records contain aggregate Sidekiq registration counts, GitCrab heartbeat
-ages, queue totals and transfer counts. Replays against exchanged data do
-not create new administrators.
+records contain aggregate Sidekiq registration counts, a digest of worker
+queue assignments, GitCrab heartbeat ages, queue totals and transfer counts.
+Replays against exchanged data do not create new administrators.
 
 ## Reproduce the comparison
 

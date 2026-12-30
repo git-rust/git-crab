@@ -1,4 +1,5 @@
 """Offline checks for the two origin probes."""
+import hashlib
 import json
 import os
 import signal
@@ -28,7 +29,8 @@ def receipt(origin):
 
 def worker_receipt(origin):
     if origin == "ce":
-        return dict(processes=1, concurrency=4, queues=2)
+        digest = hashlib.sha256(b'[[4,["default","mailers"]]]').hexdigest()
+        return dict(processes=1, concurrency=4, queues=2, assignment_sha256=digest)
     return dict(sample_age=1, lease_age=2, heartbeats=dict.fromkeys(probe.GRACE, 3),
                 workload=dict(depth=0, running=0, uncertain=0, retries=0, terminal_failures=0,
                               active_transfers=0, transfer_limit=8))
@@ -59,6 +61,41 @@ class Workers(unittest.TestCase):
         self.assertEqual(result, worker_receipt("ce"))
         self.assertNotIn("private", json.dumps(result))
         self.fetch.assert_called_once_with(self.base, "ce", admin="synthetic", timeout=5)
+
+    def test_registration_order_and_volatile_fields_do_not_change_queue_assignments(self):
+        extra = dict(self.sidekiq, pid=11, queues=["private-other"], concurrency=2)
+        result = self.read("ce", dict(processes=[self.sidekiq, extra]))
+        changed = [dict(extra, busy=0, hostname="other-host"), dict(self.sidekiq, busy=2, pid=12)]
+        self.assertEqual(self.read("ce", dict(processes=changed)), result)
+        self.assertNotIn("private", json.dumps(result))
+        self.assertNotIn("other-host", json.dumps(result))
+        self.assertNotIn("mailers", json.dumps(result))
+
+    def test_concurrency_stays_bound_to_ordered_queues_at_equal_totals(self):
+        second = dict(self.sidekiq, pid=11, queues=["private-other"], concurrency=2)
+        baseline = self.read("ce", dict(processes=[self.sidekiq, second]))
+        for rows in ([dict(self.sidekiq, queues=["private-new", "mailers"]), second],
+                     [dict(self.sidekiq, queues=["mailers", "default"]), second],
+                     [dict(self.sidekiq, concurrency=2), dict(second, concurrency=4)],
+                     [dict(self.sidekiq, queues=["default"]), dict(second, queues=["mailers", "private-other"])]):
+            changed = self.read("ce", dict(processes=rows))
+            for key in ("processes", "concurrency", "queues"):
+                self.assertEqual(changed[key], baseline[key])
+            self.assertNotEqual(changed, baseline)
+
+    def test_assignment_multiplicity_survives_normalization(self):
+        one = dict(self.sidekiq, pid=11, queues=["one"])
+        two = dict(self.sidekiq, pid=12, queues=["two"])
+        self.assertNotEqual(self.read("ce", dict(processes=[one, two, dict(one, pid=13)])),
+                            self.read("ce", dict(processes=[one, two, dict(two, pid=13)])))
+
+    def test_aggregate_only_and_invalid_queue_assignment_fingerprints_are_rejected(self):
+        counts = dict(processes=1, concurrency=4, queues=2)
+        with self.assertRaises(ValueError):
+            probe.verify_workers(counts, "ce")
+        for value in (None, True, 1, "b"*63, "0"*64, "D"*64, "z"*64):
+            with self.subTest(digest=value), self.assertRaises(ValueError):
+                probe.verify_workers(dict(counts, assignment_sha256=value), "ce")
 
     def test_corrupt_or_duplicate_registrations_never_count(self):
         for edits in ({"queues": []}, {"queues": ["default", "default"]}, {"queues": [None]},

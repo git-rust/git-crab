@@ -307,6 +307,22 @@ class Isolation(Captures):
                 self.alter(index, "db_swap/results.json",
                            lambda raw: raw["runs"]["rust"]["runtime"]["workers"]["workload"].update(edit))
 
+    def test_rehashed_sidekiq_assignment_change_at_equal_totals_fails_review(self):
+        self.audit(0)
+        for queues in (["default", "private-other"], ["mailers", "default"]):
+            process = dict(hostname="different-host", pid=42, concurrency=4, busy=0, queues=queues)
+            changed = driver.runtime_probe.sidekiq(dict(processes=[process]))
+            self.alter(1, "db_swap/results.json", lambda raw: raw["runs"]["ce"]["runtime"].update(workers=changed))
+
+    def test_both_runs_missing_queue_assignments_cannot_confirm_repeatability(self):
+        for i, directory in enumerate(self.roots[:2]):
+            path = directory / "db_swap/results.json"
+            record = ledger.decode(path.read_bytes())
+            record["runs"]["ce"]["runtime"]["workers"] = dict(processes=1, concurrency=4, queues=2)
+            path.write_bytes(ledger.encode(record))
+            self.args_cli[self.hashes[i]] = receipt(directory)
+        self.audit()
+
     def test_optional_build_pin_binds_all_three_preflights(self):
         self.args_cli.extend(["--build-receipt", "8"*64])
         self.audit()
