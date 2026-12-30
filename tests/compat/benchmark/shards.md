@@ -279,6 +279,43 @@ It still exits 1 with `excess.slots` of 40,208. This mode starts no
 workers and issues no evidence. An oversized execution with `--out`
 still exits 2 before creating a directory.
 
+### Rehearse more than 4,096 offline jobs
+
+`shard_runs.py` starts from the same complete pinned schedule. It packs
+consecutive whole waves into runs of at most 4,096 jobs and 100,000
+observations each. A wave must fit by itself. Each job still has a limit
+of 4,096 observations. The original 86,400 second ceiling applies to the
+entire sequence. Dedicated performance work is ineligible.
+
+```bash
+python3 -B scripts/compat.py run compat.benchmark.test_shard_runs --timeout 90
+inputs=(--run "$RUN" --scope "$SCOPE" --profile "$PROFILE" --bindings "$BINDINGS"
+        --parallel 3 --schedule-sha256 "$FULL_SHA256")
+python3 -B "$b/shard_runs.py" "${inputs[@]}" --plan-only
+```
+
+Inspect the inclusive wave ranges and counts and save the returned
+`runs_sha256` independently as `RUNS_SHA256`. Plan mode exits 0 for a
+valid partition, even when the original single-run budget is exceeded.
+It writes no files. Keep the same inputs and parallelism.
+
+```bash
+python3 -B "$b/shard_runs.py" "${inputs[@]}" --runs-sha256 "$RUNS_SHA256" --out "$NEW_PRIVATE_DIR"
+```
+
+Each `run-N` has a fresh supervisor, local wave numbers starting at 1 and
+its own `owner.json`. Tickets bind the local plan to the ordered layout,
+session and preceding receipt. Each run completes before the next starts.
+Allow space for all worker outputs together. The command reopens every
+run before publishing `runs.json`. Save the printed `owner_receipt`
+separately. Stop writers and repeat the command with
+`--verify-owner "$OWNER_RECEIPT"` to verify all ranges without dispatch.
+
+Exit 2 indicates rejection or a failed check. An interrupted worker run
+returns 130. Preserve partial output and retry in a fresh directory.
+All observations remain blocked. The sequence produces no F02 ledger,
+paired results, compatibility credit or permission to release.
+
 ### Offline batch rehearsal
 
 For a worker-only rehearsal, keep both the original schedule digest and

@@ -33,7 +33,7 @@ def check_batch(out, plan, trusted, owner, batch, jobs):
     return dict(batch, deliveries_sha256=shards.digest(deliveries))
 
 
-def dispatch(out, plan, rows, run, profile, controller):
+def dispatch(out, plan, rows, run, profile, controller, deadline=None):
     spool = out / "collection"
     folder = spool / "incoming"
     spool.mkdir(mode=0o700)
@@ -42,6 +42,8 @@ def dispatch(out, plan, rows, run, profile, controller):
     status = dict(schedule_sha256=controller.trusted, deliveries={})
     issued, checked, jobs, batches = {}, {}, {}, []
     end = watch.now() + plan["deadline_s"] * watch.SECOND
+    if deadline is not None:
+        end = min(end, deadline)
     for row in rows:
         for index in range(row["first_wave"], row["last_wave"] + 1):
             controller.guard()
@@ -80,6 +82,11 @@ def rehearse(out, run, scope, profile, bindings, *, parallel, trusted, layout, r
     estimate = owned.batch_budget(plan)
     rows = estimate["slot_batches"]
     ledger.require(rows and layout == estimate["slot_batches_sha256"], "unavailable or changed batch layout")
+    return _process(out, plan, run, profile, trusted, layout, rows, receipt)
+
+
+def _process(out, plan, run, profile, trusted, layout, rows, receipt, deadline=None):
+    """Execute or verify a validated wave range. Only the caller constructs the plan."""
     if receipt is not None:
         ledger.hexadecimal(receipt)
         ledger.require(not out.is_symlink() and {p.name for p in out.iterdir()} == {"workers", "collection", "owner.json"},
@@ -92,7 +99,7 @@ def rehearse(out, run, scope, profile, bindings, *, parallel, trusted, layout, r
         ledger.require(ledger.encode(expected) == raw == ledger.read_file(out, "owner.json"), "changed batch evidence")
         return expected
     with owned.supervise(out, plan, trusted) as (controller, result):
-        batches = dispatch(out, plan, rows, run, profile, controller)
+        batches = dispatch(out, plan, rows, run, profile, controller, deadline)
         expected = complete(out, plan, trusted, layout, controller.owner, rows)
         ledger.require(expected["jobs"] == controller.jobs and expected["batches"] == batches
                        and {p.name for p in out.iterdir()} == {"workers", "collection"}, "changed batch handoff")
