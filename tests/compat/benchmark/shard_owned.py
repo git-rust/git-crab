@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import secrets
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -93,6 +94,19 @@ def launch(root, request, output):
                                 stdin=source, stdout=target, stderr=subprocess.DEVNULL)
 
 
+def worker_request(plan, trusted, owner, job):
+    return dict(job=job, run_id=plan["run_id"], run_sha256=plan["run_sha256"],
+                schedule_sha256=trusted, owner_sha256=owner)
+
+
+def handoff(worker, incoming):
+    """Pin the two names of the same local file at delivery, before the next wave."""
+    source, target = worker.lstat(), incoming.lstat()
+    ledger.require(stat.S_ISREG(source.st_mode) and source.st_nlink == target.st_nlink == 2
+                   and os.path.samestat(source, target), "detached worker output")
+    return shards.digest([source.st_dev, source.st_ino, source.st_size, source.st_mtime_ns, source.st_ctime_ns])
+
+
 class Controller:
     def __init__(self, root, plan, trusted, origins, pin):
         self.root, self.plan, self.trusted = root, plan, trusted
@@ -128,8 +142,7 @@ class Controller:
     def start(self, name, job):
         self.guard()
         ledger.require(name not in self.jobs, "repeat launch")
-        request = dict(job=job, run_id=self.plan["run_id"], run_sha256=self.plan["run_sha256"],
-                       schedule_sha256=self.trusted, owner_sha256=self.owner)
+        request = worker_request(self.plan, self.trusted, self.owner, job)
         self.active[name] = launch(self.root, request, self.root/name)
         self.jobs[name] = dict(wave=self.wave, slots=size(job), exit=None, forced=False)
 
@@ -165,6 +178,7 @@ class Controller:
             self.guard()
             self.digests[name] = ledger.digest(raw)
             os.link(self.root/name, folder/name)
+            self.jobs[name]["handoff_sha256"] = handoff(self.root/name, folder/name)
 
     def accept(self, name, digest):
         self.guard()
@@ -186,12 +200,56 @@ class Controller:
         self.active.clear()
 
 
+def rehearsal_plan(out, run, scope, profile, bindings, parallel, trusted):
+    plan = watch.schedule(out/"collection", run, scope, profile, bindings, parallel, trusted)
+    ledger.require(not budget(plan)["excess"], "rehearsal exceeds local budget")
+    return plan
+
+
+def completed(out, plan, status, owner, lease_sha256):
+    """Rebuild the receipt from the frozen jobs and a verified collection."""
+    ledger.hexadecimal(owner)
+    workers, incoming = out/"workers", out/"collection"/"incoming"
+    ledger.require(not workers.is_symlink() and not incoming.is_symlink()
+                   and {p.name for p in workers.iterdir()} == status["deliveries"].keys(), "changed worker set")
+    jobs = {}
+    trusted = status["schedule_sha256"]
+    for index, wave in enumerate(plan["waves"], 1):
+        for job in wave:
+            name = publication.alias(job["case_id"])+".json"
+            request = worker_request(plan, trusted, owner, job)
+            # watch.verify already hashed the linked file. Reproduce its exact blocked payload.
+            ledger.require(shards.digest(shard_blocked.blocked(request)) == status["deliveries"][name],
+                           "different worker output")
+            jobs[name] = dict(wave=index, slots=size(job), exit=0, forced=False,
+                              handoff_sha256=handoff(workers/name, incoming/name))
+    return dict(state="rehearsed", schedule_sha256=trusted, owner_sha256=owner, lease_sha256=lease_sha256,
+                jobs=jobs, blocked=sum(job["slots"] for job in jobs.values()), status_sha256=shards.digest(status),
+                ledger_sha256=status["receipt"], release=False, behavioral_passes=0)
+
+
+def verify(out, run, scope, profile, bindings, *, parallel, trusted, owner_receipt, lease_sha256=None):
+    """Reopen an immutable local rehearsal without workers or live lease callbacks."""
+    ledger.hexadecimal(owner_receipt)
+    if lease_sha256 is not None:
+        ledger.hexadecimal(lease_sha256)
+    plan = rehearsal_plan(out, run, scope, profile, bindings, parallel, trusted)
+    ledger.require(not out.is_symlink() and {p.name for p in out.iterdir()} == {"workers", "collection", "owner.json"},
+                   "unexpected rehearsal contents")
+    raw = ledger.read_file(out, "owner.json")
+    ledger.require(ledger.digest(raw) == owner_receipt, "different owner receipt")
+    saved = ledger.decode(raw)
+    ledger.require(saved["state"] == "rehearsed" and saved["lease_sha256"] == lease_sha256, "unconfirmed rehearsal")
+    status = watch.verify(out/"collection", run, scope, profile, bindings, parallel=parallel, trusted=trusted,
+                          status_sha256=saved["status_sha256"])
+    expected = completed(out, plan, status, saved["owner_sha256"], lease_sha256)
+    ledger.require(raw == ledger.encode(expected) == ledger.read_file(out, "owner.json"), "changed owner evidence")
+    return expected
+
+
 def exercise(out, run, scope, profile, bindings, *, parallel, trusted, origins=None, lease_sha256=None):
     spool = out/"collection"
-    plan = watch.schedule(spool, run, scope, profile, bindings, parallel, trusted)
-    estimate = budget(plan)
-    ledger.require(not estimate["excess"], "rehearsal exceeds local budget")
-    slots = estimate["required"]["slots"]
+    plan = rehearsal_plan(out, run, scope, profile, bindings, parallel, trusted)
     controller = Controller(out/"workers", plan, trusted, origins, lease_sha256)
     out.mkdir(mode=0o700)
     receipt = dict(state="invalid", schedule_sha256=trusted, lease_sha256=lease_sha256,
@@ -207,10 +265,12 @@ def exercise(out, run, scope, profile, bindings, *, parallel, trusted, origins=N
                                    trusted=trusted, controller=controller)
             ledger.require(not controller.active and controller.digests == status["deliveries"]
                            and controller.jobs.keys() == controller.digests.keys(), "incomplete local ownership")
-            pin = shards.digest(status)
-            watch.verify(spool, run, scope, profile, bindings, parallel=parallel, trusted=trusted, status_sha256=pin)
+            checked = watch.verify(spool, run, scope, profile, bindings, parallel=parallel, trusted=trusted,
+                                   status_sha256=shards.digest(status))
+            expected = completed(out, plan, checked, controller.owner, lease_sha256)
+            ledger.require(ledger.encode(controller.jobs) == ledger.encode(expected["jobs"]), "changed worker handoff")
             controller.guard()
-            receipt.update(state="rehearsed", blocked=slots, status_sha256=pin, ledger_sha256=status["receipt"])
+            receipt = expected
         except KeyboardInterrupt:
             receipt["state"] = "interrupted"
             raise
@@ -233,7 +293,10 @@ def main(argv=None):
     mode.add_argument("--wave-demand", action="store_true", help="include per-wave demand in the offline estimate")
     parser.add_argument("--parallel", type=int, required=True)
     parser.add_argument("--schedule-sha256", required=True)
+    parser.add_argument("--verify-owner", metavar="SHA256", help="reopen --out with the saved owner receipt")
     args = parser.parse_args(argv)
+    if args.verify_owner is not None and args.out is None:
+        parser.error("--verify-owner requires --out")
     try:
         if args.out is not None:
             ledger.require(not args.out.resolve().is_relative_to(args.scope.resolve()), "private output required")
@@ -248,8 +311,11 @@ def main(argv=None):
             print(ledger.encode(dict(estimate, schedule_sha256=args.schedule_sha256, scope_approved=scope["approved"],
                                      executed=False, paired=False, release=False, behavioral_passes=0)).decode().strip())
             return 1 if estimate["excess"] else 0
-        result = exercise(args.out, *inputs,
-                          parallel=args.parallel, trusted=args.schedule_sha256)
+        if args.verify_owner is None:
+            result = exercise(args.out, *inputs, parallel=args.parallel, trusted=args.schedule_sha256)
+        else:
+            result = verify(args.out, *inputs, parallel=args.parallel, trusted=args.schedule_sha256,
+                            owner_receipt=args.verify_owner)
     except KeyboardInterrupt:
         print("Offline rehearsal interrupted.", file=sys.stderr)
         return 130
@@ -258,6 +324,7 @@ def main(argv=None):
         print("Offline rehearsal blocked.", file=sys.stderr)
         return 2
     print(ledger.encode(dict(state=result["state"], workers=len(result["jobs"]), blocked=result["blocked"],
+                             verified=args.verify_owner is not None,
                              owner_receipt=shards.digest(result), status_sha256=result["status_sha256"],
                              ledger_sha256=result["ledger_sha256"], paired=False,
                              release=False, behavioral_passes=0)).decode().strip())

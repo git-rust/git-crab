@@ -75,11 +75,20 @@ class Owned(unittest.TestCase):
     def owner(self):
         return ledger.decode(ledger.read_file(self.out, "owner.json"))
 
+    def verify(self, receipt, **kw):
+        with patch.object(owned, "launch", side_effect=AssertionError):
+            return owned.verify(self.out, *self.inputs, parallel=3, trusted=self.pin,
+                                owner_receipt=shards.digest(receipt), **kw)
+
     def test_exact_frozen_slots_retained_as_blocked_after_process_exit(self):
         expected = owned.lease_digest(self.pin, self.origins)
         result = self.execute(origins=self.origins, lease_sha256=expected)
         self.assertEqual(self.owner(), result)
         self.assertEqual(result["lease_sha256"], expected)
+        self.assertEqual(self.verify(result, lease_sha256=expected), result)
+        for wrong in (None, "a"*64):
+            with self.assertRaises(ValueError):
+                self.verify(result, lease_sha256=wrong)
         self.assertEqual(result["blocked"], 64)
         self.assertIs(result["release"], False)
         self.assertEqual([result["jobs"][filename(k)]["wave"] for k in ("prepare", "git", "rest", "readback")],
@@ -354,8 +363,85 @@ class Owned(unittest.TestCase):
         self.assertEqual((data["workers"], data["blocked"], data["behavioral_passes"]), (4, 64, 0))
         self.assertIsNone(self.owner()["lease_sha256"])
         self.assertIs(data["paired"], False)
+        self.assertIs(data["verified"], False)
         self.assertNotIn(str(self.home).encode(), result.stdout)
         self.assertNotIn(b"prepare", result.stdout)
+        check = subprocess.run([*args, "--verify-owner", data["owner_receipt"]], cwd=self.home, env={},
+                               capture_output=True, timeout=30)
+        self.assertEqual((check.returncode, check.stderr), (0, b""))
+        self.assertEqual(ledger.decode(check.stdout), dict(data, verified=True))
+
+    def test_lost_worker_after_acceptance_cannot_earn_an_owner_receipt(self):
+        class Removed(owned.Controller):
+            def accept(self, name, digest):
+                super().accept(name, digest)
+                if name == filename("prepare"):
+                    (self.root / name).unlink()
+
+        with patch.object(owned, "Controller", Removed), self.assertRaises((OSError, ValueError)):
+            self.execute()
+        self.assertEqual(self.owner()["state"], "invalid")
+        self.assertEqual(ledger.decode(ledger.read_file(self.spool, "status.json"))["state"], "collected")
+        self.assertTrue((self.spool/"incoming"/filename("prepare")).is_file())
+
+    def test_copying_one_or_both_worker_links_does_not_preserve_the_handoff(self):
+        receipt = self.execute()
+        name = filename("git")
+        original = self.out/"workers"/name
+        incoming = self.spool/"incoming"/name
+        data = original.read_bytes()
+        original.unlink()
+        original.write_bytes(data)
+        with self.assertRaises(ValueError):
+            self.verify(receipt)
+        incoming.unlink()
+        incoming.hardlink_to(original)
+        status = watch.verify(self.spool, *self.inputs, parallel=3, trusted=self.pin,
+                              status_sha256=receipt["status_sha256"])
+        self.assertEqual(status["state"], "collected")
+        with self.assertRaises(ValueError):
+            self.verify(receipt)
+
+    def test_extra_or_indirect_worker_files_are_rejected(self):
+        receipt = self.execute()
+        root = self.out/"workers"
+        extra = root/"unclaimed"
+        extra.touch()
+        with self.assertRaises(ValueError):
+            self.verify(receipt)
+        extra.unlink()
+        detached = root.rename(self.home/"detached")
+        root.symlink_to(detached)
+        with self.assertRaises(ValueError):
+            self.verify(receipt)
+
+    def test_rehashed_owner_still_needs_exact_slots_exit_and_blocked_payloads(self):
+        receipt = self.execute()
+        name = filename("prepare")
+        for fields in (dict(exit=False), dict(forced=0), dict(wave=True), dict(slots=15)):
+            jobs = dict(receipt["jobs"])
+            jobs[name] = dict(jobs[name], **fields)
+            altered = dict(receipt, jobs=jobs)
+            (self.out/"owner.json").write_bytes(ledger.encode(altered))
+            with self.subTest(fields=fields), self.assertRaises(ValueError):
+                self.verify(altered)
+        for fields in (dict(ledger_sha256="e"*64), dict(owner_sha256="d"*64),
+                       dict(blocked=63), dict(release=0), dict(state="interrupted")):
+            altered = dict(receipt, **fields)
+            (self.out/"owner.json").write_bytes(ledger.encode(altered))
+            with self.subTest(fields=fields), self.assertRaises(ValueError):
+                self.verify(altered)
+
+    def test_old_success_cannot_verify_a_second_rehearsal_on_the_same_schedule(self):
+        earlier = self.execute()
+        self.out = self.home/"another"
+        current = self.execute()
+        self.assertEqual(self.verify(current), current)
+        with self.assertRaises(ValueError):
+            self.verify(earlier)
+        (self.out/"owner.json").write_bytes(ledger.encode(earlier))
+        with self.assertRaises(ValueError):
+            self.verify(earlier)
 
     def test_previous_success_cannot_supply_a_new_attempt(self):
         first = self.execute()
