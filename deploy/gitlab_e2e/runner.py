@@ -5,6 +5,7 @@ import math
 import os
 from pathlib import Path
 import re
+import select
 import signal
 import subprocess
 import tempfile
@@ -14,16 +15,27 @@ import time
 ID = re.compile(r"\./qa/specs/features/(api|browser_ui)/[a-zA-Z0-9_/-]+_spec\.rb\[\d+(?::\d+)*\]")
 REASONS = {
     "passed": {""}, "pending": {"upstream_pending"}, "skipped": {"upstream_skip"},
-    "failed": {"assertion", "exception", "application_settings_422", "feature_flag_404", "missing_notification"},
+    "failed": {
+        "assertion", "exception", "application_settings_422", "feature_flag_404", "missing_notification",
+        "element_not_found", "browser_session", "network_error", "wait_exceeded",
+        "http_400", "http_401", "http_403", "http_404", "http_409", "http_422", "http_429",
+        "http_500", "http_502", "http_503", "http_504",
+    },
 }
-STARTUP_ERRORS = (
-    (("Bundler::GemNotFound", "Bundler::LockfileError", "Gem::LoadError"), "dependencies", "bundle_unavailable"),
-    (("OptionParser::InvalidOption", "OptionParser::MissingArgument"), "scenario", "invalid_arguments"),
-    (("QA::Runtime::User::InvalidCredentialsError", "QA::Runtime::User::ExpiredPasswordError",
-      "RestClient::Unauthorized"), "setup", "authentication_failed"),
-    (("Errno::ECONNREFUSED", "Errno::EHOSTUNREACH"), "setup", "unavailable_service"),
-    (("Selenium::WebDriver::Error::SessionNotCreatedError",), "browser", "setup_failed"),
-)
+STARTUP_MARKER = re.compile(rb"\(([\w:]+)\)|^[ \t]*([\w:]+):[ \t\r]*$", re.MULTILINE)
+STARTUP_ERRORS = {
+    b"Bundler::GemNotFound": ("dependencies", "bundle_unavailable"),
+    b"Bundler::LockfileError": ("dependencies", "bundle_unavailable"),
+    b"Gem::LoadError": ("dependencies", "bundle_unavailable"),
+    b"OptionParser::InvalidOption": ("scenario", "invalid_arguments"),
+    b"OptionParser::MissingArgument": ("scenario", "invalid_arguments"),
+    b"QA::Runtime::User::InvalidCredentialsError": ("setup", "authentication_failed"),
+    b"QA::Runtime::User::ExpiredPasswordError": ("setup", "authentication_failed"),
+    b"RestClient::Unauthorized": ("setup", "authentication_failed"),
+    b"Errno::ECONNREFUSED": ("setup", "unavailable_service"),
+    b"Errno::EHOSTUNREACH": ("setup", "unavailable_service"),
+    b"Selenium::WebDriver::Error::SessionNotCreatedError": ("browser", "setup_failed"),
+}
 UNSET = {
     "CI_PROJECT_NAME", "CI_JOB_NAME", "QA_RUN_TYPE",
     "SPEC_OPTS", "RSPEC_OPTS", "QA_RSPEC_DRY_RUN", "QA_RSPEC_RETRIED", "QA_RUNTIME_SCENARIO_ATTRIBUTES",
@@ -52,23 +64,20 @@ def run(root: Path, url: str, env: dict, cases: list[dict], *, seed: int, timeou
                        url, "--", *ids, "--seed", str(seed), "--require", Path(__file__).with_name("events.rb").resolve(),
                        "--format", "GitCrabEvents", "--out", events]
             with subprocess.Popen(command, cwd=qa, env=child, start_new_session=True,
-                                  stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as process:
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
                 try:
-                    _, stderr = process.communicate(timeout=timeout)
-                    code = process.returncode
+                    code, issue = _wait(process, timeout)
                 except subprocess.TimeoutExpired:
                     try:
                         os.killpg(process.pid, signal.SIGKILL)
                     except ProcessLookupError:
                         pass
                     process.wait()
-                    code, stderr = None, b""
+                    code, issue = None, None
             stream = events.read_bytes() if events.exists() else b""
             if not stream and code is not None:
-                issue = next(((stage, reason) for markers, stage, reason in STARTUP_ERRORS
-                              if any(f"({marker})".encode() in stderr for marker in markers)),
-                             ("scenario", "setup_failed"))
-                _problem(rows, "setup_error", *issue)
+                fallback = ("scenario", "setup_failed") if code else ("collect", "invalid_result")
+                _problem(rows, "setup_error", *(issue or fallback))
             else:
                 _reconcile(rows, stream, seed, code)
     except OSError:
@@ -76,6 +85,27 @@ def run(root: Path, url: str, env: dict, cases: list[dict], *, seed: int, timeou
     except (ValueError, KeyError, TypeError, OverflowError):
         _problem(rows, "setup_error", "collect", "invalid_result")
     return list(rows.values())
+
+
+def _wait(process, timeout):
+    # Match exception classes across reads without retaining the QA log.
+    deadline = time.monotonic() + timeout
+    issue = None
+    tail = b""
+    while (remaining := deadline - time.monotonic()) > 0:
+        if not select.select([process.stdout], [], [], remaining)[0]:
+            break
+        chunk = os.read(process.stdout.fileno(), 65536)
+        if not chunk:
+            return process.wait(timeout=max(0, deadline - time.monotonic())), issue
+        if not issue:
+            data = tail + chunk
+            for marker in STARTUP_MARKER.finditer(data):
+                issue = STARTUP_ERRORS.get(marker[1] or marker[2])
+                if issue:
+                    break
+            tail = data[-128:]
+    raise subprocess.TimeoutExpired(process.args, timeout)
 
 
 def _problem(rows, status, stage, reason):

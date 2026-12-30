@@ -91,7 +91,7 @@ report. The blocked examples make the full selection incomplete.
 The [workflow](../../.github/workflows/gitlab-e2e.yml) selects GitCrab
 `ordinary` for pull requests and pushes to `main`. The weekly schedule selects
 `both` and `all`. Use manual dispatch on `main` to choose a narrower run.
-CI builds the candidate once and checks its SHA-256 on download. Up to six
+CI builds the candidate once and checks its SHA-256 on download. Up to 12
 shards run on separate hosts. A failing shard does not cancel its siblings.
 
 `--shard-count` balances ordinary spec files across up to 96 shards per target
@@ -118,8 +118,11 @@ OUT=$(mktemp -d)
 
 ## Read the report
 
-`summary.md` supplies the job summary. `report.md` and `report.html` compare
-examples side by side. `report.json` includes all 368 IDs with per-target
+`summary.md` supplies the job summary. Open `report.html` locally to search by
+RSpec ID or title and filter by profile and first result. **GitLab passed,
+GitCrab failed** selects first-attempt differences. The ranked reasons only
+count those examples. All rows remain readable with JavaScript disabled.
+`report.md` gives a static comparison. `report.json` includes all 368 IDs with per-target
 attempts, comparisons, totals, reason counts and reconciliation problems.
 Totals count the selected IDs only. `junit.xml` separates targets and attempts.
 

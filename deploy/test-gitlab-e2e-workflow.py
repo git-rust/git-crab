@@ -70,11 +70,34 @@ class Workflow(unittest.TestCase):
         self.assertIn("python3 -B -m unittest discover -s deploy/gitlab_e2e -t .", json.dumps(unit))
         self.assertIn("needs.unit.result", json.dumps(self.jobs["report"]))
 
+    def test_original_ce_checks_do_not_inherit_the_dispatch_environment(self):
+        checks = [step["run"] for step in self.jobs["unit"]["steps"] if "env -i " in step.get("run", "")]
+        for script in ("deploy/test-ce-native-qa.py", "deploy/test-ce-design-qa.py",
+                       "tests/compat/test_qa_report.py", "deploy/test-ce-profiles.py"):
+            self.assertTrue(any(script in check for check in checks), script)
+
+    def test_gems_cache_has_one_writer_and_isolates_the_trial_branch(self):
+        steps = self.jobs["shards"]["steps"]
+        restore = next(s for s in steps if s.get("id") == "gems")
+        save, = [s for s in steps if s.get("uses", "").startswith("actions/cache/save@")]
+        self.assertIn("refs/heads/cleanup/gitlab-e2e", restore["with"]["key"])
+        self.assertEqual(save["with"]["key"], "${{ steps.gems.outputs.cache-primary-key }}")
+        self.assertEqual(restore["with"]["path"], save["with"]["path"])
+        for guard in ("github.event_name == 'push'", "github.ref == 'refs/heads/cleanup/gitlab-e2e'",
+                      "matrix.shard == 1", "matrix.target == 'gitcrab'", "steps.gems.outputs.cache-hit != 'true'"):
+            self.assertIn(guard, save["if"])
+
+    def test_cleanup_is_bounded_even_when_cancelled(self):
+        steps = self.jobs["shards"]["steps"]
+        cleanup, = [s for s in steps if "rm -rf" in s.get("run", "")]
+        self.assertEqual(cleanup["if"], "always()")
+        self.assertLessEqual(cleanup["timeout-minutes"], 2)
+
     def test_failure_and_artifact_boundaries(self):
         self.assertEqual(WORKFLOW.read_text().count("cargo build --locked"), 1)
         shards = self.jobs["shards"]
         self.assertFalse(shards["strategy"]["fail-fast"])
-        self.assertLessEqual(shards["strategy"]["max-parallel"], 8)
+        self.assertEqual(shards["strategy"]["max-parallel"], 12)
         run = next(s for s in shards["steps"] if "--mode run" in s.get("run", ""))
         self.assertIn("steps.prepare.outcome", run["env"]["SETUP_FAILED"])
         self.assertIn("--setup-failed", run["run"])

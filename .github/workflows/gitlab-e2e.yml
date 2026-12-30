@@ -65,6 +65,14 @@ jobs:
       - run: python3 -B -m unittest discover -s deploy/gitlab_e2e -t .
       - run: ruby -c deploy/gitlab_e2e/events.rb
       - run: bash deploy/test-prepare-gitlab-qa.sh
+      - run: env -i HOME="$HOME" PATH="$PATH" TMPDIR="$RUNNER_TEMP" LANG=C.UTF-8 python3 -B tests/compat/test_qa_report.py
+        if: ${{ !cancelled() }}
+      - run: env -i HOME="$HOME" PATH="$PATH" TMPDIR="$RUNNER_TEMP" LANG=C.UTF-8 python3 -B deploy/test-ce-profiles.py
+        if: ${{ !cancelled() }}
+      - run: env -i HOME="$HOME" PATH="$PATH" TMPDIR="$RUNNER_TEMP" LANG=C.UTF-8 python3 -B deploy/test-ce-native-qa.py
+        if: ${{ !cancelled() }}
+      - run: env -i HOME="$HOME" PATH="$PATH" TMPDIR="$RUNNER_TEMP" LANG=C.UTF-8 python3 -B deploy/test-ce-design-qa.py
+        if: ${{ !cancelled() }}
 
   plan:
     runs-on: ubuntu-24.04
@@ -157,7 +165,7 @@ jobs:
     timeout-minutes: 210
     strategy:
       fail-fast: false
-      max-parallel: 6
+      max-parallel: 12
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     env:
       TARGET: ${{ matrix.target }}
@@ -194,7 +202,7 @@ jobs:
         if: matrix.profile != 'blocked'
         with:
           path: ${{ runner.temp }}/qa/gems
-          key: qa-${{ runner.os }}-${{ runner.arch }}-3.4.10-4.0.19-1d622aeef067af01274e9569ac3760c8c15c7e1d
+          key: qa-${{ github.ref == 'refs/heads/cleanup/gitlab-e2e' && 'cleanup-gitlab-e2e-' || '' }}${{ runner.os }}-${{ runner.arch }}-3.4.10-4.0.19-1d622aeef067af01274e9569ac3760c8c15c7e1d
       - name: Prepare the locked original QA tools
         id: prepare
         if: matrix.profile != 'blocked'
@@ -210,7 +218,8 @@ jobs:
           echo /usr/lib/postgresql/16/bin >> "$GITHUB_PATH"
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         if: >-
-          github.ref == 'refs/heads/main' && github.event_name != 'pull_request' &&
+          ((github.ref == 'refs/heads/main' && github.event_name != 'pull_request') ||
+           (github.ref == 'refs/heads/cleanup/gitlab-e2e' && github.event_name == 'push')) &&
           matrix.shard == 1 && matrix.profile != 'blocked' &&
           (matrix.target == 'gitcrab' || needs.plan.outputs.target == 'gitlab') &&
           steps.gems.outputs.cache-hit != 'true'
@@ -234,6 +243,7 @@ jobs:
             --root "$RUNNER_TEMP/qa" --output "$RUNNER_TEMP/results" "${args[@]}"
       - name: Remove the private runtime even on failure
         if: always()
+        timeout-minutes: 2
         run: rm -rf -- "${RUNNER_TEMP:?}/qa"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()

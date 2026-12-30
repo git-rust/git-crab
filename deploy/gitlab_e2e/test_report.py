@@ -68,6 +68,36 @@ class Report(unittest.TestCase):
         self.assertNotIn("<script>", (self.out / "report.html").read_text())
         self.assertIn(IDS[-1], (self.out / "report.md").read_text())
 
+    def test_html_keeps_all_examples_without_script_and_escapes_filters(self):
+        self.catalog[0].update(profile='smtp" <img>', reason="Requires <fixture> & mail")
+        self.render(2, IDS[:1])
+        html = (self.out / "report.html").read_text()
+        self.assertEqual(html.count("<article "), 368)
+        self.assertIn("Incomplete", html)
+        self.assertIn("No examples started.", html)
+        self.assertIn("missing_result · 1", html)
+        for control in ("search", "profile", "comparison", "gaps"):
+            self.assertIn(f'id="{control}"', html)
+        self.assertNotIn("<img>", html)
+        self.assertNotIn("innerHTML", html)
+        self.assertNotIn("<ol>", html)
+        page, script = html.split('<script type="module">')
+        for value in (IDS[-1], "Example &lt;script&gt; | &amp;", "smtp&quot; &lt;img&gt;",
+                      "Requires &lt;fixture&gt; &amp; mail", "postgresql", "Test::Instance::All", "missing_result"):
+            self.assertIn(value, page)
+            self.assertNotIn(value, script)
+
+    def test_html_ranks_only_first_failures_with_passing_ce(self):
+        a, b, c, d, e = IDS[:5]
+        self.shard("ce", [result(a), result(b), result(c), result(d, "failed")], target="gitlab")
+        self.shard("gc", [result(a, "failed", reason="exception"), result(b, "failed"), result(c, "failed"),
+                          result(d, "failed", reason="feature_flag_404"), result(e, "failed")])
+        self.render(2, IDS[:5], ("gitlab", "gitcrab"))
+        html = (self.out / "report.html").read_text()
+        self.assertEqual(html.count('data-comparison="gitcrab_failed"'), 3)
+        ranked = html.split("<ol>")[1].split("</ol>")[0]
+        self.assertEqual(ranked, "<li>assertion · 2</li><li>exception · 1</li>")
+
     def test_first_results_survive_retry(self):
         a, b, c, d = IDS[:4]
         self.shard("gc", [result(a), result(b, "failed"), result(c, "failed"), result(d)])
@@ -81,6 +111,10 @@ class Report(unittest.TestCase):
         self.assertEqual(data["totals"]["gitcrab"]["first"]["reasons"], {"assertion": 2})
         self.assertEqual(data["totals"]["gitcrab"]["retry"]["statuses"]["passed"], 1)
         self.assertEqual(len(ET.parse(self.out / "junit.xml").findall(".//failure")), 7)
+        html = (self.out / "report.html").read_text()
+        self.assertIn("Flaky on gitcrab", html)
+        self.assertIn("2. passed started=True", html)
+        self.assertIn("<ol><li>assertion · 1</li></ol>", html)
 
     def test_missing_and_blocked_do_not_disappear(self):
         self.shard("missing", [result(IDS[0]), result(IDS[1], "blocked", started=False,

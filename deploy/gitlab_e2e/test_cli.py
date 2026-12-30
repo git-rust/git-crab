@@ -79,11 +79,20 @@ class Cli(unittest.TestCase):
         self.assertEqual(len(matrix), 14)
         for target in ("gitlab", "gitcrab"):
             jobs = [job for job in matrix if job["target"] == target]
-            self.assertEqual([job["shard"] for job in jobs], list(range(1, 8)))
+            self.assertEqual([job["shard"] for job in jobs], [5, 6, 1, 2, 3, 4, 7])
             self.assertCountEqual([job["profile"] for job in jobs],
                                   ["ordinary"] * 3 + ["smtp", "webhooks", "pending", "blocked"])
         self.runner.assert_not_called()
         self.prepare.assert_not_called()
+
+    def test_plan_pairs_targets_by_priority_without_renumbering(self):
+        out = StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(cli.main(["--mode", "plan", "--target", "both", "--shard-count", "2"]), 0)
+        jobs = json.loads(out.getvalue())["include"]
+        expected = [(4, "smtp"), (5, "webhooks"), (1, "ordinary"), (2, "ordinary"), (3, "pending"), (6, "blocked")]
+        self.assertEqual([(job["shard"], job["profile"], job["target"]) for job in jobs],
+                         [(n, profile, target) for n, profile in expected for target in ("gitcrab", "gitlab")])
 
     def test_selection_and_balancing_preserve_files(self):
         shards = cli.partition(ROWS, 2)
@@ -110,7 +119,8 @@ class Cli(unittest.TestCase):
         self.assertEqual(active, ("ordinary", [ROWS[0]]))
         self.assertEqual(blocked[0], "blocked")
         self.assertEqual(blocked[1][0]["id"], privileged["id"])
-        self.assertEqual(blocked[1][0]["reason"], "unavailable_service")
+        self.assertEqual(blocked[1][0]["reason"],
+                         "GitLab QA starts a privileged Runner. This requires a trusted GitHub-hosted run on main.")
         self.trusted.return_value = True
         self.assertEqual(cli.partition(cli.restrict(cases), 1), [("ordinary", cases)])
         self.assertFalse(privileged["reason"])
@@ -131,7 +141,20 @@ class Cli(unittest.TestCase):
         rows = [dict(example("d"), services=["runner", "privileged_runner"])]
         with patch.object(catalog, "catalog", return_value=rows), patch("deploy.gitlab_e2e.report.report", self.report):
             cli.main(["--mode", "report", "--output", str(self.output), "--inputs", str(self.root / "inputs")])
-        self.assertEqual(self.report.call_args.args[0][0]["reason"], "unavailable_service")
+        self.assertEqual(self.report.call_args.args[0][0]["reason"],
+                         "GitLab QA starts a privileged Runner. This requires a trusted GitHub-hosted run on main.")
+
+    def test_runner_blockers_preserve_static_reasons_and_validate(self):
+        cases = [dict(example("d"), services=["runner", "privileged_runner"]),
+                 dict(example("e", reason="Requires a separate registry"), services=["runner", "privileged_runner"])]
+        with patch.object(sys.modules["deploy.gitlab_e2e.catalog"], "catalog", return_value=cases):
+            self.assertEqual(self.execute("--suite", "ordinary"), 2)
+        records = self.documents()[0]["records"]
+        self.assertIn("trusted GitHub-hosted run on main", records[0]["reason"])
+        self.assertEqual(records[1]["reason"], cases[1]["reason"])
+        for record, case in zip(records, cli.restrict(cases), strict=True):
+            self.assertEqual(record["status"], "blocked")
+            cli.validate_record(record, case)
 
     def test_only_selected_images_are_pulled(self):
         self.assertEqual(self.execute("--suite", "smtp", "--target", "gitlab"), 0)

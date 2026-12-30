@@ -3,15 +3,16 @@
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import time
 import unittest
 
 if __package__:
-    from .runner import run
+    from .runner import REASONS, run
 else:
-    from runner import run
+    from runner import REASONS, run
 
 
 A = "./qa/specs/features/api/foo_spec.rb[1:1]"
@@ -44,20 +45,21 @@ with open(args[args.index("--out") + 1], "w") as out:
         print(json.dumps(event), file=out, flush=True)
 if os.environ["HANG"]:
     time.sleep(20)
+print(os.environ["STDOUT"], flush=True)
 print(os.environ["STDERR"], file=sys.stderr)
 sys.exit(int(os.environ["EXIT"]))
 """)
         ruby.chmod(0o700)
 
-    def invoke(self, ids, events, *, code=0, hang=False, scenario=SCENARIO, stderr=""):
-        env = dict(STDERR=stderr, EVENTS=json.dumps(events), EXIT=str(code), HANG="yes" if hang else "",
+    def invoke(self, ids, events, *, code=0, hang=False, scenario=SCENARIO, stderr="", stdout=""):
+        env = dict(STDOUT=stdout, STDERR=stderr, EVENTS=json.dumps(events), EXIT=str(code), HANG="yes" if hang else "",
                    SPEC_OPTS="--dry-run", RSPEC_OPTS="--fail-fast", QA_RSPEC_DRY_RUN="true",
                    QA_RSPEC_RETRIED="true", QA_RETRY_FAILED_SPECS="true", QA_RUN_IN_PARALLEL="true",
                    QA_RUNTIME_SCENARIO_ATTRIBUTES="{}", TEST_ENV_NUMBER="1", CI_NODE_TOTAL="4",
                    CI_PROJECT_NAME="ci", CI_JOB_NAME="job", QA_RUN_TYPE="ci",
                    GITLAB_PASSWORD="sentinel-password", PATH=os.environ["PATH"])
         return run(self.root, URL, env, [dict(id=key, scenario=scenario) for key in ids],
-                   seed=20261, timeout=1 if hang else 10)
+                   seed=20261, timeout=2 if hang else 10)
 
     def test_exact_native_ids_seed_and_clean_environment(self):
         rows = self.invoke([B, C], [["suite", 20261, 2, False], *completed(C), *completed(B),
@@ -115,6 +117,69 @@ sys.exit(int(os.environ["EXIT"]))
                 row, = self.invoke([A], [], code=1, stderr=f"({marker}) sentinel-password")
                 self.assertEqual((row["stage"], row["reason"]), (stage, reason))
                 self.assertNotIn("sentinel-password", str(row))
+
+    def test_startup_error_on_stdout_without_events(self):
+        row, = self.invoke([A], [], code=1, stdout="x" * 65530 + "\n  Bundler::GemNotFound:\nsecret-body")
+        self.assertEqual((row["stage"], row["reason"]), ("dependencies", "bundle_unavailable"))
+        self.assertNotIn("secret-body", str(row))
+        row, = self.invoke([A], [], code=1, stdout="OtherBundler::GemNotFound: unrelated")
+        self.assertEqual(row["reason"], "setup_failed")
+        row, = self.invoke([A], [], code=0, stdout="unknown")
+        self.assertEqual((row["stage"], row["reason"]), ("collect", "invalid_result"))
+
+    def test_formatter_only_exports_known_failure_codes(self):
+        fixture = """
+module RSpec
+  module Core
+    module Formatters
+      def self.register(*events); end
+    end
+  end
+end
+require ARGV.fetch(0)
+module QA
+  module Resource
+    module Errors
+      ResourceFabricationFailedError = Class.new(RuntimeError)
+      ResourceNotFoundError = Class.new(RuntimeError)
+    end
+  end
+end
+module Capybara
+  ElementNotFound = Class.new(RuntimeError)
+end
+module Selenium
+  module WebDriver
+    module Error
+      SessionNotCreatedError = Class.new(RuntimeError)
+    end
+  end
+end
+result = Struct.new(:status, :run_time, :example_skipped?).new(:failed, 0.1, false)
+example = Struct.new(:id, :execution_result, :exception).new("example", result)
+notification = Struct.new(:example).new(example)
+observer = GitCrabEvents.new($stdout)
+fabrication = QA::Resource::Errors::ResourceFabricationFailedError
+message = 'Fabrication of QA::Resource::Project using the API failed (422) with `secret-body`.'
+selector = Capybara::ElementNotFound.new('secret-body')
+settings = RuntimeError.new("Couldn't set application settings {allow_local_requests_from_web_hooks_and_services: true}, code: '422'")
+[
+  fabrication.new(message), fabrication.new(message.sub('422', '499')), RuntimeError.new(message),
+  QA::Resource::Errors::ResourceNotFoundError.new('Resource at http://local could not be found (404): `secret-body`.'),
+  selector, Selenium::WebDriver::Error::SessionNotCreatedError.new, Errno::ECONNREFUSED.new,
+  Struct.new(:all_exceptions).new([selector, settings])
+].each do |error|
+  example.exception = error
+  observer.example_finished(notification)
+end
+"""
+        result = subprocess.run(["ruby", "-e", fixture, Path(__file__).with_name("events.rb").resolve()],
+                                capture_output=True, check=True, timeout=10)
+        self.assertNotIn(b"secret-body", result.stdout)
+        reasons = [json.loads(line)[-1] for line in result.stdout.splitlines()]
+        self.assertEqual(reasons, ["http_422", "exception", "exception", "http_404", "element_not_found",
+                                   "browser_session", "network_error", "application_settings_422"])
+        self.assertLessEqual(set(reasons), REASONS["failed"])
 
     def test_timeout_between_examples_preserves_finished_example(self):
         rows = self.invoke([A, B], [["suite", 20261, 2, False], *completed(A)], hang=True)

@@ -45,6 +45,36 @@ class GitCrabEvents
     @output.flush
   end
 
+  HTTP_CODES = %w[400 401 403 404 409 422 429 500 502 503 504].freeze
+
+  def category(error)
+    name = error.class.name
+    case name
+    when 'RSpec::Expectations::ExpectationNotMetError'
+      return 'assertion'
+    when 'QA::Page::Base::ElementNotFound', 'Capybara::ElementNotFound', 'Selenium::WebDriver::Error::NoSuchElementError'
+      return 'element_not_found'
+    when 'Selenium::WebDriver::Error::SessionNotCreatedError', 'Selenium::WebDriver::Error::InvalidSessionIdError'
+      return 'browser_session'
+    when 'Errno::ECONNREFUSED', 'Errno::ECONNRESET', 'Errno::EHOSTUNREACH', 'Errno::ETIMEDOUT',
+         'Net::OpenTimeout', 'Net::ReadTimeout', 'SocketError'
+      return 'network_error'
+    when 'QA::Support::Repeater::RetriesExceededError', 'QA::Support::Repeater::WaitExceededError'
+      return 'wait_exceeded'
+    end
+
+    # CE qa/resource/api_fabricator.rb includes response bodies after the status.
+    code = case name
+           when 'QA::Resource::Errors::ResourceFabricationFailedError'
+             error.message[/\A(?:Fabrication of|Deletion of|Updating) QA::Resource::[\w:]+ using the API failed \((\d+)\) with `/, 1]
+           when 'QA::Resource::Errors::ResourceNotFoundError', 'QA::Resource::Errors::ResourceNotDeletedError'
+             error.message[/\AResource at \S+ could not be (?:found|deleted) \((\d+)\): `/, 1]
+           when 'QA::Resource::Errors::InternalServerError'
+             error.message[/\AFailed to GET \S+ - \((\d+)\): `/, 1]
+           end
+    "http_#{code}" if HTTP_CODES.include?(code)
+  end
+
   def failure(example)
     error = example.exception
     errors = error.respond_to?(:all_exceptions) ? error.all_exceptions : [error]
@@ -64,6 +94,10 @@ class GitCrabEvents
         return 'missing_notification'
       end
     end
-    errors.any? { |e| e.class.name == 'RSpec::Expectations::ExpectationNotMetError' } ? 'assertion' : 'exception'
+    errors.each do |exception|
+      reason = category(exception)
+      return reason if reason
+    end
+    'exception'
   end
 end

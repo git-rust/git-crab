@@ -168,6 +168,104 @@ def describe(row):
     return [*cells, row["comparison"], ", ".join(row["flaky"])]
 
 
+HTML_START = """<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GitLab CE 19.6.2 E2E</title>
+<style>
+body{font:15px/1.5 system-ui;color:#17233c;background:#f4f6fa;max-width:76rem;margin:auto;padding:1rem}
+h1,h2,p{margin:.4rem 0}h2{font-size:1.15rem}code{color:#465875}
+section,article,nav{background:white;border:1px solid #d6deeb;border-radius:.6rem;padding:1rem;margin-bottom:.6rem;
+overflow-wrap:anywhere}
+section{border-top:4px solid #4258ba}section>div{overflow:auto}
+table{width:100%;border-collapse:collapse;font-size:.88rem;text-align:right}
+th,td{padding:.35rem;white-space:nowrap;border-bottom:1px solid #dde4ef}th:first-child{text-align:left}
+nav:not([hidden]){display:flex;align-items:end;gap:.6rem;flex-wrap:wrap}
+@media(min-width:900px){nav{position:sticky;top:0}}
+label:first-child{flex:1;min-width:12rem}input,select,button{display:block;font:inherit;background:white;
+color:inherit;border:1px solid #8390a9;border-radius:.35rem;padding:.4rem;max-width:100%}
+input{width:100%}button{cursor:pointer}#gaps{background:#3249a3;color:white}output{align-self:center}
+article[data-comparison=gitcrab_failed]{border-left:4px solid #b12d2d}
+article[data-comparison=both_passed]{border-left:4px solid #20835f}
+article>div{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,21rem),1fr));gap:.5rem}
+article p{background:#f4f6fa;padding:.5rem}
+</style>
+<body><section><h1>GitLab CE 19.6.2 E2E</h1>"""
+
+HTML_END = """<script type="module">
+const byId = id => document.getElementById(id);
+const search = byId("search"), profile = byId("profile"), comparison = byId("comparison");
+const rows = Array.from(document.querySelectorAll("article"), row =>
+  [row, row.querySelector("header").textContent.toLowerCase()]);
+function filter() {
+  const query = search.value.trim().toLowerCase();
+  let visible = 0;
+  for (const [row, text] of rows) {
+    row.hidden = !text.includes(query) || (profile.value && row.dataset.profile !== profile.value)
+      || (comparison.value && row.dataset.comparison !== comparison.value);
+    if (!row.hidden) visible++;
+  }
+  byId("count").textContent = visible + " of " + rows.length + " examples";
+}
+byId("filters").addEventListener("input", filter);
+byId("gaps").onclick = () => { comparison.value = "gitcrab_failed"; filter(); };
+byId("clear").onclick = () => { search.value = profile.value = comparison.value = ""; filter(); };
+byId("filters").hidden = false;
+filter();
+</script></body></html>"""
+
+
+def render_html(data):
+    rows = data["cases"]
+    verdict = ("Passed", "Failed", "Incomplete or invalid")[data["exit"]]
+    parts = [HTML_START, f'<p><strong>{verdict}</strong> · {data["selected"]:d} of {len(rows)} examples selected'
+             f' · Seed {data["seed"]:d} · {escape(data["browser"])} · {data["flaky"]:d} flaky</p>',
+             '<div><table><tr><th>Attempt</th><th>Started</th><th>Seconds</th>',
+             *(f"<th>{state}</th>" for state in STATES), "</tr>"]
+    reasons = []
+    for target, attempts in data["totals"].items():
+        for label, stats in attempts.items():
+            attempt = f"{escape(target)} · {escape(label)}"
+            parts.append(f'<tr><th>{attempt}</th><td>{stats["started"]:d}</td>'
+                         f'<td>{stats["seconds"]:.3f}</td>' +
+                         "".join(f'<td>{stats["statuses"][s]:d}</td>' for s in STATES) + "</tr>")
+            reasons.extend(f"<li>{attempt} · {escape(reason)} · {n:d}</li>"
+                           for reason, n in sorted(stats["reasons"].items()))
+    parts.append("</table></div>")
+    if not any(t["first"]["started"] for t in data["totals"].values()):
+        parts.append("<p><strong>No examples started.</strong></p>")
+    parts.append("<p>First attempts determine the comparison. Retries never replace a failure.</p>")
+    for label, counts in (("First results", data["comparisons"]), ("Collection errors", data["problems"])):
+        if counts:
+            parts.append(f"<p><b>{label}</b> · " + " · ".join(f"{escape(k)} {n:d}" for k, n in counts.items()) + "</p>")
+    if reasons:
+        parts.extend(["<details><summary>Reasons by target and attempt</summary><ul>", *reasons, "</ul></details>"])
+    gaps = Counter(row["gitcrab"][0]["reason"] for row in rows if row["comparison"] == "gitcrab_failed")
+    if gaps:
+        parts.append("<h2>GitCrab failures where GitLab passed</h2><ol>" +
+                     "".join(f"<li>{escape(reason)} · {n}</li>" for reason, n in gaps.most_common()) + "</ol>")
+
+    def options(values):
+        return "".join(f'<option value="{escape(v)}">{escape(v)}</option>' for v in sorted(values))
+
+    profiles = options({row["profile"] for row in rows})
+    comparisons = options({row["comparison"] for row in rows} | {"gitcrab_failed"})
+    parts.append(f"""</section><nav id="filters" hidden aria-label="Filter examples">
+<label>RSpec ID or title<input type="search" id="search"></label>
+<label>Profile<select id="profile"><option value="">All profiles</option>{profiles}</select></label>
+<label>First result<select id="comparison"><option value="">All results</option>{comparisons}</select></label>
+<button id="gaps">GitLab passed, GitCrab failed</button><button id="clear">Clear</button>
+<output id="count" aria-live="polite"></output></nav>""")
+    for row in rows:
+        key, title, path, category, profile, scenario, services, reason, ce, gc, first, flaky = map(escape, describe(row))
+        retry = " · Flaky on " + flaky if flaky else ""
+        parts.append(f"""<article data-profile="{profile}" data-comparison="{first}">
+<header><h2>{title}</h2><code>{key}</code></header>
+<b>{first}</b> · {category} · {profile} · {scenario}{retry}
+<div><p><b>GitLab</b><br>{ce}</p><p><b>GitCrab</b><br>{gc}</p></div>
+<small>Spec {path} · Services {services or '—'} · Prerequisite {reason or '—'}</small></article>""")
+    return "\n".join([*parts, HTML_END]) + "\n"
+
+
 def write_reports(output, data):
     output.mkdir(parents=True, exist_ok=True)
     (output / "report.json").write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -176,16 +274,11 @@ def write_reports(output, data):
     columns = ["RSpec ID", "Title", "Spec", "Category", "Profile", "Scenario", "Services", "Prerequisite",
                "GitLab", "GitCrab", "First result", "Flaky"]
     markdown = [overview, "|".join(columns), "|".join("---" for _ in columns)]
-    html = ['<!doctype html><meta charset="utf-8"><title>GitLab CE 19.6.2 E2E</title>',
-            '<style>body{font:14px system-ui}table{border-collapse:collapse}th,td{border:1px solid #ccc;padding:6px;'
-            'overflow-wrap:anywhere;vertical-align:top}th{position:sticky;top:0;background:#eee}</style>',
-            f"<pre>{escape(overview)}</pre><table><tr>" + "".join(f"<th>{c}</th>" for c in columns) + "</tr>"]
     for row in data["cases"]:
         cells = [escape(text) for text in describe(row)]
         markdown.append("|".join(c.replace("|", "&#124;").replace("\n", " ") for c in cells))
-        html.append("<tr>" + "".join(f"<td>{c}</td>" for c in cells) + "</tr>")
     (output / "report.md").write_text("\n".join(markdown) + "\n", encoding="utf-8")
-    (output / "report.html").write_text("\n".join(html) + "</table>\n", encoding="utf-8")
+    (output / "report.html").write_text(render_html(data), encoding="utf-8")
     junit(data).write(output / "junit.xml", encoding="utf-8", xml_declaration=True)
 
 

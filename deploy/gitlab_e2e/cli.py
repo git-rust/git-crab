@@ -37,8 +37,9 @@ def restrict(cases):
         reason = row["reason"]
         if row["profile"] not in PROFILES:
             reason = reason or "unsupported_profile"
-        elif ("instance_runner" in row["services"]
-              or (not trusted and {"runner", "privileged_runner"}.intersection(row["services"]))):
+        elif not trusted and "privileged_runner" in row["services"]:
+            reason = reason or "GitLab QA starts a privileged Runner. This requires a trusted GitHub-hosted run on main."
+        elif "instance_runner" in row["services"] or (not trusted and "runner" in row["services"]):
             reason = reason or "unavailable_service"
         result.append(dict(row, reason=reason))
     return result
@@ -222,7 +223,9 @@ def main(argv=None):
     shards = partition(chosen, args.shard_count)
     if args.mode == "plan":
         jobs = [dict(target=target, shard=i, profile=profile, services=",".join(services(cases)))
-                for target in targets for i, (profile, cases) in enumerate(shards, 1)]
+                for i, (profile, cases) in enumerate(shards, 1) for target in targets]
+        priority = {"smtp": 0, "webhooks": 1, "ordinary": 2, "blocked": 4}
+        jobs.sort(key=lambda job: priority.get(job["profile"], 3))
         if len(jobs) > 256:
             parser.error("matrix too large")
         print(json.dumps({"include": jobs}, separators=(",", ":")))
