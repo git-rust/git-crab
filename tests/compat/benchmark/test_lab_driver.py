@@ -1,5 +1,5 @@
 """Offline, deterministic checks. No sockets, Docker daemon or lab processes."""
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
 import os
@@ -14,6 +14,7 @@ from unittest.mock import patch
 import lab_driver as driver
 import compare
 import lab
+import ledger
 import samples
 import test_samples
 from test_compare import copy_witness
@@ -127,6 +128,92 @@ class Laboratory(unittest.TestCase):
             driver.save(evidence / "results.json", raw)
             result = compare.report(raw, evidence)
         return driver.Supervision(int(not result["passed"]))
+
+
+class Focus(Laboratory):
+    def select(self, *names, code=0):
+        output = io.StringIO()
+        with (redirect_stdout(output), patch.object(driver.socket, "socket", side_effect=AssertionError),
+              patch.object(driver, "preflight", side_effect=AssertionError)):
+            args = [arg for name in names for arg in ("--focus", name)]
+            self.assertEqual(driver.main(["plan", "--samples", "4", *args]), code)
+        self.assertFalse(self.out.exists())
+        self.popen.assert_not_called()
+        self.docker.assert_not_called()
+        return json.loads(output.getvalue())
+
+    def test_issue_focus_keeps_both_seeds_and_only_required_replay_blocks(self):
+        full = driver.plan(4)
+        result = self.select("issues.note.preserved", "auth.reader")
+        self.assertEqual(result, self.select("auth.reader", "issues.note.preserved"))
+        self.assertEqual(result["requested"], ["auth.reader", "issues.note.preserved"])
+        self.assertEqual(result["full_plan_sha256"], ledger.digest(ledger.encode(full)))
+        self.assertEqual(result["cases_sha256"], full["cases_sha256"])
+        self.assertEqual(result["seed"], full["cases"]["seed"])
+        self.assertEqual(result["stages"], full["stages"])
+        self.assertEqual([(b["name"], b["requires"]) for b in result["replay"]],
+                         [("fixture", []), ("accounts", ["fixture"]), ("project", ["accounts"]),
+                          ("issues", ["project"])])
+        self.assertEqual(result["omitted"], [k for k in full["cases"]["replay"]
+                                             if k.startswith(("git.", "mr.", "perf."))])
+        self.assertEqual(result["schemas"]["issues.note.list"], "notes")
+        self.assertNotIn("mr.read", result["schemas"])
+
+    def test_every_replay_case_has_one_owner_and_a_complete_prerequisite_chain(self):
+        replay = driver.plan(4)["cases"]["replay"]
+        for case in replay:
+            with self.subTest(case=case):
+                result = driver.focus_plan(4, [case])
+                seen = set()
+                retained = []
+                for block in result["replay"]:
+                    self.assertTrue(set(block["requires"]) <= seen)
+                    seen.add(block["name"])
+                    retained.extend(block["cases"])
+                self.assertIn(case, retained)
+                self.assertEqual(sorted(retained + result["omitted"]), replay)
+                self.assertEqual(set(result["schemas"]), set(driver.upstream.SCHEMAS).intersection(retained))
+                self.assertIs(result["executed"], False)
+                self.assertIs(result["release"], False)
+                self.assertEqual(result["behavioral_passes"], 0)
+
+    def test_mr_focus_keeps_git_and_combines_with_issues_without_repeating_project(self):
+        result = self.select("mr.branches")
+        self.assertEqual([b["name"] for b in result["replay"]], ["fixture", "accounts", "project", "git", "mr"])
+        self.assertEqual(result["replay"][-1]["requires"], ["git"])
+        combined = self.select("mr.branches", "issues.note.new")
+        self.assertEqual(combined["omitted"], ["perf.success"])
+        self.assertEqual([b["name"] for b in combined["replay"]],
+                         ["fixture", "accounts", "project", "git", "issues", "mr"])
+
+    def test_duplicate_unknown_seed_only_or_mixed_selection_never_falls_back_to_full(self):
+        for name in ("", "git.*", "mr.read", "private-unknown", "issues.create", "B:mr.read"):
+            with self.subTest(name=name):
+                self.assertEqual(self.select("mr.read", name, code=2), {"blockers": ["invalid_focus_or_manifest"]})
+
+    def test_replay_manifest_must_be_unambiguous_and_completely_classified(self):
+        for change, case in (("add", "mr.read"), ("add", "unknown.read"),
+                             ("remove", "fixture.ids"), ("remove", "issues.note.list")):
+            full = driver.plan(4)
+            replay = full["cases"]["replay"]
+            if change == "add":
+                replay.append(case)
+                replay.sort()
+            else:
+                replay.remove(case)
+            with self.subTest(case=case), patch.object(driver, "plan", return_value=full):
+                self.assertEqual(self.select("auth.owner", code=2), {"blockers": ["invalid_focus_or_manifest"]})
+
+    def test_focus_cannot_start_a_lab_or_request_a_pin(self):
+        self.args.extend(["--focus", "issues.read"])
+        for mode in ("run", "preflight"):
+            if mode == "preflight":
+                self.args.append("--pin")
+            with (redirect_stderr(io.StringIO()), patch.object(driver, "execute", side_effect=AssertionError),
+                  self.assertRaises(SystemExit) as error):
+                self.cli(mode)
+            self.assertEqual(error.exception.code, 2)
+            self.assertFalse(self.out.exists())
 
 
 class Fixture(Laboratory):

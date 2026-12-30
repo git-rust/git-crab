@@ -56,6 +56,52 @@ def plan(samples):
                         "report", "teardown"], min_disk_bytes=MIN_DISK, min_memory_bytes=MIN_MEMORY)
 
 
+# Keep stateful calls inside each workload.run block together. Measurement follows all writes.
+REPLAY_BLOCKS = (
+    ("fixture", ("fixture.",), ()),
+    ("accounts", ("auth.", "users."), ("fixture",)),
+    ("project", ("groups.", "projects."), ("accounts",)),
+    ("git", ("git.",), ("project",)),
+    ("issues", ("labels.", "issues."), ("project",)),
+    ("mr", ("mr.",), ("git",)),
+    ("measure", ("perf.",), ("issues", "mr")),
+)
+
+
+def focus_plan(samples, selectors):
+    """Expand exact DB Swap replay IDs for offline diagnosis on both legs."""
+    full = plan(samples)
+    cases = full["cases"]
+    ledger.fields(cases, ("seed", "replay"))
+    for names in cases.values():
+        ledger.require(isinstance(names, list) and names and names == sorted(set(names)), "invalid case list")
+        for case in names:
+            ledger.token(case)
+    replay = cases["replay"]
+    requested = set(selectors)
+    ledger.require(requested and len(requested) == len(selectors) and requested.issubset(replay),
+                   "expected unique replay cases")
+    blocks = {}
+    for name, prefixes, requires in REPLAY_BLOCKS:
+        members = [case for case in replay if case.startswith(prefixes)]
+        ledger.require(members and set(requires) <= blocks.keys(), "missing replay dependency")
+        blocks[name] = dict(name=name, requires=list(requires), cases=members)
+    ledger.require(sorted(case for block in blocks.values() for case in block["cases"]) == replay
+                   and set(upstream.SCHEMAS).issubset(replay), "unmapped replay cases")
+    needed = {name for name, block in blocks.items() if requested.intersection(block["cases"])}
+    for name in reversed(blocks):
+        if name in needed:
+            needed.update(blocks[name]["requires"])
+    selected = [block for name, block in blocks.items() if name in needed]
+    retained = {case for block in selected for case in block["cases"]}
+    metadata = {k: v for k, v in full.items() if k != "cases"}
+    return dict(metadata, kind="db_swap_replay_focus", full_plan_sha256=ledger.digest(ledger.encode(full)),
+                requested=sorted(requested), seed=cases["seed"], replay=selected,
+                omitted=sorted(set(replay) - retained),
+                schemas={case: schema for case, schema in upstream.SCHEMAS.items() if case in retained},
+                executed=False, behavioral_passes=0, release=False)
+
+
 def environment(args, scratch):
     # No inherited client configuration, endpoints, Git credentials or tokens.
     carry = {k: os.environ[k] for k in ("PATH", "LD_LIBRARY_PATH", "PGSHAREDIR") if k in os.environ}
@@ -604,6 +650,8 @@ def main(argv=None):
         parser = modes.add_parser(mode)
         parser.add_argument("--samples", type=int, default=100)
         if mode == "plan":
+            parser.add_argument("--focus", action="append", metavar="REPLAY_CASE",
+                                help="preview exact replay cases and prerequisites offline (repeatable)")
             continue
         parser.add_argument("--out", type=Path, required=True)
         parser.add_argument("--ce-source", type=Path, required=True)
@@ -621,7 +669,12 @@ def main(argv=None):
     if args.samples < 4 or args.samples % 4:
         cli.error("--samples needs a positive multiple of four")
     if args.mode == "plan":
-        print(json.dumps(plan(args.samples), sort_keys=True))
+        try:
+            result = plan(args.samples) if args.focus is None else focus_plan(args.samples, args.focus)
+        except ERRORS:
+            print(json.dumps({"blockers": ["invalid_focus_or_manifest"]}))
+            return 2
+        print(json.dumps(result, sort_keys=True))
         return 0
     try:
         args.out = args.out.absolute()

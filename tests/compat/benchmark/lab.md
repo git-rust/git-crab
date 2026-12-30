@@ -9,6 +9,39 @@ python3 -B tests/compat/benchmark/lab_driver.py plan
 python3 -B scripts/compat.py run compat.benchmark.test_lab_driver --timeout 90
 ```
 
+## Preview a focused replay offline
+
+Choose exact IDs from `cases.replay` in the full plan. Repeat `--focus` to
+combine cases. The order of the arguments does not change the output.
+
+```sh
+driver=tests/compat/benchmark/lab_driver.py
+python3 -B "$driver" plan --samples 4 --focus auth.reader --focus issues.note.preserved
+python3 -B "$driver" plan --samples 4 --focus mr.branches
+```
+
+Both seeds keep the complete fixture. The same selection applies to B and C.
+Each `replay` block lists its direct prerequisites in `requires` and keeps the
+stateful calls in that [workload](../db_swap/workload.py) block together.
+The first example retains fixture IDs, accounts, the project and issues
+including labels. The second needs Git for the merge request's branches.
+`perf.success` keeps every block so measurement follows all writes.
+Blocks follow workload order. The case IDs within each block follow the
+alphabetical manifest. Consult the workload for the exact request sequence.
+
+`requested` lists the original selections, `omitted` lists every excluded
+replay ID and `schemas` maps retained IDs to upstream validators where
+available. Compare `cases_sha256` with the original `cases.json` bytes
+and `full_plan_sha256` with the [ledger encoding](ledger.md) of the
+unfiltered plan at the same sample count. Neither digest pins a binary.
+
+Adding `--focus issues.create` to either example mixes in a seed-only case.
+This returns exit 2 and `invalid_focus_or_manifest`, as do duplicate and
+unknown replay IDs. Exit 0 on `plan` means the preview succeeded. The
+preview starts no services and issues no behavioral passes. Even a preview
+with no omissions cannot replace `plan.json` in an isolation review.
+`preflight` and `run` accept only the full workload and reject `--focus`.
+
 ## Run on a dedicated host
 
 Use a non-root Linux x86_64 worker with outbound traffic blocked at the host and Docker network.
@@ -325,7 +358,7 @@ the saved reports and independent receipts. The offline tests simulate Docker.
 
 This first profile accepts only newly provisioned pairs. Dedicated object, registry and callback
 fixtures, independent job delivery, complete extension and service inventories, reproducible
-builds, focused replay, checkpoint resume, owned URL diagnostics, E8 conversion and ledger
+builds, execution of focused replays, checkpoint resume, owned URL diagnostics, E8 conversion and ledger
 integration are pending. The host supplies network isolation. Offline controls use a
 Docker double for two distinct launches, a failed B with C observed, a mid-create
 interrupt, a changed container label and an altered report. The cancellation
