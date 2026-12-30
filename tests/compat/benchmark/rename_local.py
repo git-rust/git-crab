@@ -154,7 +154,8 @@ def verify_stage(journey, output, prefix, index):
     if output.get("pending_ci"):
         rename_pending.observe(journey, output["control"] == "wrong-pending-job")
     if output.get("fork_wiki"):
-        rename_wiki.observe(journey, output["control"] == "wrong-fork-image")
+        rename_wiki.observe(journey, output["control"] == "wrong-fork-image",
+                            wrong_search=output["control"] == "wrong-wiki-search")
     if output.get("fork_issues"):
         rename_issues.observe(journey, output["control"] == "wrong-fork-issue")
     if output.get("event_pages"):
@@ -265,9 +266,12 @@ def run(output, binary):
     if output["fork_wiki"]:
         output["stage"] = "fork_wiki_check"
         fault = output["control"] == "wrong-fork-image"
-        rename_wiki.check(output["steps"], fault)
+        wrong_search = output["control"] == "wrong-wiki-search"
+        rename_wiki.check(output["steps"], fault, wrong_search=wrong_search)
         if fault:
             output["fork_wiki_control_matched"] = True
+        if wrong_search:
+            output["wiki_search_control_matched"] = True
     if output["fork_issues"]:
         output["stage"] = "fork_issues_check"
         fault = output["control"] == "wrong-fork-issue"
@@ -320,7 +324,7 @@ def main():
     parser.add_argument("--reclaim-path", action="store_true", help="reuse the old path and fetch across two restarts")
     parser.add_argument("--reclaim-lfs", action="store_true", help="verify three cold LFS reads after path reuse and restart")
     parser.add_argument("--pending-ci", action="store_true", help="follow separate source and fork jobs")
-    parser.add_argument("--fork-wiki", action="store_true", help="compare source and fork Wiki image reads")
+    parser.add_argument("--fork-wiki", action="store_true", help="compare source and fork Wiki images and search hits")
     parser.add_argument("--fork-issues", action="store_true", help="check overlapping issue numbers in the fork")
     parser.add_argument("--event-pages", action="store_true", help="check push event pagination in both orders")
     parser.add_argument("--git-access", action="store_true", help="read each Git alias with the inherited roles")
@@ -329,7 +333,7 @@ def main():
         "--fault",
         choices=("none", "wrong-fork-lfs", "wrong-retained-fetch", "wrong-reclaimed-lfs",
                  "wrong-transfer-readback", "wrong-git-actor",
-                 "repeat-event-page", "wrong-fork-issue", "wrong-pending-job", "wrong-fork-image"),
+                 "repeat-event-page", "wrong-fork-issue", "wrong-pending-job", "wrong-fork-image", "wrong-wiki-search"),
         default="none",
     )
     args = parser.parse_args()
@@ -341,8 +345,8 @@ def main():
         parser.error("--fault wrong-retained-fetch requires --reclaim-path")
     if args.fault == "wrong-pending-job" and not args.pending_ci:
         parser.error("--fault wrong-pending-job requires --pending-ci")
-    if args.fault == "wrong-fork-image" and not args.fork_wiki:
-        parser.error("--fault wrong-fork-image requires --fork-wiki")
+    if args.fault in ("wrong-fork-image", "wrong-wiki-search") and not args.fork_wiki:
+        parser.error(f"--fault {args.fault} requires --fork-wiki")
     if args.fault == "wrong-fork-issue" and not args.fork_issues:
         parser.error("--fault wrong-fork-issue requires --fork-issues")
     if args.fault == "repeat-event-page" and not args.event_pages:
