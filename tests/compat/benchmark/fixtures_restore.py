@@ -12,6 +12,7 @@ import signal
 import stat
 import sys
 import tempfile
+from urllib.parse import quote
 
 import admin_local
 import fixtures
@@ -28,6 +29,10 @@ RESTORED = "fixture-on-restored-copy"
 
 class HistoricalReport(ValueError):
     """Earlier captures have no observation of an unavailable source."""
+
+
+class ProjectViewMismatch(ValueError):
+    """Only fixed fixture aliases and lookup kinds may reach stderr."""
 
 
 def owned_directory(path):
@@ -172,7 +177,8 @@ def seed(left, right, graph):
 
 def account_check(tenant):
     admin = tenant.request("admin", "GET", "/user")
-    ledger.require(admin.get("id") == tenant.origin.lease.admin_id and admin.get("is_admin") is True
+    ledger.require(fixtures.positive(admin.get("id")) and admin["id"] == tenant.origin.lease.admin_id
+                   and admin["id"] not in tenant.ids["users"].values() and admin.get("is_admin") is True
                    and admin.get("username") == "operator", "swapped operator")
     admins = admin_local.pg(tenant.origin.env, "SELECT api_id FROM accounts WHERE instance_admin")
     ledger.require(admins == str(tenant.origin.lease.admin_id).encode(), "unexpected administrator")
@@ -262,15 +268,36 @@ def topology(tenant, *, marker=None, history=None):
         repository(tenant, alias, detail, marker, history)
 
 
+def check_project_views(tenant, roles, *, recheck_ids):
+    """Admin and outsider never participate in the checkpoint grant changes."""
+    for role in ("admin", "outsider"):
+        for alias, plan in tenant.graph["projects"].items():
+            ident = tenant.ids["projects"][alias]
+            path = tenant.paths[alias]
+            routes = {"path": quote(path, safe="")}
+            if recheck_ids:
+                routes["id"] = str(ident)
+            for kind, key in routes.items():
+                status, row = access_read(tenant, role, "/projects/"+key)
+                if type(status) is not int or status != roles[role][alias]:
+                    raise ProjectViewMismatch(f"{role} {alias} status changed by {kind}")
+                if status == 200 and not (isinstance(row, dict) and fixtures.positive(row.get("id"))
+                                          and row["id"] == ident and row.get("path_with_namespace") == path
+                                          and row.get("visibility") == plan["visibility"]):
+                    raise ProjectViewMismatch(f"{role} {alias} wrong project by {kind}")
+
+
 def sample(tenant):
     account_check(tenant)
     topology(tenant)
     ledger.require(memberships(tenant) == expected_memberships(True, True), "wrong grants on sampled shard")
     reading = tenant.readback()
+    roles = tenant.project_access()
+    check_project_views(tenant, roles, recheck_ids=False)
     return dict(shard=tenant.graph["shard"], side=tenant.side, plan=fixtures.checksum(tenant.graph),
                 system=repeat.database(tenant.origin), aliases=fixtures.checksum(tenant.ids),
                 graph=repeat.summarize(tenant.graph, reading["issue_order"], reading["git"]),
-                roles=tenant.project_access())
+                roles=roles)
 
 
 def independent(tenants):
@@ -425,9 +452,10 @@ def role_access(tenant, role, iid, name):
     return dict(result, issue=issue_code, branch=branch_code, can_push=push)
 
 
-def observe(tenant, iid, name, *, history=None):
+def observe(tenant, iid, name, *, baseline_roles, history=None):
     account_check(tenant)
     topology(tenant, marker=name, history=history)
+    check_project_views(tenant, baseline_roles, recheck_ids=True)
     index = len(tenant.graph["issues"])-1
     ledger.require(tenant.graph["issues"][index] == name and tenant.issue_records[index][0] == iid,
                    "wrong marker issue")
@@ -468,7 +496,8 @@ def exercise(binary, seed_value, profile, binary_sha256, *, git_cycle=False):
     histories = {BRANCH: {}, RESTORED: {}}
 
     def record(phase, tenant, iid, marker):
-        observations[phase] = observe(tenant, iid, marker, history=histories[marker])
+        observations[phase] = observe(tenant, iid, marker, baseline_roles=before[TARGET]["roles"],
+                                      history=histories[marker])
         expected = transitions(before[TARGET]["system"], restored_system)[phase]
         ledger.require(ledger.encode(observations[phase]) == ledger.encode(expected),
                        "unexpected checkpoint access before Git cycle")
@@ -597,6 +626,9 @@ def main():
         return int(bool(result["differences"]))
     except HistoricalReport as exc:
         print("F04 historical report,", exc, file=sys.stderr)
+        return 2
+    except ProjectViewMismatch as exc:
+        print("F04 restore blocked", exc, file=sys.stderr)
         return 2
     except (Exception, KeyboardInterrupt) as exc:
         print("F04 restore blocked", type(exc).__name__, file=sys.stderr)

@@ -512,6 +512,20 @@ The personal project must still be a finished fork of the private team
 project, and the source's fork list must contain exactly that project.
 Identical Git contents alone cannot establish these links.
 
+The administrator and outsider keep their original grants throughout the
+reset. Each shard sample checks their four numeric project reads against
+the same projects addressed by URL-encoded full path. In all six access
+phases, repeat both lookups against the target's pre-mutation statuses
+before any Git probes. A transient change blocks the run even if a later
+restart would undo it. A successful lookup must identify the original
+project, path and visibility. The administrator's user ID must be a
+positive integer distinct from every fixture user ID.
+
+These live checks distinguish a change during recovery from a difference
+already present at setup. A consistent administrator denial still counts
+as a difference against the access matrix. The report retains the numeric
+statuses. Replay cannot repeat the extra lookups.
+
 Only the private team project may contain issues. At each sample and
 access phase, the owner lists issues in the public project, the internal
 project and the personal fork with `scope=all&state=all&per_page=1`.

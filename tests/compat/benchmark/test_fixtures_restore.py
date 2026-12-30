@@ -150,6 +150,17 @@ class Restore(unittest.TestCase):
             with self.assertRaises(ValueError):
                 restore.account_check(tenant)
 
+    def test_operator_requires_a_distinct_positive_integer_identity(self):
+        tenant = Mock(origin=SimpleNamespace(lease=SimpleNamespace(admin_id=1), env={}),
+                      graph=dict(users=dict(reporter="user")))
+        for uid, reporter in ((True, 28), (1.0, 28), (1, 1)):
+            tenant.ids = dict(users=dict(reporter=reporter))
+            tenant.request.side_effect = [dict(username="operator", is_admin=True, id=uid),
+                                          dict(username="user", id=reporter)]
+            with (self.subTest(uid=uid, reporter=reporter), patch.object(restore.admin_local, "pg", return_value=b"1"),
+                  self.assertRaisesRegex(ValueError, "swapped operator")):
+                restore.account_check(tenant)
+
     def test_cross_shard_substitution_before_restore(self):
         samples = self.samples()
         original = samples["0.candidate"]
@@ -598,15 +609,70 @@ class Restore(unittest.TestCase):
         self.assertIsNone(tenant.window)
         return tenant, [marker, *reversed(rows)]
 
-    def observe_restart(self, tenant, rows, *, detail=None, inventory=None, grants=None, history=None):
+    def project_views(self, tenant, roles):
+        replies = self.inventory(tenant)
+        views = {}
+        for role in ("admin", "outsider"):
+            for alias, ident in tenant.ids["projects"].items():
+                status = roles[role][alias]
+                numeric = f"/projects/{ident}"
+                encoded = "/projects/"+tenant.paths[alias].replace("/", "%2F")
+                row = replies[numeric] if status == 200 else dict(message="404 Project Not Found")
+                views[role, numeric] = views[role, encoded] = (status, row)
+        return views
+
+    def test_sample_cross_checks_paths_and_preserves_every_admin_difference(self):
+        tenant, _ = self.seeded()
+        roles = deepcopy(tenant.graph["roles"])
+        roles["admin"].update(private=404, personal=404)
+        views = self.project_views(tenant, roles)
+        replies = self.inventory(tenant) | self.grants(tenant)
+        with (patch.object(restore, "account_check"), patch.object(restore.repeat, "database", return_value="b"*64),
+              patch.object(tenant, "request", side_effect=lambda role, method, path, **kw: replies[path]),
+              patch.object(tenant, "readback", return_value=dict(issue_order=[0], git={})),
+              patch.object(tenant, "project_access", return_value=deepcopy(roles)),
+              patch.object(tenant, "_exchange", side_effect=lambda role, method, path: views[role, path]) as read):
+            self.assertEqual(restore.sample(tenant)["roles"], roles)
+            self.assertCountEqual([c.args for c in read.call_args_list],
+                                  [(role, "GET", path) for role, path in views if "%2F" in path])
+            views["admin", "/projects/"+tenant.paths["private"].replace("/", "%2F")] = (200, replies["/projects/10"])
+            with self.assertRaisesRegex(restore.ProjectViewMismatch, "admin private status changed by path"):
+                restore.sample(tenant)
+
+    def test_role_views_reject_retyped_or_misbound_rows_and_malformed_denials(self):
+        tenant, _ = self.seeded()
+        roles = tenant.graph["roles"]
+        views = self.project_views(tenant, roles)
+        project = views["admin", "/projects/10"][1]
+        with patch.object(tenant, "_exchange", side_effect=lambda role, method, path: views[role, path]):
+            for row in (None, dict(project, id=10.0), dict(project, path_with_namespace=tenant.paths["personal"]),
+                        dict(project, visibility="internal")):
+                views["admin", "/projects/10"] = (200, row)
+                with self.subTest(row=row), self.assertRaisesRegex(restore.ProjectViewMismatch, "wrong project by id"):
+                    restore.check_project_views(tenant, roles, recheck_ids=True)
+            views["admin", "/projects/10"] = (200, project)
+            views["outsider", "/projects/13"] = (404, project)
+            with self.assertRaisesRegex(ValueError, "hidden resource"):
+                restore.check_project_views(tenant, roles, recheck_ids=True)
+
+    def observe_restart(self, tenant, rows, *, detail=None, inventory=None, grants=None, history=None, drift=None):
         lease = fixtures.Lease("restarted", 1, "owner", "db", "repos")
         tenant.origin = fixtures.Origin(lease, lambda: lease, "admin")
+        tenant.tokens["outsider"] = "outsider"
+        baseline = tenant.graph["roles"]
+        views = self.project_views(tenant, baseline)
+        if drift:
+            views.update(drift)
         marker = rows[0]
         replies = self.inventory(tenant) if inventory is None else inventory
         active = marker["title"] == restore.RESTORED
         replies = replies | (self.grants(tenant, active, active) if grants is None else grants)
 
         def respond(origin, token, method, path, body):
+            if token in ("admin", "outsider"):
+                self.assertEqual((origin, method), ("restarted", "GET"))
+                status, project = views[token, path]
+                return status, {}, project
             self.assertEqual((origin, token, method), ("restarted", "owner", "GET"))
             if path in replies:
                 return 200, {}, replies[path]
@@ -625,8 +691,23 @@ class Restore(unittest.TestCase):
         with (patch.object(restore, "account_check"), patch.object(restore.repeat, "database"),
               patch.object(restore, "role_access"),
               patch.object(fixtures.client, "request", side_effect=respond) as request):
-            restore.observe(tenant, marker["iid"], marker["title"], history=history)
+            restore.observe(tenant, marker["iid"], marker["title"], baseline_roles=baseline, history=history)
+            self.assertCountEqual([(call.args[1], call.args[3]) for call in request.call_args_list
+                                   if call.args[1] != "owner"], views)
             return [call.args[3] for call in request.call_args_list]
+
+    def test_restarts_block_transient_admin_and_outsider_changes_on_either_route(self):
+        original, rows = self.seeded()
+        for name in (restore.BRANCH, restore.RESTORED):
+            tenant, issues = self.write(original, rows, name)
+            for role, alias in (("admin", "private"), ("outsider", "personal")):
+                ident = tenant.ids["projects"][alias]
+                project = self.inventory(tenant)[f"/projects/{ident}"]
+                drift = (404, dict(message="hidden")) if role == "admin" else (200, project)
+                for key in (str(ident), tenant.paths[alias].replace("/", "%2F")):
+                    with (self.subTest(name=name, role=role, key=key),
+                          self.assertRaisesRegex(restore.ProjectViewMismatch, f"{role} {alias} status changed")):
+                        self.observe_restart(tenant, issues, drift={(role, "/projects/"+key): drift})
 
     def test_restored_and_source_markers_keep_independent_issue_pages_on_restart(self):
         original, rows = self.seeded("populated")
