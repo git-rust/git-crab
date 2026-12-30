@@ -155,12 +155,12 @@ def validate_pair(origins):
     require(origins[0].admin != origins[1].admin, "shared credential")
 
 
-def parse_time(raw):
-    require(isinstance(raw, str), "missing creation time")
+def parse_time(raw, field="creation"):
+    require(isinstance(raw, str), f"missing {field} time")
     try:
         value = datetime.fromisoformat(raw)
     except ValueError:
-        raise FixtureError("invalid creation time") from None
+        raise FixtureError(f"invalid {field} time") from None
     require(value.utcoffset() is not None, "missing time zone")
     return value
 
@@ -330,19 +330,20 @@ class Tenant:
                 and positive(row.get("project_id")) and row["project_id"] == self.ids["projects"]["private"]
                 and isinstance(row.get("author"), dict) and positive(row["author"].get("id"))
                 and row["author"]["id"] == self.ids["users"]["owner"], "wrong issue")
-        return row["iid"], parse_time(row.get("created_at"))
+        return row["iid"], parse_time(row.get("created_at")), parse_time(row.get("updated_at"), "update")
 
     def issues(self):
         seen = set()
         for index, title in enumerate(self.graph["issues"]):
             data = self.request("owner", "POST", self.project+"/issues", {"title": title}, status=201)
             self.assign("issues", index, data)
-            iid, created = self.issue_record(index, data)
+            iid, created, updated = self.issue_record(index, data)
             require(iid not in seen, "repeated issue IID")
             earliest, latest = self.creation_window()
             require(earliest <= created <= latest, "clock outside issue creation window")
+            require(created <= updated <= latest, "issue update time outside creation window")
             seen.add(iid)
-            self.issue_records[index] = iid, created
+            self.issue_records[index] = iid, created, updated
 
     def issue_readback(self):
         remaining = {ident: index for index, ident in self.ids["issues"].items()}
@@ -357,7 +358,7 @@ class Tenant:
                 require(index is not None, "wrong issue")
                 expected = self.issue_records[index]
                 require(self.issue_record(index, row) == expected, "changed issue in list")
-                iid, created = expected
+                iid, created, _ = expected
                 require(previous is None or created <= previous, "wrong issue order")
                 previous = created
                 detail = self.request("owner", "GET", f"{self.project}/issues/{iid}")
