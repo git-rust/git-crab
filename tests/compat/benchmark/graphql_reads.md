@@ -79,6 +79,8 @@ evidence. All six required legs remain blocked.
 
 ## Propose mappings for the read cases
 
+For a separate set of nine `currentUser` documents, see the [viewer replay](graphql_viewer.md).
+
 [graphql_review.py](graphql_review.py) replays the original T03 receipt,
 revalidates the documents and the candidate responses, and builds a private
 supplement for the F01 scope. Use the same clean checkout and inputs as
