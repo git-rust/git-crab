@@ -164,6 +164,8 @@ def publication_control(observer, label, journey):
         role = c.DEV if name in ("upload", "baseline", *pub.REJECT) else c.OWNER
         summary["steps"].append(dict(selector="publish."+phase+"."+name, role=role, owner="W08" if package else "W09",
                                      route=pub.GENERIC if package else pub.RELEASES, status=status))
+        if name in pub.BINDINGS:
+            summary["steps"][-1]["binding"] = True
     target = pub.BASELINE if observer.fault == "wrong-asset" else pub.BINARY
     files = {pub.BASELINE: compare.lab.git.MAIN, pub.BINARY: compare.lab.ARTIFACT}
     observer.publication = SimpleNamespace(target=target, files=files, summary=summary)
@@ -259,6 +261,15 @@ class ReleaseContrast(unittest.TestCase):
                 if row["selector"].endswith(".asset"):
                     row["owner"] = "W08"
         self.assertEqual(self.experiment(wrong_both)["outcome"], "blocked")
+
+    def test_equal_timelines_without_an_owner_binding_cannot_pass(self):
+        def drop_binding(side):
+            for row in side.get("publication", {}).get("steps", []):
+                if row["selector"] == "publish.revoked.release_detail":
+                    row.pop("binding")
+        report = self.experiment(drop_binding)
+        self.assertEqual(report["failure"], dict(owner="W09", step="missing_release_binding"))
+        self.assertFalse(report.get("control_matched"))
 
     def test_early_failure_with_right_name_cannot_satisfy_the_control(self):
         with patch.object(compare, "experiment", side_effect=c.Handoff("W09", "release_to_package")):

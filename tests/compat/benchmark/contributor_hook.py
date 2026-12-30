@@ -77,7 +77,9 @@ def start(fault, *, publication=False, mail=False, oci=False, ci=False):
     registry.requested(oci, oci, publication, fault)
     if mail and not publication or fault == "wrong-mail" and not mail:
         raise ValueError("mail requires publication")
-    if fault not in ("none", "wrong-issue", "wrong-mail") and not (publication and fault in ("wrong-file", "wrong-oci", "wrong-ci")):
+    if fault not in ("none", "wrong-issue", "wrong-mail") and not (
+        publication and fault in ("wrong-file", "wrong-oci", "wrong-ci", "busy-release")
+    ):
         raise ValueError("unapproved callback control")
     result = c.start("none")
     result.update(mode="composed_contributor_hook", outcome="blocked",
@@ -136,7 +138,8 @@ class Observer:
         self.mail = mail
         self.report, self.sink, self.counts = report, sink, counts
         self.durable = []
-        self.publisher = publish.Observer("none") if "delivered" in report else None
+        fault = "busy-release" if report.get("fault") == "busy-release" else "none"
+        self.publisher = publish.Observer(fault) if "delivered" in report else None
 
     def request(self, kind, *, name=None, actor=c.OWNER, data=None, status=200, **ids):
         method, path = ROUTES[kind].split()
@@ -409,7 +412,7 @@ def main():
     parser.add_argument("--distribution", type=Path)
     parser.add_argument("--skopeo", type=Path)
     parser.add_argument("--fault", choices=("none", "wrong-issue", "wrong-file", "wrong-mail", "wrong-oci", "wrong-ci",
-                                            "wrong-graphql", "wrong-retained-file", "wrong-commit"),
+                                            "wrong-graphql", "wrong-retained-file", "wrong-commit", "busy-release"),
                         default="none")
     args = parser.parse_args()
     try:
@@ -438,8 +441,8 @@ def main():
         parser.error("use --publication with --mail and --fault wrong-mail")
     if args.protocol_ci and not args.publication or args.fault == "wrong-ci" and not args.protocol_ci:
         parser.error("use --publication with --protocol-ci and --fault wrong-ci")
-    if args.fault == "wrong-file" and not args.publication:
-        parser.error("use --publication with --fault wrong-file")
+    if args.fault in ("wrong-file", "busy-release") and not args.publication:
+        parser.error("use --publication with --fault "+args.fault)
     if (args.out.resolve().is_relative_to(ledger.ROOT) or args.out.resolve().is_relative_to(args.ce_source.resolve())
             or args.out.exists() or args.out.is_symlink()
             or any(name in os.environ for name in ("BASE_URL", "DATABASE_URL", "FORGE_REPOS"))):
