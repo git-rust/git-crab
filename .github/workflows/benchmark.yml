@@ -38,6 +38,7 @@ jobs:
         run: |
           python3 -B -m unittest discover -s tools/vultr
           shellcheck -S warning -x -P . tools/vultr/*.sh
+          bash tools/vultr/terraform.sh test
       - name: Check the requested workload and billing consent
         if: github.event_name == 'workflow_dispatch'
         env:
@@ -91,15 +92,9 @@ jobs:
           cargo test --locked --release --example e7 --example e8 --example e8_ci
           (cd "$server" && cargo build --locked --release --bin forge-server)
           sha256sum target/release/forge-server | tee "$RUNNER_TEMP/candidate.sha256"
-      - name: Prepare local state and one-use SSH keys
-        run: |
-          umask 077
-          mkdir -m 700 "$RUNNER_TEMP/vultr"
-          cd "$RUNNER_TEMP/vultr"
-          ssh-keygen -q -t ed25519 -N '' -C gc-client -f client
-          ssh-keygen -q -t ed25519 -N '' -C gc-host -f host
-          curl -q -4fsS --max-time 15 --retry 2 https://checkip.amazonaws.com/ > runner-ip
-      - name: Create the disposable lab
+      - name: Initialize Terraform and prepare one-use SSH keys
+        run: bash tools/vultr/terraform.sh prepare
+      - name: Verify price and apply the Vultr lab with Terraform
         id: provision
         timeout-minutes: 10
         env:
@@ -109,8 +104,8 @@ jobs:
       - name: Run isolated checks and collect numeric results
         timeout-minutes: 235
         run: bash tools/vultr/remote.sh
-      - name: Destroy the VM and firewall and verify deletion by run and attempt
-        if: always() && steps.provision.outcome != 'skipped'
+      - name: Destroy the lab with Terraform and verify absence by run and attempt
+        if: always() && steps.provision.outcome != 'skipped' && steps.provision.outcome != ''
         timeout-minutes: 8
         env:
           VULTR_API_KEY: ${{ secrets.VULTR_API_KEY }}

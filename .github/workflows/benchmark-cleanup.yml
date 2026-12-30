@@ -4,6 +4,13 @@ on:
   schedule:
     - cron: '17,47 * * * *'
   workflow_dispatch:
+    inputs:
+      run_id:
+        description: Completed benchmark run ID (leave both fields blank for expired labs)
+        type: string
+      attempt:
+        description: Exact attempt number for that run
+        type: string
   workflow_run:
     workflows: ['Vultr CE benchmark']
     types: [completed]
@@ -11,6 +18,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   sweep:
@@ -24,23 +32,31 @@ jobs:
     environment: benchmark
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    env:
+      FINISHED_ID: ${{ github.event.workflow_run.id || inputs.run_id }}
+      FINISHED_ATTEMPT: ${{ github.event.workflow_run.run_attempt || inputs.attempt }}
     steps:
       - name: Read cleanup code only from the default branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+      - name: Verify the selected benchmark attempt has ended
+        if: github.event_name == 'workflow_dispatch' && (inputs.run_id != '' || inputs.attempt != '')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/vultr/check-attempt.sh
+      - name: Initialize Terraform for recovery without the original state
+        run: bash tools/vultr/terraform.sh recovery
       - name: Retry interrupted teardown or remove expired labs
         env:
           VULTR_API_KEY: ${{ secrets.VULTR_API_KEY }}
-          FINISHED_ID: ${{ github.event.workflow_run.id }}
-          FINISHED_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
         run: |
           if [[ -z "$VULTR_API_KEY" && "$GITHUB_EVENT_NAME" == schedule ]]; then
             echo 'Vultr cleanup is inactive until VULTR_API_KEY is configured.'
             exit 0
           fi
-          if [[ "$GITHUB_EVENT_NAME" == workflow_run ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == workflow_run || -n "$FINISHED_ID" || -n "$FINISHED_ATTEMPT" ]]; then
             python3 -B tools/vultr/cleanup.py --run "$FINISHED_ID" --attempt "$FINISHED_ATTEMPT"
           else
             python3 -B tools/vultr/cleanup.py --expired

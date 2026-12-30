@@ -1,129 +1,138 @@
-"""Remove one Vultr benchmark attempt or labs at least six hours old."""
-from collections import defaultdict
+"""Reconcile one ended attempt or expired labs, including interrupted applies."""
 from datetime import datetime
+import json
 import os
 import re
 import sys
 import time
-from typing import NamedTuple
 
-from lab import ATTEMPT, RUN, TAGS, Temporary, inventory, request, resource_id, retry, run_name
+from lab import GROUP, NAME, RULE, TAGS, VM, LabError, inventory, run_name, terraform, workspace
 
-
-NAME = re.compile(f"gitcrab-e8-{RUN}-{ATTEMPT}")
 TTL = 6 * 3600
+UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 
 
-class Resource(NamedTuple):
-    id: str
-    name: str
-    created: datetime
-    firewall_id: str | None = None
-
-
-def identity(kind, item):
-    ident = resource_id(item["id"])
-    created = datetime.fromisoformat(item["date_created"])
-    if created.tzinfo is None:
-        raise ValueError("missing timezone")
-    if kind == "instances":
-        tags = item["tags"]
-        if len(ident) != 36 or not isinstance(tags, list) or sorted(tags) != sorted(TAGS):
-            raise ValueError("unexpected instance")
-        return Resource(ident, item["label"], created, item["firewall_group_id"])
-    if type(item["instance_count"]) is not int or item["instance_count"] < 0:
-        raise ValueError("invalid attachment count")
-    return Resource(ident, item["description"], created)
-
-
-def candidates(selection, cutoff):
+def candidates(selection, cutoff, original=None):
     groups = {}
-    attached = defaultdict(list)
-    # Vultr can delete a firewall even while it protects unrelated instances.
-    # Collect all references, including instances outside the requested run.
-    for kind, field in (("instances", "label"), ("firewalls", "description")):
-        seen = set()
-        for item in inventory(kind):
-            name = item[field]
-            if kind == "instances" and item.get("firewall_group_id"):
-                attached[item["firewall_group_id"]].append(item["id"])
+    attached = {}
+    for kind, field, address in (("instances", "label", VM), ("firewall_groups", "description", GROUP)):
+        for row in inventory(kind):
+            name = row[field]
+            if original and address in original and row["id"] == original[address]["id"] and name != selection:
+                raise LabError(f"{selection} resource was renamed during cleanup")
+            if address == VM and row["firewall_group_id"]:
+                attached.setdefault(row["firewall_group_id"], []).append(row["id"])
             if not NAME.fullmatch(name) or (selection is not None and name != selection):
                 continue
             group = groups.setdefault(name, {})
-            if kind in group or item["id"] in seen:
-                raise ValueError("ambiguous resource")
-            seen.add(item["id"])
-            group[kind] = identity(kind, item)
+            if address in group:
+                raise LabError(f"{name} has ambiguous resources")
+            if address == VM:
+                if (not re.fullmatch(UUID, row["id"]) or not isinstance(row["tags"], list)
+                        or sorted(row["tags"]) != sorted(TAGS)):
+                    raise LabError(f"{name} has unexpected VM identity")
+            elif not re.fullmatch(f"{UUID}|[0-9a-f]{{8}}", row["id"]):
+                raise LabError(f"{name} has unexpected firewall ID")
+            created = datetime.fromisoformat(row["date_created"])
+            if created.tzinfo is None:
+                raise LabError(f"{name} has no creation time zone")
+            group[address] = row
 
-    for group in groups.values():
-        instance = group.get("instances")
-        firewall = group.get("firewalls")
-        if instance and instance.firewall_id != (firewall.id if firewall else ""):
-            raise ValueError("unexpected firewall")
-        if firewall and attached[firewall.id] != ([instance.id] if instance else []):
-            raise ValueError("unexpected attachment")
-        if cutoff is None or all(item.created.timestamp() <= cutoff for item in group.values()):
-            yield group
+    for name, group in groups.items():
+        vm = group.get(VM)
+        fw = group.get(GROUP)
+        if vm and vm["firewall_group_id"] != (fw["id"] if fw else ""):
+            raise LabError(f"{name} has an unexpected firewall")
+        if fw:
+            if attached.get(fw["id"], []) != ([vm["id"]] if vm else []):
+                raise LabError(f"{name} firewall referenced by another instance")
+            if type(fw["instance_count"]) is not int or fw["instance_count"] < 0:
+                raise LabError(f"{name} has an invalid attachment count")
+        if cutoff is None or all(datetime.fromisoformat(r["date_created"]).timestamp() <= cutoff
+                                 for r in group.values()):
+            yield name, group
 
 
-def remove(kind, expected):
-    path = f"{kind}/{expected.id}"
-    sent = False
+def state(work):
+    data = json.loads(terraform(work, "show", "-json"))
+    resources = data.get("values", {}).get("root_module", {}).get("resources", [])
+    return {r["address"]: r["values"] for r in resources}
 
-    def confirmed():
-        nonlocal sent
-        if kind == "firewalls" and not sent:
-            if any(vm["firewall_group_id"] == expected.id for vm in inventory("instances")):
-                raise Temporary
-        data = request("GET", path)
-        if data is None:
-            return
-        current = data["instance" if kind == "instances" else "firewall_group"]
-        if identity(kind, current) != expected:
-            raise ValueError("resource changed")
-        if not sent and (kind == "instances" or current["instance_count"] == 0):
-            request("DELETE", path)
-            sent = True
-        raise Temporary
 
-    retry(confirmed)
+def identity(group):
+    return {address: (r["id"], r["date_created"]) for address, r in group.items()}
+
+
+def wait_for(work, expected, original):
+    for delay in (0, 1, 2, 4, 8, 8, 8, 8):
+        if delay:
+            time.sleep(delay)
+        current = dict(candidates(work.name, None, original)).get(work.name, {})
+        if identity(current) == identity(expected):
+            if GROUP not in current or current[GROUP]["instance_count"] == int(VM in expected):
+                return
+    raise LabError(f"{work.name} could not confirm resource identity, detachment or deletion")
+
+
+def remove(name, group):
+    work = workspace(name)
+    pending = group.copy()
+    for address in (VM, GROUP):
+        if address not in pending:
+            continue
+        target = pending[address]["id"]
+        tracked = state(work)
+        if address not in tracked:
+            # After runner loss the detached group owns any remaining rules.
+            # Importing just the group also handles a failed rule creation.
+            print(f"{name} importing {address}", flush=True)
+            terraform(work, "import", "-input=false", "-no-color", address, target)
+            tracked = state(work)
+        if tracked.get(address, {}).get("id") != target or tracked.keys() - {VM, GROUP, RULE}:
+            raise LabError(f"{name} Terraform state does not match the attempt")
+        if address == GROUP:
+            if VM in tracked or (RULE in tracked and tracked[RULE]["firewall_group_id"] != target):
+                raise LabError(f"{name} refusing to remove unrelated Terraform resources")
+        wait_for(work, pending, group)
+        print(f"{name} destroying {address}", flush=True)
+        args = [f"-target={VM}"] if address == VM else []
+        terraform(work, "destroy", "-input=false", "-no-color", "-auto-approve", "-refresh=false", *args)
+        del pending[address]
+        wait_for(work, pending, group)
 
 
 def clean(selection, cutoff):
-    failed = False
-    checked = 0
-    for group in candidates(selection, cutoff):
+    failures = 0
+    for name, group in candidates(selection, cutoff):
         try:
-            for kind, item in group.items():
-                remove(kind, item)
-                checked += 1
-        except (ValueError, KeyError, TypeError):
-            failed = True
-    if failed or any(candidates(selection, cutoff)):
-        raise ValueError("resources remain")
-    return checked
+            remove(name, group)
+        except LabError as error:
+            print(f"{name} cleanup failed — {error}", file=sys.stderr)
+            failures += 1
+    if failures or any(candidates(selection, cutoff)):
+        raise LabError("Vultr cleanup incomplete. Check the named lab in the console.")
+    print(f"Verified absence of VM and firewall for {selection or 'expired labs'}")
 
 
 def main(args):
-    if list(args) == ["--expired"]:
-        selection = None
-        cutoff = time.time() - TTL
-    elif (len(args) == 4 and list(args[::2]) == ["--run", "--attempt"]
-          and re.fullmatch(RUN, args[1]) and re.fullmatch(ATTEMPT, args[3])):
-        selection = run_name(args[1], args[3])
-        cutoff = None
-    else:
-        print("Use --expired or --run RUNID --attempt ATTEMPT", file=sys.stderr)
-        return 2
+    os.umask(0o077)
     if not os.environ.get("VULTR_API_KEY", "").strip():
         print("VULTR_API_KEY is required", file=sys.stderr)
         return 2
     try:
-        checked = clean(selection, cutoff)
-    except (ValueError, KeyError, TypeError, OverflowError):
-        print("Cleanup incomplete. Check the Vultr account.", file=sys.stderr)
+        if list(args) == ["--expired"]:
+            clean(None, time.time() - TTL)
+        elif len(args) == 4 and list(args[::2]) == ["--run", "--attempt"]:
+            clean(run_name(args[1], args[3]), None)
+        else:
+            print("Use --expired or --run RUNID --attempt ATTEMPT", file=sys.stderr)
+            return 2
+    except LabError as error:
+        print(error, file=sys.stderr)
         return 1
-    print(f"Confirmed removal or absence of {checked} resources")
+    except (ValueError, KeyError, TypeError, OSError, OverflowError) as error:
+        print(f"Invalid Vultr inventory or Terraform state ({type(error).__name__})", file=sys.stderr)
+        return 1
     return 0
 
 

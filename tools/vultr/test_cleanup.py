@@ -1,235 +1,190 @@
-"""Exercise cleanup against an in-memory Vultr account."""
-import io
-import os
-import unittest
+"""Rehearse Terraform recovery with an isolated state and a synthetic CLI inventory."""
 from contextlib import redirect_stderr, redirect_stdout
 from copy import deepcopy
+import io
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
 from unittest.mock import patch
 
 import cleanup
+from lab import GROUP, RULE, TAGS, VM, LabError
 
-
+NAME = "gitcrab-e8-52554870142-2"
+EXACT = ["--run", "52554870142", "--attempt", "2"]
 NOW = 1_800_000_000
-EXACT = ["--run", "123", "--attempt", "2"]
-NAME = "gitcrab-e8-123-2"
-INSTANCE = "0a0953c6-b056-4f82-b125-29eaf4aeb73b"
+CREATED = "2027-01-15T02:00:00Z"
 FIREWALL = "cc9c1263-5a84-4ecf-a272-28e6c8b8d674"
-VM = f"instances/{INSTANCE}"
-FW = f"firewalls/{FIREWALL}"
+INSTANCE = "0a0953c6-b056-4f82-b125-29eaf4aeb73b"
 
 
-def account():
-    return {
-        "instances": [dict(id=INSTANCE, label=NAME, firewall_group_id=FIREWALL,
-                           tags=["git-rust-git-crab", "gitcrab-e8"],
-                           date_created="2027-01-15T02:00:00Z")],
-        "firewalls": [dict(id=FIREWALL, description=NAME, instance_count=1,
-                           date_created="2027-01-15T02:00:00+00:00")],
-    }
-
-
-class Cleanup(unittest.TestCase):
+class Recovery(unittest.TestCase):
     def setUp(self):
-        self.items = account()
-        self.calls = []
-        self.responses = {}
-        self.enterContext(patch.object(cleanup, "inventory", side_effect=self.inventory))
-        self.enterContext(patch.object(cleanup, "request", side_effect=self.request))
+        temp = self.enterContext(tempfile.TemporaryDirectory())
+        self.base = Path(temp) / "vultr"
+        self.base.mkdir()
+        self.enterContext(patch.dict(os.environ, RUNNER_TEMP=temp, VULTR_API_KEY="synthetic-key"))
         self.enterContext(patch("time.sleep"))
         self.enterContext(patch("time.time", return_value=NOW))
-        self.enterContext(patch.dict(os.environ, {"VULTR_API_KEY": "private-token"}))
+        self.enterContext(patch.object(cleanup, "inventory", side_effect=self.inventory))
+        self.enterContext(patch.object(cleanup, "terraform", side_effect=self.terraform))
+        self.firewall = dict(id=FIREWALL, description=NAME, date_created=CREATED, instance_count=0, rule_count=1)
+        self.groups = [self.firewall]
+        self.instances = []
+        self.tracked = {}
+        self.actions = []
+
+    def add_vm(self):
+        self.firewall["instance_count"] = 1
+        self.instances.append(dict(id=INSTANCE, label=NAME, tags=list(reversed(TAGS)),
+                                   date_created=CREATED, firewall_group_id=FIREWALL))
 
     def inventory(self, kind):
-        self.calls.append(("LIST", kind))
-        yield from deepcopy(self.items[kind])
+        return deepcopy({"instances": self.instances, "firewall_groups": self.groups}[kind])
 
-    def request(self, method, path):
-        call = method, path
-        self.calls.append(call)
-        responses = self.responses.get(call)
-        if responses:
-            result = responses.pop(0)
-            if isinstance(result, Exception):
-                raise result
-            return result
-        kind, ident = path.split("/")
-        rows = self.items[kind]
-        item = next((row for row in rows if row["id"] == ident), None)
-        if item is None:
-            return None
-        if method == "GET":
-            return {"instance" if kind == "instances" else "firewall_group": deepcopy(item)}
-        self.assertEqual(method, "DELETE")
-        rows.remove(item)
-        if kind == "instances":
-            for firewall in self.items["firewalls"]:
-                if firewall["id"] == item["firewall_group_id"]:
-                    firewall["instance_count"] -= 1
+    def terraform(self, work, command, *args):
+        self.assertEqual(work, self.base / NAME)
+        settings = json.loads((work / "lab.auto.tfvars.json").read_text())
+        self.assertFalse(settings["confirmed"])
+        self.assertEqual(settings["host_private"], "")
+        if command == "show":
+            rows = [{"address": k, "values": v} for k, v in self.tracked.items()]
+            return json.dumps({"values": {"root_module": {"resources": rows}}})
+        if command == "import":
+            address, ident = args[-2:]
+            self.actions.append(("import", address, ident))
+            self.tracked[address] = {"id": ident}
+            return ""
+        self.assertEqual(command, "destroy")
+        self.assertIn("-refresh=false", args)
+        if f"-target={VM}" in args:
+            self.actions.append(("destroy", VM))
+            del self.tracked[VM]
+            self.instances.clear()
+            self.firewall["instance_count"] = 0
         else:
-            self.assertEqual(item["instance_count"], 0)
-        return None
+            self.assertFalse(self.instances)
+            self.assertEqual(self.firewall["instance_count"], 0)
+            self.actions.append(("destroy", GROUP))
+            self.groups.remove(self.firewall)
+            self.tracked.clear()
+        return ""
 
-    def check(self, args=("--expired",), status=0):
-        self.calls.clear()
+    def check(self, args=EXACT, *, ok=True):
+        self.actions.clear()
         output = io.StringIO()
         with redirect_stdout(output), redirect_stderr(output):
             result = cleanup.main(args)
-        self.assertEqual(result, status, output.getvalue())
-        for value in ("private-token", "private-response", "192.0.2.1"):
-            self.assertNotIn(value, output.getvalue())
-        return [path for method, path in self.calls if method == "DELETE"]
+        self.assertEqual(result == 0, ok, output.getvalue())
+        self.assertNotIn("synthetic-key", output.getvalue())
+        return self.actions.copy()
 
-    def test_expired_order_confirmation_and_idempotence(self):
-        self.assertEqual(self.check(), [VM, FW])
-        self.assertEqual(self.calls, [
-            ("LIST", "instances"), ("LIST", "firewalls"),
-            ("GET", VM), ("DELETE", VM), ("GET", VM),
-            ("LIST", "instances"), ("GET", FW), ("DELETE", FW), ("GET", FW),
-            ("LIST", "instances"), ("LIST", "firewalls"),
+    def test_run_5_attempt_2_orphan_with_one_rule_and_no_instances(self):
+        self.groups.append(dict(self.firewall, description="gitcrab-e8-52554870142-1", id="1234abcd"))
+        self.assertEqual(self.check(), [("import", GROUP, FIREWALL), ("destroy", GROUP)])
+        self.assertEqual(self.groups[0]["description"], "gitcrab-e8-52554870142-1")
+        self.assertEqual(self.check(), [])
+
+    def test_partial_apply_in_local_state(self):
+        self.tracked = {GROUP: {"id": FIREWALL}, RULE: {"id": "1", "firewall_group_id": FIREWALL}}
+        self.assertEqual(self.check(), [("destroy", GROUP)])
+
+    def test_fresh_runner_recovers_instance_first(self):
+        self.add_vm()
+        self.assertEqual(self.check(), [
+            ("import", VM, INSTANCE), ("destroy", VM),
+            ("import", GROUP, FIREWALL), ("destroy", GROUP),
         ])
         self.assertEqual(self.check(), [])
 
-    def test_only_exact_attempt_including_partial_creation(self):
-        self.items["instances"].clear()
-        group = self.items["firewalls"][0]
-        group.update(instance_count=0, date_created="2027-01-15T07:00:00Z")
-        self.items["firewalls"].extend([
-            dict(group, description="gitcrab-e8-123-3", id="a1b2c3d4"),
-            dict(group, description="gitcrab-e8-124-2", id="a1b2c3d5"),
-        ])
-        self.assertEqual(self.check(), [])
-        self.assertEqual(self.check(EXACT), [FW])
+    def test_state_survived_only_firewall_creation(self):
+        self.add_vm()
+        self.tracked[GROUP] = {"id": FIREWALL}
+        self.assertEqual(self.check(), [("import", VM, INSTANCE), ("destroy", VM), ("destroy", GROUP)])
 
-    def test_partial_labs(self):
-        self.items["instances"].clear()
-        self.items["firewalls"][0].update(id="a1b2c3d4", instance_count=0)
-        self.assertEqual(self.check(), ["firewalls/a1b2c3d4"])
-        self.items["instances"] = [dict(account()["instances"][0], firewall_group_id="")]
-        self.assertEqual(self.check(), [VM])
+    def test_attached_or_ambiguous_group_is_never_destroyed(self):
+        for count in (1, -1, "0", False, None):
+            self.firewall["instance_count"] = count
+            self.assertNotIn(("destroy", GROUP), self.check(ok=False))
+        self.firewall["instance_count"] = 0
+        self.groups.append(dict(self.firewall, id="aabbccdd"))
+        self.assertEqual(self.check(ok=False), [])
 
-    def test_both_resources_must_be_six_hours_old(self):
-        for kind in self.items:
-            with self.subTest(kind=kind):
-                self.items = account()
-                self.items[kind][0]["date_created"] = "2027-01-15T03:00:01+01:00"
-                self.assertEqual(self.check(), [])
-                self.assertEqual(self.check(EXACT), [VM, FW])
+    def test_other_instance_even_if_attachment_count_is_stale(self):
+        self.instances.append(dict(label="not-a-lab", id=INSTANCE, firewall_group_id=FIREWALL))
+        self.assertEqual(self.check(ok=False), [])
 
-    def test_invalid_creation_does_not_establish_expiry(self):
-        for stamp in ("2027-01-15T01:00:00", None, "invalid"):
-            with self.subTest(stamp=stamp):
-                self.items["firewalls"][0]["date_created"] = stamp
-                self.assertEqual(self.check(status=1), [])
+    def test_identity_change_after_import(self):
+        def changed(kind):
+            if self.actions:
+                self.firewall["description"] = "reassigned"
+            return self.inventory(kind)
+        with patch.object(cleanup, "inventory", side_effect=changed):
+            self.assertEqual(self.check(ok=False), [("import", GROUP, FIREWALL)])
 
-    def test_unrelated_names_are_ignored(self):
-        for name in ("other", "gitcrab-e8-0123-2", "gitcrab-e8-123-02", NAME + "-extra", NAME + "\n"):
-            with self.subTest(name=name):
-                self.items["instances"][0]["label"] = name
-                self.items["firewalls"][0]["description"] = name
-                self.assertEqual(self.check(), [])
+    def test_state_cannot_expand_deletion_scope(self):
+        for tracked in ({GROUP: {"id": "aabbccdd"}}, {RULE: {"firewall_group_id": "aabbccdd"}},
+                        {VM: {"id": INSTANCE}}, {"unexpected": {"id": "other"}}):
+            self.tracked = tracked
+            self.assertNotIn(("destroy", GROUP), self.check(ok=False))
 
-    def test_missing_or_extra_tags_block_the_whole_group(self):
-        for tags in ([], ["gitcrab-e8"], cleanup.TAGS + ["extra"], dict.fromkeys(cleanup.TAGS), None):
-            with self.subTest(tags=tags):
-                self.items["instances"][0]["tags"] = tags
-                self.assertEqual(self.check(EXACT, status=1), [])
+    def test_renamed_group_is_not_proof_of_deletion(self):
+        def renamed(work, command, *args):
+            if command == "destroy":
+                self.firewall["description"] = "reassigned"
+                return ""
+            return self.terraform(work, command, *args)
+        with patch.object(cleanup, "terraform", side_effect=renamed):
+            self.assertEqual(self.check(ok=False), [("import", GROUP, FIREWALL)])
 
-    def test_ambiguous_names_and_invalid_resource_paths(self):
-        for kind in self.items:
-            with self.subTest(kind=kind):
-                self.items = account()
-                self.items[kind].append(dict(self.items[kind][0], id="3345e738-b1a1-4f2d-bdaa-2b084ea6d28f"))
-                self.assertEqual(self.check(status=1), [])
-                self.items = account()
-                self.items[kind][0]["id"] = "../instances"
-                self.assertEqual(self.check(status=1), [])
-                self.assertFalse(any(method == "GET" for method, _ in self.calls))
+    def test_no_firewall_deletion_if_vm_still_visible(self):
+        self.add_vm()
+        def stale(work, command, *args):
+            if command == "destroy":
+                self.assertIn(f"-target={VM}", args)
+                return ""
+            return self.terraform(work, command, *args)
+        with patch.object(cleanup, "terraform", side_effect=stale):
+            self.assertEqual(self.check(ok=False), [("import", VM, INSTANCE)])
 
-    def test_cross_linked_or_shared_firewall_blocks_the_whole_group(self):
-        instance = self.items["instances"][0]
-        instance["firewall_group_id"] = "a1b2c3d4"
-        self.assertEqual(self.check(EXACT, status=1), [])
-        instance["firewall_group_id"] = FIREWALL
-        self.items["instances"].append(dict(instance, id="unrelated", label="other", tags=[]))
-        self.assertEqual(self.check(EXACT, status=1), [])
-        self.items["instances"].remove(instance)
-        self.items["firewalls"][0]["instance_count"] = 0
-        self.assertEqual(self.check(EXACT, status=1), [])
+    def test_terraform_error_does_not_count_as_clean(self):
+        with patch.object(cleanup, "terraform", side_effect=LabError("Terraform import failed")):
+            self.assertEqual(self.check(ok=False), [])
 
-    def test_firewall_needs_zero_confirmed_attachments(self):
-        self.items["instances"].clear()
-        for count in (1, "0", False, -1, None):
-            with self.subTest(count=count):
-                self.items["firewalls"][0]["instance_count"] = count
-                self.assertEqual(self.check(status=1), [])
+    def test_sweep_requires_both_resources_old(self):
+        self.add_vm()
+        for row in (self.instances[0], self.firewall):
+            row["date_created"] = "2027-01-15T03:00:01+01:00"
+            self.assertEqual(self.check(["--expired"]), [])
+            row["date_created"] = CREATED
+        self.assertIn(("destroy", GROUP), self.check(["--expired"]))
 
-    def test_detachment_must_be_observed_before_firewall_delete(self):
-        self.responses["GET", FW] = [{"firewall_group": deepcopy(self.items["firewalls"][0])}]
-        self.assertEqual(self.check(), [VM, FW])
-        self.assertEqual(self.calls.count(("GET", FW)), 3)
+    def test_missing_tags_or_wrong_firewall(self):
+        self.add_vm()
+        for tags in ([], TAGS[:1], TAGS + ["other"], dict.fromkeys(TAGS), None):
+            self.instances[0]["tags"] = tags
+            self.assertEqual(self.check(ok=False), [])
+        self.instances[0].update(tags=TAGS, firewall_group_id="aabbccdd")
+        self.assertEqual(self.check(ok=False), [])
 
-    def test_transient_failures_retry_with_a_fresh_read(self):
-        self.responses["GET", VM] = [TimeoutError(), cleanup.Temporary()]
-        self.responses["DELETE", VM] = [cleanup.Temporary()]
-        self.assertEqual(self.check(), [VM, VM, FW])
-        first = self.calls.index(("DELETE", VM))
-        self.assertEqual(self.calls[first + 1], ("GET", VM))
+    def test_only_exact_ids_and_valid_timestamps(self):
+        for name in (NAME + "-extra", "gitcrab-e8-0-1", "other", NAME + "\n"):
+            self.firewall["description"] = name
+            self.assertEqual(self.check(["--expired"]), [])
+        self.firewall["description"] = NAME
+        self.firewall["date_created"] = "2026-01-01"
+        self.assertEqual(self.check(ok=False), [])
+        self.firewall.update(date_created=CREATED, id="../instances")
+        self.assertEqual(self.check(ok=False), [])
+        self.firewall.update(id="a1b2c3d4", rule_count=0)
+        self.assertEqual(self.check(), [("import", GROUP, "a1b2c3d4"), ("destroy", GROUP)])
 
-    def test_changed_instance_after_retry_prevents_further_deletes(self):
-        instance = self.items["instances"][0]
-        for changes in (dict(label="other"), dict(tags=[]), dict(firewall_group_id=""),
-                        dict(date_created="2027-01-15T00:00:00Z"), dict(id=FIREWALL)):
-            with self.subTest(changes=changes):
-                self.responses["GET", VM] = [{"instance": instance}, {"instance": instance | changes}]
-                self.responses["DELETE", VM] = [cleanup.Temporary()]
-                self.assertEqual(self.check(status=1), [VM])
-
-    def test_new_attachment_prevents_delete_despite_stale_firewall_count(self):
-        def inventory(kind):
-            if kind == "instances" and ("DELETE", VM) in self.calls:
-                yield dict(label="other", id="unrelated", firewall_group_id=FIREWALL)
-            yield from self.inventory(kind)
-
-        with patch.object(cleanup, "inventory", side_effect=inventory):
-            self.assertEqual(self.check(status=1), [VM])
-
-    def test_changed_firewall_description_prevents_delete(self):
-        current = dict(self.items["firewalls"][0], description="other", instance_count=0)
-        self.responses["GET", FW] = [{"firewall_group": current}]
-        self.assertEqual(self.check(status=1), [VM])
-
-    def test_firewall_reassignment_on_retry_blocks_delete(self):
-        self.items["instances"].clear()
-        firewall = self.items["firewalls"][0]
-        firewall["instance_count"] = 0
-        self.responses["GET", FW] = [{"firewall_group": firewall}]
-        self.responses["DELETE", FW] = [cleanup.Temporary()]
-        self.responses["GET", FW] += [{"firewall_group": dict(firewall, instance_count=1)}] * 20
-        self.assertEqual(self.check(status=1), [FW])
-
-    def test_unverified_removal_stops_dependent_cleanup(self):
-        self.responses["DELETE", VM] = [None]
-        self.assertEqual(self.check(status=1), [VM])
-        self.assertLess(self.calls.count(("GET", VM)), 20)
-
-    def test_missing_resource_path_needs_a_final_empty_inventory(self):
-        self.responses["GET", FW] = [None]
-        self.assertEqual(self.check(status=1), [VM])
-
-    def test_failure_is_sanitized(self):
-        self.responses["GET", VM] = [ValueError("private-response 192.0.2.1")]
-        self.assertEqual(self.check(status=1), [])
-
-    def test_invalid_args_and_missing_token_never_connect(self):
-        for args in ([], ["--run", "123"], ["--expired", "--attempt", "2"],
-                     ["--run", "1,other", "--attempt", "1"], ["--run", "2", "--attempt", "0"],
-                     ["--run", "2", "--attempt", "1" * 11], ["--run", "1" * 21, "--attempt", "1"]):
-            self.assertEqual(self.check(args, status=2), [])
-            self.assertEqual(self.calls, [])
-        del os.environ["VULTR_API_KEY"]
-        self.assertEqual(self.check(status=2), [])
-        self.assertEqual(self.calls, [])
-
-
-if __name__ == "__main__":
-    unittest.main()
+    def test_bad_args_or_missing_token(self):
+        with patch.object(cleanup, "inventory") as items:
+            for args in ([], ["--run", "1"], ["--run", "../", "--attempt", "1"], EXACT + ["--expired"]):
+                self.check(args, ok=False)
+            del os.environ["VULTR_API_KEY"]
+            self.check(ok=False)
+            items.assert_not_called()

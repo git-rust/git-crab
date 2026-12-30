@@ -49,11 +49,22 @@ unsupported. Select `use_schema_387` to rehearse the pinned
 The driver and compatibility cases still use the dispatch revision.
 Report the two revisions separately.
 
-The workflow uses the Vultr v2 API directly. It verifies a firewall rule
-for SSH from the runner's IPv4 only, then creates the VM with that firewall.
-Cloud-init installs an ephemeral host key and the client's public key.
-The API token and client private key stay on the hosted runner.
-The VM fetches the dispatch commit and pinned compatibility submodule.
+[Terraform 1.12.2 and the locked Vultr provider](main.tf) manage the
+firewall group, SSH rule and VM. The runner checks the public hourly price,
+regional availability and existing labs, then applies a firewall-only
+plan. The official Vultr CLI reads back the complete rule list. Only a
+single TCP port 22 rule for the runner's IPv4 /32 permits the second
+plan to create the VM. The runner rejects unexpected replacements,
+deletions or a different plan, region or firewall. It never retries a
+failed apply.
+
+Cloud-init installs a one-use SSH host key and the client's public key.
+The runner pins that host key before connecting. The VM fetches the
+dispatch commit and pinned compatibility submodule. The API token and
+client private key stay on the hosted runner. Terraform state, plan files
+and inputs can contain secrets. They stay under the runner's private
+temporary directory, separated by run ID and attempt. Never publish
+them or raw CLI output.
 
 The seven-day `benchmark.json` artifact identifies the plan, region,
 driver revision and last workload stage. When available, it includes
@@ -66,30 +77,42 @@ write downtime and independent rollback evidence require further review.
 
 ## Cleanup and recovery
 
-The workload has a 235-minute timeout. After provisioning, including
-partial failures, the job attempts to delete the VM, waits for the
-firewall to detach and deletes it. It verifies both are absent by API.
-[Remove expired Vultr labs](../../.github/workflows/benchmark-cleanup.yml)
-retries failed or cancelled runs on a separate runner. Scheduled sweeps
-every 30 minutes and manual cleanup dispatches target labs at least six
-hours old. GitHub can delay or disable schedules. These timeouts do not
-cap total spend.
+The workload has a 235-minute timeout. Even after a partial apply,
+the job checks the exact attempt and runs Terraform destroy against its
+local state. It targets the VM first because Vultr can acknowledge deletion
+before the VM disappears. The job waits for both the instance references
+and the firewall attachment count to clear before destroying the firewall.
+It verifies absence again using a fresh inventory.
 
-If cleanup fails, inspect Vultr immediately. Match the run ID and
-attempt to the instance label and firewall description
-`gitcrab-e8-RUNID-ATTEMPT`. Confirm the instance tags `gitcrab-e8` and
-`git-rust-git-crab` and verify the run has ended. Destroy the matching
-instance, then remove its detached firewall. Never reuse these names
-or attach another server to a lab firewall.
+[Remove expired Vultr labs](../../.github/workflows/benchmark-cleanup.yml)
+retries a failed or cancelled run on a separate runner. With no saved state,
+cleanup imports the identified resources into a new private Terraform
+directory. An orphaned firewall with one rule and no VM needs only a
+group import. Destroying the detached group removes its remaining rules.
+Recovery never runs a creation plan. The scheduled sweep checks every
+30 minutes for labs at least six hours old. GitHub may delay or disable
+schedules. These timeouts do not cap total spend.
+
+For a specific failed attempt, open **Actions → Remove expired Vultr labs
+→ Run workflow** on `main`. Enter the numeric **run_id** from the Actions
+URL and the **attempt** number. GitHub must report the selected benchmark
+attempt as completed. Leaving both fields empty sweeps expired labs only.
+Check the final absence confirmation. If the inventory is ambiguous,
+inspect the account immediately. Match the VM label and firewall description
+`gitcrab-e8-RUNID-ATTEMPT` and the instance tags `gitcrab-e8` and
+`git-rust-git-crab`. Never reuse this namespace or attach a lab firewall
+to another machine.
 
 ## Local checks
 
-Run from the repository root with Python 3.12 and ShellCheck.
+Run from the repository root on Linux x86-64 with Python 3.12, jq,
+ShellCheck, curl, tar and unzip. The bootstrap downloads checksum-pinned
+Terraform and Vultr CLI binaries and verifies the provider lock file.
+Tests use synthetic data and a mock Terraform provider. They require
+no account or cloud key.
 
 ```bash
 python3 -B -m unittest discover -s tools/vultr
 shellcheck -S warning -x -P . tools/vultr/*.sh
+RUNNER_TEMP="$(mktemp -d)" bash tools/vultr/terraform.sh test
 ```
-
-Tests simulate the provider and SSH locally. Keep paid operations inside
-the protected workflow.
