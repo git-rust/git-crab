@@ -168,6 +168,7 @@ def verify_stage(journey, output, prefix, index):
 
 def run(output, binary):
     wrong_claim_search = output["control"] == "wrong-reclaimed-search"
+    wrong_claim_image = output["control"] == "wrong-reclaimed-image"
     reclaim = dict(with_lfs=output["reclaim_lfs"], wrong_lfs=output["control"] == "wrong-reclaimed-lfs")
     env = {k: os.environ[k] for k in ("PATH", "PGSHAREDIR", "LD_LIBRARY_PATH") if k in os.environ}
     pg = subprocess.check_output(["postgres", "--version"], env=env, text=True).split()[2]
@@ -247,11 +248,15 @@ def run(output, binary):
                         rename_reclaim.create(journey, with_lfs=output["reclaim_lfs"])
                         if output["reclaim_issues"]:
                             rename_issues.claim(journey)
+                        if output["reclaim_wiki"]:
+                            rename_wiki.claim(journey)
                     if stage in ("restart", "reclaimed") and output["reclaim_path"]:
                         phase = "reclaimed.initial" if stage == "restart" else "reclaimed.restart"
                         rename_reclaim.observe(journey, phase, output["control"] == "wrong-retained-fetch", **reclaim)
                         if output["reclaim_issues"]:
                             rename_issues.observe_claim(journey, wrong_claim_search)
+                        if output["reclaim_wiki"]:
+                            rename_wiki.observe_claim(journey, wrong_claim_image)
                 ledger.require(child.poll() is not None, "child alive")
     drift = lab.drift(output["steps"])
     if output["reclaim_path"]:
@@ -271,7 +276,10 @@ def run(output, binary):
         output["stage"] = "fork_wiki_check"
         fault = output["control"] == "wrong-fork-image"
         wrong_search = output["control"] == "wrong-wiki-search"
-        rename_wiki.check(output["steps"], fault, wrong_search=wrong_search)
+        drift.extend(rename_wiki.check(output["steps"], fault, wrong_search=wrong_search,
+                                       reclaimed=output["reclaim_wiki"], wrong_image=wrong_claim_image))
+        if wrong_claim_image:
+            output["reclaim_wiki_control_matched"] = True
         if fault:
             output["fork_wiki_control_matched"] = True
         if wrong_search:
@@ -331,6 +339,7 @@ def main():
     parser.add_argument("--reclaim-path", action="store_true", help="reuse the old path and fetch across two restarts")
     parser.add_argument("--reclaim-lfs", action="store_true", help="verify three cold LFS reads after path reuse and restart")
     parser.add_argument("--reclaim-issues", action="store_true", help="write and verify a third issue at the reused path")
+    parser.add_argument("--reclaim-wiki", action="store_true", help="check Wiki uploads and old links after path reuse")
     parser.add_argument("--pending-ci", action="store_true", help="follow separate source and fork jobs")
     parser.add_argument("--fork-wiki", action="store_true", help="compare source and fork Wiki images and search hits")
     parser.add_argument("--fork-issues", action="store_true", help="check overlapping issue numbers in the fork")
@@ -340,11 +349,15 @@ def main():
     parser.add_argument(
         "--fault",
         choices=("none", "wrong-fork-lfs", "wrong-retained-fetch", "wrong-reclaimed-lfs",
-                 "wrong-transfer-readback", "wrong-git-actor", "wrong-reclaimed-search",
+                 "wrong-transfer-readback", "wrong-git-actor", "wrong-reclaimed-search", "wrong-reclaimed-image",
                  "repeat-event-page", "wrong-fork-issue", "wrong-pending-job", "wrong-fork-image", "wrong-wiki-search"),
         default="none",
     )
     args = parser.parse_args()
+    if args.reclaim_wiki and not (args.reclaim_path and args.fork_wiki):
+        parser.error("--reclaim-wiki requires --reclaim-path and --fork-wiki")
+    if args.fault == "wrong-reclaimed-image" and not args.reclaim_wiki:
+        parser.error("--fault wrong-reclaimed-image requires --reclaim-wiki")
     if args.reclaim_issues and not (args.reclaim_path and args.fork_issues):
         parser.error("--reclaim-issues requires --reclaim-path and --fork-issues")
     if args.fault == "wrong-reclaimed-search" and not args.reclaim_issues:
@@ -389,6 +402,7 @@ def main():
         with_lfs=args.lfs,
         git_access=args.git_access,
         reclaim_path=args.reclaim_path,
+        reclaim_wiki=args.reclaim_wiki,
         reclaim_lfs=args.reclaim_lfs,
         reclaim_issues=args.reclaim_issues,
         event_pages=args.event_pages,

@@ -16,6 +16,7 @@ import test_rename
 
 SOURCE = "uploads/" + "a"*32 + "/image.png"
 FORK = "uploads/" + "b"*32 + "/image.png"
+REPLACEMENT = "uploads/" + "c"*32 + "/image.png"
 
 
 def journey():
@@ -86,13 +87,81 @@ def run(fault=False, change=None, clone=None, *, wrong_search=False):
     return j
 
 
+def reclaimed(fault=False, change=None):
+    j = run()
+    j.prefix = "handoff"
+    j.tracked["replacement"] = 10
+    images = {data.OLD: (REPLACEMENT, data.REPLACEMENT_PNG), data.FORK: (FORK, data.FORK_PNG),
+              data.FINAL: (SOURCE, data.SOURCE_PNG)}
+    projects = {8: data.FINAL, 9: data.FORK, 10: data.OLD}
+
+    def reply(verb, path, actor="owner", body=None, media=None):
+        if path.startswith("/api/v4/projects/"):
+            if actor != "owner":
+                raise AssertionError("unexpected Wiki writer")
+            pid = int(path.split("/")[4])
+            image, png = images[projects[pid]]
+            markdown = f"R00needle\n![image]({image})"
+            page = dict(slug="Home", content=markdown, wiki_page_meta_id=pid+21)
+            if verb == "POST" and pid == 10 and path.endswith("/wikis") and body == dict(title="Home", content="R00needle"):
+                result = dict(status=201, body=dict(page, content="R00needle"))
+            elif verb == "POST" and pid == 10 and path.endswith("/wikis/attachments"):
+                if body != rename_clients.attachment(png) or media != "multipart/form-data; boundary=R00BOUND":
+                    raise AssertionError("wrong replacement image")
+                result = dict(status=201, body=dict(file_name="image.png", branch="main", file_path=image,
+                                                   link=dict(url=image, markdown=f"![image]({image})")))
+            elif path.endswith("/wikis/Home") and ((verb == "GET" and body is None) or
+                                                   (verb == "PUT" and pid == 10 and body == dict(content=markdown))):
+                result = dict(status=200, body=page)
+            elif verb == "GET" and path.endswith("/search?scope=wiki_blobs&search=R00needle"):
+                result = dict(status=200, body=[dict(project_id=pid, basename="Home", ref="main", startline=1,
+                                                     path="Home.md", filename="Home.md", data=markdown+"\n")])
+            else:
+                raise AssertionError("unexpected replacement Wiki request")
+        else:
+            project, requested = path[1:].split("/-/wikis/")
+            if verb != "GET" or body or media:
+                raise AssertionError("expected an image read")
+            target = data.FINAL if project == data.MOVED else project
+            image, png = images[target]
+            if requested != image and (project, requested) != (data.OLD, SOURCE):
+                raise AssertionError("unbound image path")
+            allowed = actor == "owner" or (target, actor) in ((data.FINAL, "maintainer"), (data.OLD, "reporter"))
+            if requested != image or not allowed:
+                result = dict(status=404, raw=b"missing", type="text/plain", location=None)
+            elif project == data.MOVED:
+                result = dict(status=301, raw=b"", type=None, location=f"/{data.FINAL}/-/wikis/{SOURCE}")
+            else:
+                result = dict(status=200, raw=png, type="image/png", location=None)
+        if change:
+            change(j.prefix, path, actor, result)
+        return result
+
+    def clone(path, upload):
+        image, png = images[path]
+        if upload != image:
+            raise AssertionError("wrong clone path")
+        result = dict(path=image, sha256=ledger.digest(png))
+        if change:
+            change(j.prefix, path+".wiki.git", "owner", result)
+        return result
+
+    j.client.request.side_effect = reply
+    j.client.clone.side_effect = clone
+    wiki.claim(j)
+    for j.prefix in ("reclaimed.initial", "reclaimed.restart"):
+        wiki.observe_claim(j, fault)
+    return j.rows
+
+
 class WikiHandoff(TestCase):
     def test_exact_png_chunks_and_different_pixels_only_when_enabled(self):
         default = rename.Journey(Mock(), {})
         self.assertEqual(default.source_png, data.IMAGE)
         self.assertEqual(journey().source_png, data.SOURCE_PNG)
         self.assertEqual(len(data.SOURCE_PNG), len(data.FORK_PNG))
-        for image, pixel in ((data.SOURCE_PNG, b"\xff"), (data.FORK_PNG, b"\x00")):
+        self.assertEqual(len(data.SOURCE_PNG), len(data.REPLACEMENT_PNG))
+        for image, pixel in ((data.SOURCE_PNG, b"\xff"), (data.FORK_PNG, b"\x00"), (data.REPLACEMENT_PNG, b"\x80")):
             self.assertIn(image, rename_clients.attachment(image))
             self.assertEqual(image[:8], b"\x89PNG\r\n\x1a\n")
             body = image[8:]
@@ -296,3 +365,84 @@ class WikiHandoff(TestCase):
             rename_local.verify_stage(j, dict(control="wrong-wiki-search", fork_wiki=True, git_access=False),
                                       "restart.verify", 2)
             probe.assert_called_once_with(j, False, wrong_search=True)
+
+
+class ReclaimedWiki(TestCase):
+    def test_three_private_wikis_and_two_old_urls_across_the_second_restart(self):
+        rows = reclaimed()
+        self.assertEqual(wiki.check(rows, False, reclaimed=True), [])
+        claimed = [r for r in rows if ".claim_wiki." in r["selector"]]
+        self.assertEqual(len(claimed), 61)
+        self.assertNotIn(b"uploads/", ledger.encode(rows))
+        self.assertFalse(any(r["differences"] for r in rows))
+        for stage in ("reclaimed.initial", "reclaimed.restart"):
+            statuses = [r["status"] for r in claimed if r["selector"].startswith(stage+".")]
+            self.assertCountEqual(statuses, [200]*11 + [301]*2 + [404]*13 + ["observed"]*3)
+
+    def test_control_observes_the_real_source_image_under_http_200(self):
+        rows = reclaimed(True)
+        self.assertEqual(wiki.check(rows, False, reclaimed=True, wrong_image=True), ["claim_wiki.replacement.owner"])
+        changed, = [r for r in rows if r["differences"]]
+        self.assertEqual((changed["selector"], changed["repository"], changed["status"], changed["differences"]),
+                         ("reclaimed.restart.claim_wiki.replacement.owner", data.FINAL, 200, ["bytes"]))
+        for fields in (dict(status=404), dict(raw=data.FORK_PNG), dict(raw=b""), dict(location="/stale"),
+                       dict(type="text/plain")):
+            def change(stage, path, actor, reply):
+                if stage == "reclaimed.restart" and path.endswith(SOURCE) and actor == "owner":
+                    reply.update(fields)
+            with self.subTest(keys=list(fields)), self.assertRaises(ValueError):
+                reclaimed(True, change)
+
+    def test_stale_source_url_must_neither_serve_a_pixel_nor_redirect(self):
+        for altered in (dict(status=200), dict(raw=data.SOURCE_PNG), dict(raw=data.REPLACEMENT_PNG),
+                        dict(type="image/png"), dict(location=f"/{data.FINAL}/-/wikis/{SOURCE}")):
+            def leak(stage, path, actor, reply):
+                if stage == "reclaimed.restart" and actor == "reporter" and path == f"/{data.OLD}/-/wikis/{SOURCE}":
+                    reply.update(altered)
+            with self.subTest(keys=list(altered)):
+                self.assertEqual(wiki.check(reclaimed(change=leak), False, reclaimed=True), ["claim_wiki.stale.reporter"])
+                with self.assertRaises(ValueError):
+                    wiki.check(reclaimed(True, leak), False, reclaimed=True, wrong_image=True)
+
+    def test_correct_http_bytes_do_not_replace_git_page_and_search_readbacks(self):
+        def drift(stage, path, actor, reply):
+            if stage == "reclaimed.restart":
+                if path == data.OLD+".wiki.git":
+                    reply["sha256"] = ledger.digest(data.SOURCE_PNG)
+                if path.endswith("/9/wikis/Home"):
+                    reply["body"]["content"] = "R00needle"
+                if "/8/search?" in path:
+                    reply["body"][0]["project_id"] = 10
+        self.assertCountEqual(wiki.check(reclaimed(change=drift), False, reclaimed=True),
+                              ["claim_wiki.replacement.git", "claim_wiki.fork.page", "claim_wiki.source.search"])
+
+    def test_incomplete_or_misbound_replay_is_rejected(self):
+        rows = reclaimed()
+        for altered in (rows[:-1], rows[:-61] + rows[-60:], rows + rows[-1:], rows[:-2] + rows[-2:][::-1]):
+            with self.assertRaises(ValueError):
+                wiki.check(altered, False, reclaimed=True)
+        for change in (dict(role="owner"), dict(status=True), dict(domain="W03"), dict(repository=data.FORK)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                wiki.check(rows[:-1]+[rows[-1] | change], False, reclaimed=True)
+        with self.assertRaises(ValueError):
+            wiki.check(rows, False)
+        with self.assertRaises(ValueError):
+            wiki.check(rows, False, reclaimed=True, wrong_image=True)
+
+    def test_reused_upload_and_second_write_after_timeout_are_rejected(self):
+        for previous in (SOURCE, FORK):
+            def reuse(stage, path, actor, reply):
+                if path.endswith("/attachments"):
+                    reply["body"].update(file_path=previous, link=dict(url=previous, markdown=f"![image]({previous})"))
+            with self.subTest(previous=previous), self.assertRaises(ValueError):
+                reclaimed(change=reuse)
+        j = run()
+        j.prefix = "handoff"
+        j.tracked["replacement"] = 10
+        j.client.request.reset_mock()
+        j.client.request.side_effect = TimeoutError
+        with self.assertRaises(TimeoutError):
+            wiki.claim(j)
+        with self.assertRaises(ValueError):
+            wiki.claim(j)
+        j.client.request.assert_called_once()
