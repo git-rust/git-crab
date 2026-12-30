@@ -67,10 +67,11 @@ def verified_attempts(ledger, directory, record, now):
     for event, observation in rows:
         key = event["case_id"], event["leg"]
         latest[key] = max(latest[key], event["attempt"])
-        if event["state"] == "missing":
-            reason = observation.get("reason")
-            if not isinstance(reason, str) or not reason.strip():
-                raise ValueError("missing ledger observation requires a reason")
+        state = event["state"]
+        if state in ("missing", "skipped", "blocked"):
+            fields = ("reason", "stage") if state == "blocked" else ("reason",)
+            if not any(isinstance(observation.get(k), str) and observation[k].strip() for k in fields):
+                raise ValueError(f"{state} ledger observation requires an explanation")
         if event["attempt"] == expected[key]:
             selected.append((event, observation))
     if latest != expected:
