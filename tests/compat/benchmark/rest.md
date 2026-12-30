@@ -838,6 +838,36 @@ may serve a cached index. The paired harness must wait for extraction and
 cache refresh before comparing the same results. CE, transfer, Helm CLI
 and the internal Workhorse authorization route remain outstanding.
 
+## Composer packages and Git archives (W08)
+
+Use `--composer` with `rest_local.py` and both `rest_tag_bindings.py` commands.
+Run `python3 -B scripts/compat.py run compat.benchmark.test_rest_composer --timeout 90`
+for offline controls. The [plan](rest_composer.py) exercises six routes
+in a private group and project. Use HTTP Basic with an owner, Maintainer,
+Developer, Reporter and authenticated nonmember. Repeat without credentials.
+
+Push a main branch and five tags from six fixed commits. Publish two versions
+of one package, a second package and a branch version. Repeat the branch
+publication, try three denied roles, an invalid manifest and two missing refs.
+After each POST a Reporter checks version metadata and archive availability.
+The 31 extra requests contribute to the write verdict only. `alternate_ok`
+requires all readback checks. `state_ok` isolates content and status checks
+from source transport, archive layout, challenge and media differences.
+Recheck all Git refs and repeat the 46 scheduled reads after restart.
+
+Request both Composer index formats. Use the v1 advertised SHA-256 digests
+to request the provider map and individual package records. Verify the actual
+response bytes against each digest. Use only local paths and validated hashes.
+An absent digest cannot pass the integrity check. Exercise the v1 route
+without a digest separately. Check the pinned CE schemas, exact version
+sets, stable unique IDs, distribution URLs, private SSH clone URL and commit
+references. Read ZIPs in memory and check the commit ID, complete tree,
+directory prefix, response headers and file bytes. Keep HTTP clone URLs and
+different ZIP layouts visible as differences even when the contents match.
+
+The local capture contains only the projected checks. CE and transfer runs
+and a Composer CLI installation against the private registry remain outstanding.
+
 ## PyPI simple indexes and wheels (W08)
 
 Use `--pypi` with `rest_local.py` and both `rest_tag_bindings.py` commands.
