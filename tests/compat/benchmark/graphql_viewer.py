@@ -1,4 +1,4 @@
-"""Bind nine CE currentUser documents after a private REST status edit and restart."""
+"""Bind CE viewer or project documents across a private REST edit and restart."""
 import argparse
 import http.client
 import os
@@ -8,6 +8,7 @@ import subprocess
 import admin_local
 import coverage_audit
 import fixtures_local
+import graphql_project as projects
 import graphql_reads as reads
 import graphql_review as review
 import ledger
@@ -122,13 +123,16 @@ def capture(binary, report, docs):
     return actor[1], rows
 
 
-def summarize(report, args, docs, namespace, rows):
+def summarize(report, args, docs, namespace, rows, *, project=False):
     ledger.require(type(namespace) is int and namespace > 0 and isinstance(rows, list), "wrong viewer fixture")
-    expected = [(p, n, r) for p in PHASES for n, r in schedule(p)]
+    field = "project" if project else "currentUser"
+    make_record = projects.record if project else record
+    predict = projects.response if project else response
+    expected = projects.schedule() if project else [(p, n, r) for p in PHASES for n, r in schedule(p)]
     differences = []
     for (phase, name, role), row in zip(expected, rows, strict=True):
         seen = row["observation"]
-        ledger.require(ledger.encode(row) == ledger.encode(record(docs[name], role, phase, seen)), "wrong request")
+        ledger.require(ledger.encode(row) == ledger.encode(make_record(docs[name], role, phase, seen)), "wrong request")
         ledger.fields(seen, ("http", "json", "data", "value_sha256", "errors"))
         ledger.require(type(seen["http"]) is int and 100 <= seen["http"] <= 599 and type(seen["json"]) is bool
                        and isinstance(seen["errors"], list) and seen["data"] in ("present", "null", "absent", "invalid"),
@@ -140,45 +144,58 @@ def summarize(report, args, docs, namespace, rows):
         for error in seen["errors"]:
             ledger.fields(error, ("kind", "path"))
             ledger.require(error["kind"] in ("unknown_field", "denied", "other") and (error["path"] is None or
-                           isinstance(error["path"], list) and set(error["path"]) <= {"currentUser", "*"}),
+                           isinstance(error["path"], list) and set(error["path"]) <= {field, "*"}),
                            "unexpected error detail")
-        wanted = ledger.digest(ledger.encode(response(name, role, phase, namespace)))
+        wanted = ledger.digest(ledger.encode(predict(name, role, phase, namespace)))
         if seen != dict(http=200, json=True, data="present", value_sha256=wanted, errors=[]):
             differences.append(dict(phase=phase, name=name, role=role))
-    return dict(mode="local_graphql_viewer", ce_sha=ledger.CE, source_sha=args.source_sha,
+    fixture = (dict(project_id=namespace, roles=[*projects.ACTORS, "anonymous"],
+                    fixture_sha256=ledger.digest(Path(projects.__file__).read_bytes())) if project
+               else dict(namespace=namespace, roles=list(reads.ROLES)))
+    mode = "local_graphql_project" if project else "local_graphql_viewer"
+    return dict(mode=mode, ce_sha=ledger.CE, source_sha=args.source_sha,
                 binary_sha256=args.binary_sha256, inventory_receipt=args.inventory_receipt,
                 schema_sha256=report["local"]["schema_sha256"], scope_receipt=args.scope_receipt,
                 plan_sha256=report["plan_sha256"], driver_sha256=ledger.digest(Path(__file__).read_bytes()),
-                client_sha256=ledger.digest(Path(reads.__file__).read_bytes()), namespace=namespace,
-                roles=list(reads.ROLES), documents={k: ledger.digest(v["query"].encode()) for k, v in docs.items()},
+                client_sha256=ledger.digest(Path(reads.__file__).read_bytes()), **fixture,
+                documents={k: ledger.digest(v["query"].encode()) for k, v in docs.items()},
                 requests_executed=dict(ce=0, forge=len(rows)), rows=rows, differences=differences,
                 outcome="difference" if differences else "local_match", behavioral_passes=0, paired=False,
                 blocked_legs=list(ledger.LEGS))
 
 
-def propose(report, rows):
+def viewer_steps(name, role):
+    steps = [dict(id="fresh", kind="read")]
+    if name == "UserStatus":
+        if role == "owner":
+            steps.append(dict(id="edit", kind="write"))
+        steps.append(dict(id="edited", kind="readback"))
+    return steps + [dict(id="restart", kind="readback")]
+
+
+def propose(report, rows, *, project=False):
     cases, patches = [], []
-    for name in OPERATIONS:
+    fixture, state = ("project", "project_edit") if project else ("viewer", "viewer_status")
+    config = f"t03-{fixture}-v1"
+    for name in (projects.OPERATIONS if project else OPERATIONS):
         row = review.eligible(rows, (review.OPS, name))
         operation = report["operations"][name]
         ledger.require(row["domain"] == operation["domain"] and row["ce_blob"] == operation["blob"]
                        and row["ce_source"] == f'{operation["source"]}#L{operation["line"]}', "wrong CE operation")
+        roles = projects.roles(name) if project else list(reads.ROLES)
+        if project and row.get("e8_assignment"):
+            expected = {r.strip().lower() for r in row["e8_assignment"]["roles"].split(",")}
+            ledger.require(expected and expected <= set(roles), "unhandled E8 actor")
         case_ids = []
-        for role in reads.ROLES:
-            steps = [dict(id="fresh", kind="read")]
-            if name == "UserStatus":
-                if role == "owner":
-                    steps.append(dict(id="edit", kind="write"))
-                steps.append(dict(id="edited", kind="readback"))
-            steps.append(dict(id="restart", kind="readback"))
-            key = f"t03.viewer.{name}.{role}"
+        for role in roles:
+            steps = projects.steps(name, role) if project else viewer_steps(name, role)
+            key = f"t03.{fixture}.{name}.{role}"
             case_ids.append(key)
-            cases.append(dict(case_id=key, role=role, client="local.graphql", data_state="viewer_status",
-                              config="t03-viewer-v1", domain=row["domain"], driver="contract",
+            cases.append(dict(case_id=key, role=role, client="local.graphql", data_state=state,
+                              config=config, domain=row["domain"], driver="contract",
                               legs=list(ledger.LEGS), steps=steps))
-        patches.append(ui_bindings.proposal(row, scenario_ids=case_ids, roles=list(reads.ROLES),
-                                           clients=["local.graphql"], data_states=["viewer_status"],
-                                           fixture="t03-viewer-v1"))
+        patches.append(ui_bindings.proposal(row, scenario_ids=case_ids, roles=roles,
+                                           clients=["local.graphql"], data_states=[state], fixture=config))
     return patches, cases
 
 
@@ -186,6 +203,7 @@ def run(args):
     ledger.hexadecimal(args.source_sha, 40)
     ledger.hexadecimal(args.binary_sha256)
     live = args.mode == "capture"
+    project = args.project
     ledger.require(not args.out.is_symlink() and not any(args.out.resolve().is_relative_to(path.resolve())
                    for path in (ledger.ROOT, args.scope, args.ce_source)), "private output required")
     if live:
@@ -193,14 +211,15 @@ def run(args):
     report, queue = reads.plan.rebuild(args)
     ledger.require(report["local"]["binary_sha256"] == args.binary_sha256 and report["scope_approved"] is False
                    and queue["requests_executed"] == dict(ce=0, forge=2)
-                   and set(OPERATIONS) <= set(queue["pending"][review.OPS]), "wrong local inventory")
-    docs = documents(report)
+                   and set(projects.OPERATIONS if project else OPERATIONS) <= set(queue["pending"][review.OPS]), "wrong local inventory")
+    docs = projects.documents(report) if project else documents(report)
     if live:
-        namespace, rows = capture(args.binary, report, docs)
+        collect = projects.capture if project else capture
+        namespace, rows = collect(args.binary, report, docs)
     else:
         saved = coverage_audit.pinned(args.capture.parent, args.capture.name, args.receipt)
-        namespace, rows = saved["namespace"], saved["rows"]
-    result = summarize(report, args, docs, namespace, rows)
+        namespace, rows = saved["project_id" if project else "namespace"], saved["rows"]
+    result = summarize(report, args, docs, namespace, rows, project=project)
     if live:
         with args.out.open("xb") as target:
             target.write(ledger.encode(result))
@@ -208,11 +227,13 @@ def run(args):
     ledger.require(ledger.digest(ledger.encode(result)) == args.receipt, "different viewer evidence")
     lock, prior, reviews, _, families = ruby_sources.draft(args, (review.OPS,))
     ledger.require(lock["plan_sha256"] == result["plan_sha256"], "different draft")
-    patches, cases = propose(report, {(review.OPS, name): row for name, row in families[review.OPS].items()})
+    patches, cases = propose(report, {(review.OPS, name): row for name, row in families[review.OPS].items()},
+                             project=project)
     profile = ledger.decode(prior) + cases
     list(ledger.plan_steps(profile))
     files = {"reviews.jsonl": ui_bindings.append(reviews, patches), "profile.json": ledger.encode(profile)}
-    summary = dict(viewer_receipt=args.receipt, scope_receipt=args.scope_receipt, prior_profile=args.profile_receipt,
+    receipt = {"project_receipt" if project else "viewer_receipt": args.receipt}
+    summary = dict(**receipt, scope_receipt=args.scope_receipt, prior_profile=args.profile_receipt,
                    cases=len(profile), new_cases=len(cases), new_steps=len(list(ledger.plan_steps(cases))),
                    operations=len(patches), new_roots=0, differences=result["differences"], approved=False,
                    behavioral_passes=0, paired=False, blocked_legs=list(ledger.LEGS),
@@ -228,6 +249,7 @@ def main():
     for mode in ("capture", "write", "verify"):
         parser = modes.add_parser(mode, allow_abbrev=False)
         parser.set_defaults(pair=None)
+        parser.add_argument("--project", action="store_true", help="use the private project and Git HEAD fixture")
         for name in ("scope", "ce-source", "graphql-module", "inventory", "out"):
             parser.add_argument("--"+name, type=Path, required=True)
         for name in ("source-sha", "binary-sha256", "scope-receipt", "inventory-receipt"):
