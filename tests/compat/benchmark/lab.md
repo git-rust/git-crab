@@ -41,6 +41,9 @@ unknown replay IDs. Exit 0 on `plan` means the preview succeeded. The
 preview starts no services and issues no behavioral passes. Even a preview
 with no omissions cannot replace `plan.json` in an isolation review.
 `preflight` and `run` accept only the full workload and reject `--focus`.
+For a single-sided diagnostic, [replay selected blocks after restarting
+GitCrab](seed.md#replay-selected-checks-after-a-local-restart) using the
+digest of this preview.
 
 ## Run on a dedicated host
 

@@ -1,4 +1,4 @@
-"""Focused GitCrab seed on a fresh PostgreSQL cluster. Never a paired result."""
+"""Seed a fresh GitCrab cluster and optionally replay selected checks after restart."""
 import argparse
 import json
 import os
@@ -7,7 +7,10 @@ import sys
 import tempfile
 
 import lab_driver as driver
+import ledger
 import samples
+
+ERRORS = (*driver.ERRORS, RuntimeError, AssertionError, StopIteration)
 
 
 def expected():
@@ -17,11 +20,21 @@ def expected():
     return entries
 
 
-def assess(record, count):
-    names = expected()
+def focus(count, selectors, pin):
+    if selectors is None and pin is None:
+        return None
+    ledger.hexadecimal(pin)
+    # The serial timing profile has no native restart leg.
+    ledger.require(selectors and "perf.success" not in selectors, "expected a local replay selection")
+    plan = driver.focus_plan(count, selectors)
+    preview = (json.dumps(plan, sort_keys=True) + "\n").encode()
+    ledger.require(ledger.digest(preview) == pin, "changed replay preview")
+    return plan
+
+
+def observations(record, names):
     rows = record["cases"]
-    if record.get("target") != "rust" or record.get("phase") != "seed" or not isinstance(rows, dict):
-        raise ValueError("unexpected record")
+    ledger.require(isinstance(rows, dict), "unexpected cases")
     checks = {name: "public_api/v4/" + schema + ".json" for name, schema in driver.upstream.SCHEMAS.items()
               if name in names}
     missing = [k for k in names if k not in rows]
@@ -31,22 +44,71 @@ def assess(record, count):
         or (k in checks and (rows[k].get("upstream_schema") != checks[k]
                              or rows[k].get("kind") != "rest" or rows[k].get("status") != 200)))]
     unexpected = len(rows.keys() - set(names))
-    timing = samples.verify(record["performance"], target="rust", count=count) if "performance" in record else None
     good = (record.get("started") is True and record.get("errors") == [] and not missing and not invalid
-            and not unexpected and bool(checks) and timing is not None and timing["all_successful"])
+            and not unexpected)
     # All public labels are drawn from the trusted plan. Never emit server errors or client payloads.
-    return dict(seed_ok=good, paired=False, release_verified=False, expected=len(names), missing=missing,
-                invalid=invalid, unexpected=unexpected, error_count=len(record["errors"]),
-                schemas_checked=sum(rows.get(k, {}).get("upstream_schema") == v for k, v in checks.items()),
-                schemas_expected=len(checks), timing=timing)
+    return good, dict(expected=len(names), missing=missing, invalid=invalid, unexpected=unexpected,
+                      error_count=len(record["errors"]), schemas_expected=len(checks),
+                      schemas_checked=sum(rows.get(k, {}).get("upstream_schema") == v for k, v in checks.items()))
+
+
+def assess(record, count):
+    ledger.require(record.get("target") == "rust" and record.get("phase") == "seed", "unexpected seed")
+    good, case_summary = observations(record, expected())
+    timing = samples.verify(record["performance"], target="rust", count=count) if "performance" in record else None
+    good = good and case_summary["schemas_expected"] > 0 and timing is not None and timing["all_successful"]
+    return dict(case_summary, seed_ok=good, paired=False, release_verified=False, timing=timing)
+
+
+def assess_focus(record, plan):
+    ledger.require(record.get("target") == "native_replay" and record.get("phase") == "replay"
+                   and "performance" not in record, "unexpected local replay")
+    good, summary = observations(record, [case for block in plan["replay"] for case in block["cases"]])
+    return dict(summary, replay_ok=good)
+
+
+def restart(args, native, env, work, original, admin, credentials, plan):
+    import bench
+
+    repos = native/"repos"
+    created = repos.lstat()
+    target = bench.record("replay") | {"target": "native_replay"}
+    with bench.smoke.application(native, env, with_process=True, guard=bench.native_guard) as (base, proc):
+        ledger.require(driver.digest(Path(f"/proc/{proc.pid}/exe")) == args.binary_sha256, "changed executable")
+        startup = (native/"app.log").read_text()
+        ssh = int(startup.split("SSH listening on 127.0.0.1:")[1].split()[0])
+        key = driver.runtime_probe.repository_host_key(repos, created, env, ssh, startup)
+        ledger.require(key == original["repository_host_key_sha256"], "different repository host")
+        pg = original["postgres"]
+        runtime = driver.runtime_probe.native(env, ssh, base, expected=pg["cluster_sha256"])
+        ledger.require(ledger.encode(runtime["postgres"]) == ledger.encode(pg), "changed database catalog")
+        runtime["workers"] = driver.runtime_probe.workers(base, "rust", admin)
+        target["started"] = True
+        session = bench.client.Client(base, credentials, ssh, target)
+        # bench.exercise would issue a fallback POST when the issues block is intentionally omitted.
+        blocks = {block["name"] for block in plan["replay"]}
+        bench.workload.run(session, work, "replay", replay_blocks=blocks)
+        if session.upstream:
+            bench.upstream.check(session, bench.upstream.root())
+        runtime["repository_host_key_sha256"] = driver.runtime_probe.repository_host_key(repos, created, env, ssh, startup)
+        ledger.require(proc.poll() is None and runtime["repository_host_key_sha256"] == key, "changed server")
+    for name in ("app.log", "pg.log"):
+        target["errors"].extend(bench.exchange.signatures((native/name).read_bytes()))
+    result = assess_focus(target, plan)
+    path = args.out / "replay-runtime.json"
+    driver.save(path, runtime)
+    return dict(result, runtime_sha256=driver.digest(path))
 
 
 def run(args, scratch):
+    plan = focus(args.samples, args.focus, args.expect_focus)
     safe = driver.environment(args, scratch)
     facts = dict(gitcrab=args.candidate, binary_sha256=args.binary_sha256, ce=driver.lab.PIN,
                  cases_sha256=driver.digest(driver.SWAP / "cases.json"))
     if reason := driver.check_sources(args, safe, facts):
         raise ValueError(reason)
+    if plan is not None:
+        facts["focus_sha256"] = args.expect_focus
     # This CLI runs in its own process. Set these before smoke resolves its binary at import.
     os.environ.update(FORGE_BIN=str(args.binary), SWAP_CE_SOURCE=str(args.ce_source))
     import bench
@@ -64,11 +126,24 @@ def run(args, scratch):
         env["DATABASE_URL"] = dsn
         admin = bench.smoke.run(bench.smoke.BINARY, "create-user", "swapadmin", env=env).stdout.decode().strip()
         bench.smoke.run(bench.smoke.BINARY, "grant-instance-admin", "swapadmin", env=env)
-        bench.rust_run(target, native, env, work, args.samples, admin=admin)
+        credentials = bench.rust_run(target, native, env, work, args.samples, admin=admin)
+        result = assess(target, args.samples)
+        if plan is not None:
+            report = dict(target="native_replay", requested=plan["requested"], omitted=len(plan["omitted"]),
+                          plan_sha256=args.expect_focus, replay_ok=False)
+            result.update(focus=report, behavioral_passes=0)
+            if not result["seed_ok"]:
+                report["blocker"] = "seed_failed"
+            else:
+                try:
+                    ledger.require(target["runtime"]["postgres"]["sqlx_sha256"] == facts["sqlx_sha256"],
+                                   "unmatched seed migrations")
+                    report.update(restart(args, native, env, work, target["runtime"], admin, credentials, plan))
+                except ERRORS:
+                    report["blocker"] = "restart_or_replay"
     if driver.check_sources(args, safe, {}) is not None:
         raise ValueError("changed inputs")
     driver.save(args.out / "runtime.json", target["runtime"])
-    result = assess(target, args.samples)
     result["runtime_sha256"] = driver.digest(args.out / "runtime.json")
     if "performance" in target:
         path = args.out / "samples.json"
@@ -88,6 +163,9 @@ def main():
     parser.add_argument("--binary-sha256", required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--samples", type=int, default=100)
+    parser.add_argument("--focus", action="append", metavar="REPLAY_CASE",
+                        help="restart GitCrab after seed and replay selected blocks (repeatable)")
+    parser.add_argument("--expect-focus", metavar="SHA256", help="required SHA-256 of the exact plan preview")
     args = parser.parse_args()
     try:
         if os.geteuid() == 0:
@@ -99,11 +177,17 @@ def main():
         driver.validate_inputs(args)
         with tempfile.TemporaryDirectory(prefix="gc-") as directory:
             result = run(args, Path(directory))
-    except (*driver.ERRORS, RuntimeError, AssertionError, StopIteration):
+    except ERRORS:
         print(json.dumps({"seed_ok": False, "paired": False, "blocker": "setup_or_execution"}))
         return 2
     print(json.dumps({k: v for k, v in result.items() if k != "timing"}, sort_keys=True))
-    return 0 if result["seed_ok"] else 1
+    if not result["seed_ok"]:
+        return 1
+    if "focus" in result:
+        if "blocker" in result["focus"]:
+            return 2
+        return 0 if result["focus"]["replay_ok"] else 1
+    return 0
 
 
 if __name__ == "__main__":

@@ -1,7 +1,10 @@
 """Offline controls for the single-sided disposable diagnostic."""
+from contextlib import redirect_stdout
+import io
 import json
 import unittest
 
+import ledger
 import seed
 
 import test_samples
@@ -68,6 +71,55 @@ class Seed(unittest.TestCase):
         item["target"] = "B"
         with self.assertRaises(ValueError):
             seed.assess(item, 8)
+
+
+class Focus(unittest.TestCase):
+    def pin(self, *names):
+        output = io.StringIO()
+        with redirect_stdout(output):
+            args = [arg for name in names for arg in ("--focus", name)]
+            self.assertEqual(seed.driver.main(["plan", "--samples", "4", *args]), 0)
+        return ledger.digest(output.getvalue().encode())
+
+    def test_requires_the_external_preview_for_this_selection_and_sample_count(self):
+        pin = self.pin("mr.branches", "auth.reader")
+        plan = seed.focus(4, ["auth.reader", "mr.branches"], pin)
+        self.assertEqual(plan["requested"], ["auth.reader", "mr.branches"])
+        self.assertIsNone(seed.focus(4, None, None))
+        for samples, names, digest in ((8, plan["requested"], pin), (4, ["mr.branches"], pin),
+                                       (4, plan["requested"], None), (4, None, pin),
+                                       (4, ["perf.success"], self.pin("perf.success"))):
+            with self.subTest(names=names), self.assertRaises(ValueError):
+                seed.focus(samples, names, digest)
+
+    def test_local_replay_is_distinct_from_seed_and_exchange_legs(self):
+        plan = seed.driver.focus_plan(4, ["fixture.ids"])
+        item = dict(phase="replay", target="native_replay", errors=[], started=True,
+                    cases={"fixture.ids": dict(kind="check", ok=True)})
+        report = seed.assess_focus(item, plan)
+        self.assertIs(report["replay_ok"], True)
+        self.assertEqual(report["schemas_expected"], 0)
+        with self.assertRaises(ValueError):
+            seed.assess(item, 4)
+        for wrong in (dict(target="B"), dict(target="C"), dict(phase="seed"), dict(performance={})):
+            with self.subTest(wrong=wrong), self.assertRaises(ValueError):
+                seed.assess_focus(dict(item, **wrong), plan)
+
+    def test_selected_cases_require_their_dependencies_and_all_matching_schemas(self):
+        plan = seed.driver.focus_plan(4, ["issues.note.preserved"])
+        cases = {name: dict(kind="check", ok=True) for block in plan["replay"] for name in block["cases"]}
+        for name, schema in plan["schemas"].items():
+            cases[name] = dict(kind="rest", status=200, ok=True, upstream_schema=f"public_api/v4/{schema}.json")
+        item = dict(phase="replay", target="native_replay", errors=[], started=True, cases=cases)
+        self.assertIs(seed.assess_focus(item, plan)["replay_ok"], True)
+        cases["sensitive"] = cases.pop("projects.ci.disabled")
+        del cases["issues.note.list"]["upstream_schema"]
+        report = seed.assess_focus(item, plan)
+        self.assertIs(report["replay_ok"], False)
+        self.assertEqual(report["missing"], ["projects.ci.disabled"])
+        self.assertEqual(report["invalid"], ["issues.note.list"])
+        self.assertEqual(report["unexpected"], 1)
+        self.assertNotIn("sensitive", json.dumps(report))
 
 
 if __name__ == "__main__":

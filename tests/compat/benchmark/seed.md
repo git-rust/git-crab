@@ -49,3 +49,46 @@ budget decision. Debug and release measurements must remain separate.
 ```sh
 python3 -B scripts/compat.py run compat.benchmark.test_seed --timeout 90
 ```
+
+## Replay selected checks after a local restart
+
+Use the same prerequisites and binary as above. Save the SHA-256 of the
+exact [offline preview](lab.md#preview-a-focused-replay-offline), including
+the trailing newline. Check the selected blocks, dependencies and omissions
+before running them. The sample count and selection must match the preview.
+
+```bash
+set -euo pipefail
+umask 077
+b=tests/compat/benchmark
+private="$(mktemp -d)"
+selection=(--samples 4 --focus mr.branches)
+python3 -B "$b/lab_driver.py" plan "${selection[@]}" > "$private/preview.json"
+pin="$(sha256sum "$private/preview.json" | cut -d' ' -f1)"
+python3 -B "$b/seed.py" --disposable "${selection[@]}" --expect-focus "$pin" \
+  --candidate "$(git rev-parse HEAD)" --ce-source ../gitlab-foss \
+  --binary "$bin" --binary-sha256 "$(sha256sum "$bin" | cut -d' ' -f1)" \
+  --out "$private/diagnostic"
+```
+
+The command first runs the full seed. If it passes, GitCrab restarts on
+the same temporary PostgreSQL cluster and repository directory. Before
+reusing the synthetic users it checks the executable, repository SSH host
+key, PostgreSQL cluster and catalog, migration checksums, application
+readiness and workers. The example exercises Git over HTTP and SSH and
+reads the original merge request. For issue notes use
+`--focus issues.note.preserved` in a new preview and a fresh run.
+Only the selected blocks and their prerequisites run after restart.
+Omitting issues also suppresses the paired driver's fallback issue write.
+
+The sample count applies to the seed. The native restart has no paired
+measurement leg, so selecting `perf.success` exits 2 before provisioning.
+Missing or mismatched preview pins also exit 2. Exit 1 indicates failed
+or incomplete checks. A failed seed blocks replay. Setup and restart
+errors exit 2. Inspect `diagnostic.json` for separate `seed_ok` and
+`focus.replay_ok` values, fixed case names, schema counts and the plan
+digest. Keep `replay-runtime.json` with the other private files.
+
+Exit 0 confirms the selected checks on this native instance. The
+diagnostic has zero behavioral passes. It does not exercise CE, either
+exchange direction, database transfer or recovery from a checkpoint.

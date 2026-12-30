@@ -264,9 +264,15 @@ def issues(client, ids, phase, root):
             client.check(case + ".iid", same)
 
 
-def run(client, workdir, phase):
+def run(client, workdir, phase, *, replay_blocks=None):
     if phase not in ("seed", "replay"):
         raise ValueError("Expected seed or replay")
+    if replay_blocks is not None and (phase != "replay" or "fixture" not in replay_blocks):
+        raise ValueError("Only replay can select blocks and it requires the saved fixture")
+
+    def selected(block):
+        return replay_blocks is None or block in replay_blocks
+
     manifest = Path(workdir) / "fixture-ids.json"
     ids = {}
     if phase == "replay":
@@ -277,18 +283,25 @@ def run(client, workdir, phase):
         if isinstance(stored, dict) and all(positive(value) for value in stored.values()):
             ids = stored
         client.check("fixture.ids", bool(ids))
+        if replay_blocks is not None and (not ids or not selected("accounts")):
+            return
     accounts(client, ids, phase)
+    if not selected("project"):
+        return
     root = project(client, ids, phase)
     if root:
-        ready = exercise(client, workdir, FULL_PATH, phase)
-        issues(client, ids, phase, root)
-        if ready or phase == "replay":
-            discussion(client, ids, phase, "mr", root + "/merge_requests",
-                       {"title": "Review guide", "source_branch": "topic", "target_branch": "main"})
-        else:
-            client.skip("mr.create", "No topic branch")
+        ready = selected("git") and exercise(client, workdir, FULL_PATH, phase)
+        if selected("issues"):
+            issues(client, ids, phase, root)
+        if selected("mr"):
+            if ready or phase == "replay":
+                discussion(client, ids, phase, "mr", root + "/merge_requests",
+                           {"title": "Review guide", "source_branch": "topic", "target_branch": "main"})
+            else:
+                client.skip("mr.create", "No topic branch")
     else:
         for case in ("git", "issues", "mr"):
-            client.skip(case, "Private project with CI disabled unavailable")
+            if selected(case):
+                client.skip(case, "Private project with CI disabled unavailable")
     if phase == "seed":
         manifest.write_text(json.dumps(ids, sort_keys=True) + "\n")
