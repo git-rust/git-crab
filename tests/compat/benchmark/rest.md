@@ -765,6 +765,39 @@ The source-based expectations for links and out-of-range pages still need
 a paired CE run. Only projected checks leave the local process. All six
 paired legs remain unverified.
 
+## Parent and child pipeline links (W07R)
+
+Use `--trigger-jobs` with `rest_local.py` and both `rest_tag_bindings.py`
+commands. Run
+`python3 -B scripts/compat.py run compat.benchmark.test_rest_trigger_jobs --timeout 90`
+for the offline checks. The [plan](rest_trigger_jobs.py) exercises
+`GET /projects/:id/pipelines/:pipeline_id/trigger_jobs` with public jobs
+disabled on a private project.
+
+The [fixture](rest_trigger_fixture.py) pushes two main revisions. Local
+includes produce one child for the first parent and two for the second.
+Each child has a distinct manual job within its parent. The second parent
+also has an unplayed trigger without a child. Both parents have a regular
+manual job. No runner registers or executes a script.
+
+Derive the graph from push and child pipeline lists, details and ordinary
+jobs before checking each edge against the deprecated `/bridges` alias.
+Verify project membership, the branch tip, commit and actor, timestamps,
+pipeline IDs, IIDs, job order and the exact child linked to each bridge.
+Check these controls before and after each batch. Repeat all 77 reads
+after a GitCrab restart, including numeric and encoded project paths,
+empty and out-of-range pages, scalar and repeated scope filters, invalid
+scopes, child and missing pipelines, and seven roles.
+
+Draft bindings require matching selections, including populated owner,
+Maintainer, Developer and Reporter responses. Require HTTP 404 for the
+outsider. Distinguish the CE Guest and anonymous expectations from other
+denial statuses. Reject unknown error payloads and unusable page links.
+Report extra job fields, omitted link parameters, previous-page and error
+differences even when a response still selects the right jobs. Only
+projected checks leave the process. The source expectations and all six
+paired legs still need a CE run.
+
 ## Latest pipeline and JUnit reports (W07)
 
 Use `--pipeline-reports` with `rest_local.py` and both `rest_tag_bindings.py`

@@ -14,6 +14,7 @@ import tempfile
 import ledger
 import oracle
 import rest
+import rest_trigger_jobs as triggers
 import rest_badges as badges
 import rest_labels as labels
 import rest_milestones as milestones
@@ -381,11 +382,12 @@ def resource_reader(origin, credentials, users, contract, *, template_catalog=No
 
 
 def diagnostic(output, binary, *, tag_pages=False, unsigned=False, file_head=False,
-               commit_statuses=False, markdown_uploads=False, group_uploads=False, badge_scope=False, label_scope=False,
+               commit_statuses=False, markdown_uploads=False, group_uploads=False, trigger_scope=False, badge_scope=False, label_scope=False,
                milestone_scope=False, board_scope=False, schedule_scope=False, integration_scope=False,
                variable_scope=False, snippet_scope=False, note_scope=False, template_catalog=None, work_scope=False, validation_scope=False,
                rule_scope=False, audience_scope=False, time_scope=False, delivery_scope=False, award_scope=False, thread_scope=False, protection_scope=False, subscription_scope=False, nuget_scope=False, nuget_group_scope=False, terraform_scope=False, pypi_scope=False, pypi_group_scope=False, helm_scope=False, composer_scope=False, conan_scope=False, maven_scope=False, maven_secondary=False, archive_scope=False, artifact_scope=False, report_scope=False, queue_scope=False, registry_schemas=None, npm_scope=False, approval_scope=False, write_scope=False, action_scope=False, cancellation_scope=False, draft_scope=False, index_scope=False):
     require(sum((tag_pages, unsigned, file_head, commit_statuses, markdown_uploads, group_uploads, badge_scope,
+                 trigger_scope,
                  label_scope, milestone_scope, board_scope, schedule_scope, integration_scope, variable_scope, snippet_scope,
                  note_scope, template_catalog is not None, work_scope, validation_scope, rule_scope, audience_scope, time_scope, delivery_scope, award_scope, thread_scope, protection_scope, subscription_scope, nuget_scope, nuget_group_scope, terraform_scope, pypi_scope, pypi_group_scope, helm_scope, composer_scope, conan_scope, maven_scope, maven_secondary, archive_scope, artifact_scope, report_scope, queue_scope, npm_scope, approval_scope, write_scope, action_scope, cancellation_scope, draft_scope, index_scope)) <= 1)
     reader = files.read if file_head else refs.read if unsigned else tags.read if tag_pages else read
@@ -420,6 +422,11 @@ def diagnostic(output, binary, *, tag_pages=False, unsigned=False, file_head=Fal
                 token = smoke.run(binary, "create-user", npm.DEVELOPER, env=env).stdout.decode().strip()
                 require(token and token not in credentials.values())
                 credentials["developer"] = token
+            if trigger_scope:
+                for role, name in triggers.fixture.USERS.items():
+                    token = smoke.run(binary, "create-user", name, env=env).stdout.decode().strip()
+                    require(token and token not in credentials.values())
+                    credentials[role] = token
             if variable_scope or index_scope:
                 token = smoke.run(binary, "create-user", variables.OPERATOR, env=env).stdout.decode().strip()
                 require(token and token not in credentials.values())
@@ -443,6 +450,10 @@ def diagnostic(output, binary, *, tag_pages=False, unsigned=False, file_head=Fal
                 fixture = seed(origin, credentials, source, file_head=file_head)
                 if resource is not None:
                     reader = resource_reader(origin, credentials, fixture[0], resource, template_catalog=template_catalog, source=source, registry_schemas=registry_schemas)
+                if trigger_scope:
+                    handles = triggers.fixture.seed(api, origin, credentials, fixture[0], source, git_ops, remote)
+                    reader = partial(triggers.read, api=api, users=fixture[0], handles=handles,
+                                     repository_refs=partial(repository_refs, source=source))
                 if group_uploads:
                     reader = group_reader(origin, credentials, fixture[0])
                 if markdown_uploads:
@@ -521,6 +532,7 @@ def main():
     mode.add_argument("--boards", action="store_true", help="check group and project boards and list ordering")
     mode.add_argument("--milestones", action="store_true", help="check group and project milestones")
     mode.add_argument("--labels", action="store_true", help="exercise group and project label lifecycles")
+    mode.add_argument("--trigger-jobs", action="store_true", help="check parent and child pipeline links")
     mode.add_argument("--badges", action="store_true", help="bind private group and project badges")
     mode.add_argument("--group-uploads", action="store_true", help="exercise Markdown uploads in two groups")
     mode.add_argument("--markdown-uploads", action="store_true", help="upload, retrieve and delete private files")
@@ -615,6 +627,8 @@ def main():
         output.update(request_plan_sha256=milestones.digest(), mode=milestones.MODE, routes=list(milestones.ROUTES))
     elif args.labels:
         output.update(request_plan_sha256=labels.digest(), mode=labels.MODE, routes=list(labels.ROUTES))
+    elif args.trigger_jobs:
+        output.update(request_plan_sha256=triggers.digest(), mode=triggers.MODE, routes=list(triggers.ROUTES))
     elif args.badges:
         output.update(request_plan_sha256=badges.digest(), mode=badges.MODE, routes=list(badges.ROUTES))
     elif args.group_uploads:
@@ -726,13 +740,15 @@ def main():
             milestones.check_ce(args.ce_source)
         if args.labels:
             labels.check_ce(args.ce_source)
+        if args.trigger_jobs:
+            triggers.check_ce(args.ce_source)
         if args.badges:
             badges.check_ce(args.ce_source)
         if args.markdown_uploads or args.group_uploads:
             uploads.check_ce(args.ce_source, group=args.group_uploads)
         diagnostic(output, binary, tag_pages=args.tag_pages, unsigned=args.unsigned_refs,
                    file_head=args.file_head, commit_statuses=args.commit_statuses,
-                   markdown_uploads=args.markdown_uploads, group_uploads=args.group_uploads, badge_scope=args.badges,
+                   markdown_uploads=args.markdown_uploads, group_uploads=args.group_uploads, trigger_scope=args.trigger_jobs, badge_scope=args.badges,
                    label_scope=args.labels, milestone_scope=args.milestones, board_scope=args.boards,
                    schedule_scope=args.schedules, integration_scope=args.task_integrations,
                    variable_scope=args.ci_variables, snippet_scope=args.snippet_files, note_scope=args.snippet_notes,
