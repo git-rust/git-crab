@@ -783,3 +783,47 @@ The SHA-256 of the plan produced by `contract-report.py --inventory` on this
 revision is `6ad46144110e758722b3244676aa53a4ba72f5dfead125a1be380d15479ba57e`.
 See the [rehearsal record](../../docs/ce-rehearsal.md) for the scope and
 independent results from earlier builds.
+
+## Select F02 attempts before comparison
+
+Call `candidate.verified_attempts(ledger, directory, record, now)` before comparing
+the [F02 bundle](https://github.com/git-rust/git-crab/blob/3e2b4bb9bc7f46b4d8f757de4d997bf05c7e30bd/tests/compat/benchmark/ledger.md).
+Keep the operator's trusted `record.json` outside the collector's writable
+directory. It must contain exactly four fields.
+
+| Field | Independent input |
+| --- | --- |
+| `receipt` | SHA-256 of the bundle receipt retained by the operator at sealing |
+| `run_sha256` | `ledger.digest(ledger.encode(run))` for the independently recorded run |
+| `expires` | Integer Unix time in seconds, strictly later than `now` |
+| `attempts` | Array with one entry per case and leg, such as `{"case_id":"move.project","leg":"A","attempt":2}`. Use the latest positive integer attempt number expected by the operator. |
+
+Run from the reviewed E8 checkout with Python 3.12+. Set `DRIVER` to a separate
+trusted checkout at `3e2b4bb9bc7f46b4d8f757de4d997bf05c7e30bd` and `PRIVATE` to the
+private directory containing `record.json` and `bundle/`. Use absolute paths.
+Only the operator supplies code on `PYTHONPATH`.
+
+```sh
+PYTHONPATH="$PWD/tools/e8:${DRIVER:?}/tests/compat/benchmark" python3 -B -P -S - "${PRIVATE:?}" <<'PY'
+import sys
+import time
+from pathlib import Path
+
+try:
+    import candidate
+    import ledger
+
+    root = Path(sys.argv[1])
+    record = ledger.decode(ledger.read_file(root, "record.json"))
+    rows = candidate.verified_attempts(ledger, root / "bundle", record, int(time.time()))
+except (ImportError, OSError, ValueError, TypeError, KeyError):
+    print("F02 selection failed", file=sys.stderr)
+    sys.exit(2)
+PY
+```
+
+Exit 0 confirms selection only. An absent retry fails verification even if
+an earlier attempt succeeded. Both `missing` and `skipped` require a nonblank
+`reason` string. A `blocked` observation may supply a nonblank `stage` string
+instead. The returned event and observation pairs retain their states for
+`oracle.compare_events`. Keep the rows private.
