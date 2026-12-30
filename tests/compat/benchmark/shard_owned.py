@@ -84,6 +84,25 @@ def wave_demand(plan):
                 peak_wave_bytes=max(row["worker_bytes"] for row in rows))
 
 
+def batch_budget(plan):
+    """Partition a pinned full schedule at wave barriers without resetting any other limit."""
+    estimate = budget(plan)
+    limit = estimate["limits"]["slots"]
+    batches = []
+    if estimate["excess"].keys() <= {"slots"} and estimate["peak_slots"] <= limit:
+        for row in wave_demand(plan)["wave_demand"]:
+            if not batches or batches[-1]["slots"] + row["slots"] > limit:
+                batches.append(dict(first_wave=row["wave"], jobs=0, slots=0, leg_attempts=0,
+                                    deadline_s=0, worker_seconds=0, worker_bytes=0))
+            batch = batches[-1]
+            batch["last_wave"] = row["wave"]
+            batch["jobs"] += row["workers"]
+            for field in ("slots", "leg_attempts", "deadline_s", "worker_seconds", "worker_bytes"):
+                batch[field] += row[field]
+    pin = shards.digest(dict(schedule_sha256=shards.digest(plan), slot_batches=batches)) if batches else None
+    return dict(estimate, slot_batches=batches, slot_batches_sha256=pin)
+
+
 def launch(root, request, output):
     # No inherited environment, worker-supplied executable, input-derived argv or shell.
     command = [sys.executable, "-I", "-S", "-B", str(Path(shard_blocked.__file__).resolve())]
@@ -291,6 +310,7 @@ def main(argv=None):
     mode.add_argument("--out", type=Path)
     mode.add_argument("--budget-only", action="store_true", help="check the pinned schedule without starting workers")
     mode.add_argument("--wave-demand", action="store_true", help="include per-wave demand in the offline estimate")
+    mode.add_argument("--slot-batches", action="store_true", help="plan consecutive whole waves under the slot limit")
     parser.add_argument("--parallel", type=int, required=True)
     parser.add_argument("--schedule-sha256", required=True)
     parser.add_argument("--verify-owner", metavar="SHA256", help="reopen --out with the saved owner receipt")
@@ -303,9 +323,9 @@ def main(argv=None):
         profile = ingest.read(args.profile)
         scope = ledger.check_inventory(args.scope, profile)
         inputs = ingest.read(args.run), scope, profile, ingest.read(args.bindings)
-        if args.budget_only or args.wave_demand:
+        if args.out is None:
             plan = watch.full_plan(*inputs, args.parallel, args.schedule_sha256)
-            estimate = budget(plan)
+            estimate = batch_budget(plan) if args.slot_batches else budget(plan)
             if args.wave_demand:
                 estimate.update(wave_demand(plan))
             print(ledger.encode(dict(estimate, schedule_sha256=args.schedule_sha256, scope_approved=scope["approved"],

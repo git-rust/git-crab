@@ -257,6 +257,28 @@ The following fields appear both per wave and as totals across all waves.
   Worker files persist across waves, so allow for the total plus filesystem
   overhead, tickets, reports and ledger storage. No trials are expanded.
 
+Use `--slot-batches` with the same full schedule pin to plan work that
+exceeds 100,000 observations. Each row of `slot_batches` takes as many
+consecutive whole waves as fit. The inclusive `first_wave` and `last_wave`
+refer to the original schedule, starting at 1. Read the ranges in order.
+The first wave of a later batch still depends on all earlier barriers.
+Each job, including both sides of every step, leg and attempt, belongs
+to exactly one range. The rows total jobs, slots, leg attempts, wave
+deadlines, worker-seconds and logical worker bytes.
+
+If one wave exceeds the slot limit or the full schedule exceeds the job,
+per-job or deadline limit, the list is empty and `slot_batches_sha256` is
+null. Otherwise the digest is `shards.digest(dict(schedule_sha256=FULL_SHA256,
+slot_batches=rows))`. Keep the original schedule pin and regenerate the
+entire list to check it. A batch cannot be dispatched or collected as an
+independent full schedule.
+
+The exit code still reflects the **full** budget. For example, a plan
+with 140,208 slots can yield two ranges of 99,360 and 40,848 slots.
+It still exits 1 with `excess.slots` of 40,208. This mode starts no
+workers and issues no evidence. An oversized execution with `--out`
+still exits 2 before creating a directory.
+
 The same limits apply during execution. Altering concurrency can change
 the wave deadline but cannot reduce the number of observations. Never
 drop retries, legs or cases to fit a full plan. A draft estimate carries
