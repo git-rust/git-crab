@@ -1,4 +1,4 @@
-"""Draft F01 links for single-example QA files using pinned Ruby sources or native RSpec."""
+"""Draft F01 links for QA files using pinned Ruby sources or native RSpec."""
 
 from collections import Counter, defaultdict
 import os
@@ -95,7 +95,9 @@ def native_locations(examples, qa, sources):
     return locations
 
 
-def propose(sources, qa, reviewed, trees, *, native=None):
+def propose(sources, qa, reviewed, trees, *, native=None, multi=False):
+    if multi:
+        ledger.require(native is not None and native.keys() == qa.keys(), "complete native catalog required")
     groups = defaultdict(list)
     for key, row in qa.items():
         rspec.source_family(key)
@@ -108,11 +110,15 @@ def propose(sources, qa, reviewed, trees, *, native=None):
         groups[path].append(key)
     patches, anchors, skipped = [], [], Counter()
     for path, source in sorted(sources.items()):
-        if len(groups[path]) != 1:
-            skipped["multiple" if groups[path] else "no_declaration"] += 1
+        keys = sorted(groups[path])
+        if not keys or (len(keys) > 1 and not multi):
+            skipped["multiple" if keys else "no_declaration"] += 1
             continue
-        key, = groups[path]
-        domain = qa[key]["domain"]
+        domains = {qa[name]["domain"] for name in keys}
+        if len(domains) != 1:
+            skipped["mixed_domain"] += 1
+            continue
+        domain, = domains
         generic = source["domain"] == "W11" and source["routing_hint"] == "features"
         if (inventory.key(source) in reviewed or source["routing_hint"] == "reviewed"
                 or source["suite"] != "T01" or source["disposition"] != "needs_review"
@@ -120,6 +126,16 @@ def propose(sources, qa, reviewed, trees, *, native=None):
                 or (not generic and domain != source["domain"])):
             skipped["reserved"] += 1
             continue
+        if len(keys) > 1:
+            targets = [["qa", name] for name in keys]
+            patch = ui_bindings.proposal(source, disposition="linked", domain=domain, targets=targets)
+            ledger.require(inventory.qa_link_matches(source | patch, [qa[name] for name in keys]), "wrong QA group")
+            examples = [dict(id=name, **native[name]) for name in keys]
+            patches.append(patch)
+            anchors.append(dict(patch, ce_blob=source["ce_blob"], previous_domain=source["domain"],
+                                family=rspec.source_family(keys[0]), source_only=True, examples=examples))
+            continue
+        key, = keys
         if native is None:
             location = anchor(trees[path])
             if not location or key.split("[")[1] != ":".join(["1"] * location[1]) + "]":
@@ -136,6 +152,7 @@ def propose(sources, qa, reviewed, trees, *, native=None):
 
 
 def run(args):
+    ledger.require(not args.multi or args.gem_cache is not None, "multi requires offline gems")
     lock, prior, reviews, reviewed, rows = ruby_sources.draft(args, ("ce_qa_file",))
     original, qa = rspec.read_plan(args.scope)
     ledger.require(original == lock, "scope changed during replay")
@@ -150,12 +167,16 @@ def run(args):
         native = native_locations(report["examples"], qa, sources)
         metadata = dict(native_catalog=report["catalog_sha256"], source_manifest=report["source_manifest_sha256"],
                         native_count=len(native), ruby=report["ruby"], packages=report["packages"])
-    patches, anchors, skipped = propose(sources, qa, reviewed, trees, native=native)
+    patches, anchors, skipped = propose(sources, qa, reviewed, trees, native=native, multi=args.multi)
+    if args.multi:
+        metadata.update(multi_files=sum("targets" in p for p in patches),
+                        grouped_ids=sum(len(p.get("targets", [])) for p in patches))
     return ruby_sources.publish(args, lock, prior, reviews, patches, anchors, skipped,
                                 sources=len(sources), declarations=len(qa), examples_executed=0, **metadata)
 
 
 def options(parser):
+    parser.add_argument("--multi", action="store_true", help="include all native examples in multi-example specs")
     parser.add_argument("--gem-cache", type=Path, help="rebuild native T01 registration from offline gems")
 
 

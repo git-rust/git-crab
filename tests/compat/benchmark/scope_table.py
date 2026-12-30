@@ -75,9 +75,8 @@ def mapping(row, cases, selected):
 
 def nonvoting(row):
     if row["disposition"] == "linked":
-        target = row["target"]
-        ledger.require(isinstance(target, list) and len(target) == 2, "invalid target")
-        return "linked", publication.alias(target), "", ""
+        aliases = (publication.alias(target) for target in inventory.link_targets(row))
+        return "linked", " ".join(aliases), "", ""
     if row["routing_hint"] == "repository_metadata":
         name = Path(row["ce_source"].partition("#")[0]).name
         ledger.require(name in {".gitkeep", ".keep", ".gitignore", ".gitattributes"}, "wrong metadata")
@@ -126,6 +125,7 @@ def collect(path, lock, cases, ce_source, links):
     failures, assigned, dispositions = Counter(), Counter(), Counter()
     required, targets = set(), set()
     documents, operations = [], defaultdict(list)
+    qa_files, examples = [], defaultdict(list)
     checksum = hashlib.sha256()
 
     def checked():
@@ -150,10 +150,14 @@ def collect(path, lock, cases, ce_source, links):
                     if kind == "graphql_operations":
                         operations[row["ce_source"].partition("#")[0]].append(row)
                 if state == "linked":
-                    targets.add(tuple(row["target"]))
+                    targets.update(map(tuple, inventory.link_targets(row)))
+                    if kind == "ce_qa_file":
+                        qa_files.append(row)
                     if (kind in ("ce_frontend", "ce_graphql") and row["id"].endswith(".graphql")
                             and row["target"][0] == "graphql_operations"):
                         documents.append(row)
+                if kind == "qa":
+                    examples[row["ce_source"].partition("#")[0]].append(row)
                 yield row
 
     blockers = []
@@ -176,6 +180,8 @@ def collect(path, lock, cases, ce_source, links):
         review = scoring.reconcile(checked(), lock, cases, blockers)
     ledger.require(checksum.hexdigest() == lock["plan_sha256"] and targets <= required
                    and selected == cases.keys(), "unreconciled scope")
+    for source in qa_files:
+        ledger.require(inventory.qa_link_matches(source, examples[source["id"]]), "wrong QA group")
     for document in documents:
         [operation] = operations[document["id"]]
         ledger.require(inventory.key(operation) == tuple(document["target"])
