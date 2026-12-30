@@ -138,7 +138,7 @@ def scan(checkout, files, targets):
 
 def propose(checkout, files, sources, targets, methods, reviewed):
     matches = {key: (original, proof) for key, original, proof in scan(checkout, files, targets)}
-    uses = Counter(tuple(row["target"]) for row in sources.values() if "target" in row)
+    uses = inventory.route_uses(sources.values())
     names = Counter(key.rsplit("@", 1)[0] for key in methods)
     patches, anchors, skipped = [], [], Counter()
     for key, method in sorted(methods.items()):

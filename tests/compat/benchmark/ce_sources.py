@@ -257,3 +257,45 @@ def discover(repo, entries, operations, roots):
             seen[category, symbol] += 1
             key = f"{path}#{symbol}@{seen[category, symbol]}"
             yield source_row(category, key, path, line)
+
+
+# CE 19.6.2 mounts these declarations once per resource in the same literal loop.
+# The values pin the complete Ruby source, class, loop and pluralized resource lines.
+RESOURCE_LOOPS = {
+    "lib/api/access_requests.rb": ("66dc1f5e7cd0bccc3ee21193e9ec5fb1a44b192c", "API::AccessRequests", 13, 24, {
+        36: 'get ":id/access_requests"',
+        58: 'post ":id/access_requests"',
+        93: "put ':id/access_requests/:user_id/approve'",
+        117: 'delete ":id/access_requests/:user_id"',
+    }),
+    "lib/api/badges.rb": ("e0b577cd682b8a1d951ffad7280b58a82a05130b", "API::Badges", 24, 32, {
+        49: 'get ":id/badges"',
+        74: 'get ":id/badges/render"',
+        106: 'get ":id/badges/:badge_id"',
+        128: 'post ":id/badges"',
+        155: 'put ":id/badges/:badge_id"',
+        183: 'delete ":id/badges/:badge_id"',
+    }),
+    "lib/api/invitations.rb": ("3f9b70c0c654bb40ef834c310af807e223c95f78", "API::Invitations", 31, 35, {
+        80: 'post ":id/invitations"',
+        109: 'get ":id/invitations"',
+    }),
+    "lib/api/resource_access_tokens.rb": (
+        "e721e26f7224c88de801a9f3f1a94fc496f8fd85", "API::ResourceAccessTokens", 16, 17, {
+            29: 'get ":id/access_tokens"',
+            60: 'get ":id/access_tokens/:token_id"',
+            87: "delete ':id/access_tokens/:token_id'",
+            137: "post ':id/access_tokens'",
+            174: "post ':id/access_tokens/:token_id/rotate'",
+        }),
+}
+MOUNT_BLOB = "5c5c1f7186427626661064714f2dfada51dbcf64"
+
+
+def resource_pairs():
+    for path, (_, _, _, _, declarations) in RESOURCE_LOOPS.items():
+        for line, symbol in declarations.items():
+            verb, literal = symbol.split(" ", 1)
+            source = source_row("api_route", f"{path}#{symbol}@1", path, line)
+            targets = [["rest", f"{verb.upper()} /{resource}/{literal[1:-1]}"] for resource in ("groups", "projects")]
+            yield source, targets

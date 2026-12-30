@@ -177,7 +177,7 @@ def propose(checkout, files, sources, targets, reviewed):
                                          owner=owner, mounts=mounted[owner], ce_blob=files[path]["ce_blob"]))
     positions = Counter(row["ce_source"] for row in sources.values())
     registered = Counter(map(inventory.normalize, targets))
-    used = {tuple(row["target"]) for row in sources.values() if "target" in row}
+    used = inventory.route_uses(sources.values())
     patches, anchors = [], []
     _, proofs, skipped = routes.propose(sources, targets, declarations, reviewed)
     for proof in proofs:
