@@ -219,7 +219,11 @@ async fn scoped_sections(
          LEFT JOIN account_scoped_notification_settings s ON s.username=$1 AND s.project_id=p.id
          WHERE p.direct_level IS NOT NULL OR s.project_id IS NOT NULL
          ORDER BY lower(p.display_name),p.api_id",
-    ).bind(actor).fetch_all(&app.db).await.map_err(internal)?;
+    )
+    .bind(actor)
+    .fetch_all(&app.db)
+    .await
+    .map_err(internal)?;
     let links = pagination::render(current, total_pages, |n| {
         format!("{NOTIFICATIONS}?page={n}")
     });
