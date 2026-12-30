@@ -196,8 +196,8 @@ class Journey:
         )
         self.check(namespace=d.matches(updated, dict(id=self.pid, path_with_namespace=d.FINAL)))
 
-    def lfs(self, path, action):
-        meta = dict(oid=ledger.digest(d.BLOB), size=len(d.BLOB))
+    def lfs(self, path, action, *, blob=d.BLOB):
+        meta = dict(oid=ledger.digest(blob), size=len(blob))
         root = "/" + path + ".git/info/lfs/objects/"
         url = root + meta["oid"] + ("/" + str(meta["size"]) if action == "upload" else "")
         payload = dict(operation=action, transfers=["basic"], objects=[meta])
@@ -214,13 +214,13 @@ class Journey:
             return
         if action == "upload":
             result = self.client.request(
-                "PUT", url, data=d.BLOB, media="application/octet-stream", git=True
+                "PUT", url, data=blob, media="application/octet-stream", git=True
             )
         else:
             result = self.client.request("GET", url, git=True)
         self.record("lfs." + action, "W03", result["status"], expected=200)
         if action == "download":
-            self.check(bytes=result["raw"] == d.BLOB)
+            self.check(bytes=result["raw"] == blob)
 
     def paths(self, index):
         pid = self.pid

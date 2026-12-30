@@ -28,7 +28,7 @@ import rest_client as client
 import rest_local as local
 
 
-def lfs_control(rows):
+def lfs_control(rows, *, require_clean=False):
     """Require the complete schedule even if both processes missed the same probe."""
     probes = [row for row in rows if row["selector"].endswith((".clone", ".lfs.client"))]
     expected = [
@@ -45,8 +45,11 @@ def lfs_control(rows):
         "unbound LFS owner",
     )
     failures = [(row["selector"], row["differences"]) for row in probes if row["differences"]]
+    complete = all(row["status"] == "observed" for row in probes)
+    if require_clean:
+        ledger.require(complete and not failures, "unconfirmed LFS reads before the claim")
     return (
-        all(row["status"] == "observed" for row in probes)
+        complete
         and failures == [("restart.verify.fork.lfs.client", ["repository"])]
         and probes[-1]["repository"] == c.FINAL
     )
@@ -163,6 +166,7 @@ def verify_stage(journey, output, prefix, index):
 
 
 def run(output, binary):
+    reclaim = dict(with_lfs=output["reclaim_lfs"], wrong_lfs=output["control"] == "wrong-reclaimed-lfs")
     env = {k: os.environ[k] for k in ("PATH", "PGSHAREDIR", "LD_LIBRARY_PATH") if k in os.environ}
     pg = subprocess.check_output(["postgres", "--version"], env=env, text=True).split()[2]
     ledger.require(pg.startswith("17."), "PostgreSQL 17 required")
@@ -235,19 +239,20 @@ def run(output, binary):
                         journey.client = transport.Client(origin, tokens, root)
                     processes.add(child.pid)
                     if stage == "reclaimed":
-                        rename_reclaim.observe(journey, "reclaimed.restart", output["control"] == "wrong-retained-fetch")
+                        rename_reclaim.observe(journey, "reclaimed.restart", output["control"] == "wrong-retained-fetch",
+                                               **reclaim)
                     else:
                         verify_stage(journey, output, stage + ".verify", 2)
                         if stage == "restart" and output["reclaim_path"]:
                             output["stage"] = "reclaim_path"
-                            rename_reclaim.create(journey)
-                            rename_reclaim.observe(journey, "reclaimed.initial", False)
+                            rename_reclaim.create(journey, with_lfs=output["reclaim_lfs"])
+                            rename_reclaim.observe(journey, "reclaimed.initial", False, **reclaim)
                 ledger.require(child.poll() is not None, "child alive")
     drift = lab.drift(output["steps"])
     if output["reclaim_path"]:
         output["stage"] = "reclaim_check"
         fault = output["control"] == "wrong-retained-fetch"
-        drift.extend(rename_reclaim.check(output["steps"], fault))
+        drift.extend(rename_reclaim.check(output["steps"], fault, **reclaim))
         output["server_starts"] = len(processes)
         if fault:
             output["reclaim_control_matched"] = True
@@ -283,7 +288,9 @@ def run(output, binary):
             output["git_access_control_matched"] = True
     if output["with_lfs"]:
         output["stage"] = "lfs_check"
-        detected = lfs_control(output["steps"])
+        detected = lfs_control(output["steps"], require_clean=reclaim["wrong_lfs"])
+        if reclaim["wrong_lfs"]:
+            output["reclaim_lfs_control_matched"] = True
         if output["control"] == "wrong-fork-lfs":
             output["lfs_control_matched"] = detected
             ledger.require(detected, "requested LFS control was not isolated")
@@ -311,6 +318,7 @@ def main():
         "--lfs", action="store_true", help="fetch the source and fork objects with Git LFS"
     )
     parser.add_argument("--reclaim-path", action="store_true", help="reuse the old path and fetch across two restarts")
+    parser.add_argument("--reclaim-lfs", action="store_true", help="verify three cold LFS reads after path reuse and restart")
     parser.add_argument("--pending-ci", action="store_true", help="follow separate source and fork jobs")
     parser.add_argument("--fork-wiki", action="store_true", help="compare source and fork Wiki image reads")
     parser.add_argument("--fork-issues", action="store_true", help="check overlapping issue numbers in the fork")
@@ -319,11 +327,16 @@ def main():
     parser.add_argument("--disconnect-transfer", action="store_true", help="close the socket before reading status")
     parser.add_argument(
         "--fault",
-        choices=("none", "wrong-fork-lfs", "wrong-retained-fetch", "wrong-transfer-readback", "wrong-git-actor",
+        choices=("none", "wrong-fork-lfs", "wrong-retained-fetch", "wrong-reclaimed-lfs",
+                 "wrong-transfer-readback", "wrong-git-actor",
                  "repeat-event-page", "wrong-fork-issue", "wrong-pending-job", "wrong-fork-image"),
         default="none",
     )
     args = parser.parse_args()
+    if args.reclaim_lfs and not (args.reclaim_path and args.lfs):
+        parser.error("--reclaim-lfs requires --reclaim-path and --lfs")
+    if args.fault == "wrong-reclaimed-lfs" and not args.reclaim_lfs:
+        parser.error("--fault wrong-reclaimed-lfs requires --reclaim-lfs")
     if args.fault == "wrong-retained-fetch" and not args.reclaim_path:
         parser.error("--fault wrong-retained-fetch requires --reclaim-path")
     if args.fault == "wrong-pending-job" and not args.pending_ci:
@@ -360,6 +373,7 @@ def main():
         with_lfs=args.lfs,
         git_access=args.git_access,
         reclaim_path=args.reclaim_path,
+        reclaim_lfs=args.reclaim_lfs,
         event_pages=args.event_pages,
         fork_wiki=args.fork_wiki,
         fork_issues=args.fork_issues,

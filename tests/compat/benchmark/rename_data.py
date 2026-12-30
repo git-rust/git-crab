@@ -16,9 +16,16 @@ TITLE = "Pending R00needle"
 REMOVED = "Pending removed"
 PROOF = b"R00-needle\n"
 BLOB = b"R00\x00byte integrity\n"
-POINTER = (
-    f"version https://git-lfs.github.com/spec/v1\noid sha256:{ledger.digest(BLOB)}\nsize {len(BLOB)}\n"
-).encode()
+REPLACEMENT_BLOB = b"R00\x00byte Integrity\n"
+
+
+def pointer(blob):
+    return (
+        f"version https://git-lfs.github.com/spec/v1\noid sha256:{ledger.digest(blob)}\nsize {len(blob)}\n"
+    ).encode()
+
+
+POINTER = pointer(BLOB)
 IMAGE = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII="
 )
@@ -55,6 +62,8 @@ RULES = {
     "git_nonmember": (GIT_HTTP, 1241, "have_gitlab_http_status(:not_found)"),
     "claim_create": ("app/models/route.rb", 27, "after_create :delete_conflicting_redirects"),
     "claim_delete": ("app/models/route.rb", 73, "conflicting_redirects.delete_all"),
+    "lfs_project": ("app/controllers/repositories/lfs_api_controller.rb", 63, "existing_oids = project.lfs_objects"),
+    "lfs_object": ("app/controllers/repositories/lfs_api_controller.rb", 70, "existing_oids[object[:oid]]"),
     "alias_hidden": (PROJECTS, 3529, "have_gitlab_http_status(:not_found)"),
     "transfer": (PROJECTS, 7318, "PUT /projects/:id/transfer"),
     "alias": (PROJECTS, 3511, "have_gitlab_http_status(:moved_permanently)"),

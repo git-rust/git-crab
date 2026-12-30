@@ -382,7 +382,7 @@ compat.benchmark.test_rename_issues	tests/compat/benchmark/test_rename_issues.py
 compat.benchmark.rename_pending	tests/compat/benchmark/rename_pending.py	helper	0	benchmark-rename	fixture	python	compat.benchmark.rename_local	-
 compat.benchmark.test_rename_pending	tests/compat/benchmark/test_rename_pending.py	pr	14	benchmark-rename	fixture	python	-	-
 compat.benchmark.rename_reclaim	tests/compat/benchmark/rename_reclaim.py	helper	0	benchmark-rename	fixture	python	compat.benchmark.rename_local	-
-compat.benchmark.test_rename_reclaim	tests/compat/benchmark/test_rename_reclaim.py	pr	13	benchmark-rename	fixture	python	-	-
+compat.benchmark.test_rename_reclaim	tests/compat/benchmark/test_rename_reclaim.py	pr	20	benchmark-rename	fixture	python	-	-
 compat.benchmark.rename_wiki	tests/compat/benchmark/rename_wiki.py	helper	0	benchmark-rename	fixture	python	compat.benchmark.rename_local	-
 compat.benchmark.test_rename_wiki	tests/compat/benchmark/test_rename_wiki.py	pr	13	benchmark-rename	fixture	python	-	-
 compat.benchmark.rename_clients	tests/compat/benchmark/rename_clients.py	helper	0	benchmark-rename	fixture	python	compat.benchmark.rename_local	-
