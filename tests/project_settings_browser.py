@@ -112,13 +112,16 @@ def project_members(page, outsider, base, call, api, path):
     group = call("/api/v4/groups", {"name": "Invitees", "path": "invitees"})
     call(f"/api/v4/groups/{group['id']}/members", {"username": "colleague", "access_level": 30})
     page.goto(path + "/-/project_members")
+    expect(page.get_by_test_id("page-heading-description")).to_contain_text("or invite another group.")
     page.get_by_role("button", name="Import from a project", exact=True).click()
     dialog = page.get_by_role("dialog")
     dialog.get_by_test_id("project-select-dropdown").locator("button").first.click()
     dialog.get_by_role("option").filter(has_text="Source project").click()
     with page.expect_navigation():
         dialog.get_by_role("button", name="Import project members", exact=True).click()
-    expect(page.get_by_role("row").filter(has_text="@reader")).to_contain_text("Reporter")
+    imported = page.get_by_role("row").filter(has_text="@reader")
+    expect(imported).to_contain_text("Reporter")
+    expect(imported.get_by_role("link", name="owner", exact=True)).to_have_attribute("href", base + "/owner")
     assert any(member["username"] == "reader" and member["access_level"] == 20 for member in call(api + "/members"))
 
     page.set_viewport_size({"width": 390, "height": 844})

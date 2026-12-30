@@ -262,6 +262,9 @@ struct Row {
     id: i64,
     name: String,
     username: String,
+    has_avatar: bool,
+    creator_username: Option<String>,
+    creator_name: Option<String>,
     created_at: DateTime<Utc>,
     blocked: bool,
     granted: DateTime<Utc>,
@@ -306,6 +309,12 @@ fn access_level(level: i32) -> Value {
 impl Row {
     fn json(self, app: &App, s: &Source) -> Value {
         let mut user = profiles::basic(app, self.id, &self.username);
+        if !self.has_avatar && !app.gravatar_enabled {
+            user["avatar_url"] = Value::Null;
+        }
+        let creator = self.creator_username.map(
+            |name| json!({"name":self.creator_name, "web_url":format!("{}{name}",app.origin)}),
+        );
         user["name"] = json!(self.name);
         user["created_at"] = json!(self.created_at);
         user["last_activity_on"] = json!(self.last_activity);
@@ -319,6 +328,7 @@ impl Row {
             json!({"full_name":self.source_name,"web_url":self.source.as_ref().map(|path|format!("/groups/{path}"))})
         };
         json!({"id":self.id,"user":user,"source":src,"created_at":self.granted,"expires_at":self.expires_at,
+            "created_by":creator,
             "can_update":edit,"can_remove":edit,"is_last_owner":last_owner,
             "is_direct_member":self.direct,"is_inherited_member":!self.direct,"is_shared_member":false,
             "is_shared_with_group_private":!self.direct && self.source.is_none(),
@@ -454,8 +464,16 @@ async fn page(
         } else {
             text("You can invite a new member to", "Пригласите участника в")
         };
+        let suffix = if group {
+            "."
+        } else {
+            text(
+                " or invite another group.",
+                " или пригласите другую группу.",
+            )
+        };
         let description = format!(
-            r#"<div class="gl-w-full gl-text-subtle" data-testid="page-heading-description">{prefix} <strong>{name}</strong>.</div>"#
+            r#"<div class="gl-w-full gl-text-subtle" data-testid="page-heading-description">{prefix} <strong>{name}</strong>{suffix}</div>"#
         );
         (modal, actions, description)
     } else {
