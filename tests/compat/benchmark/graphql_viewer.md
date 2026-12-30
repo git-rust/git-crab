@@ -64,3 +64,41 @@ existing `Query.currentUser` binding unchanged. Only the owner's status
 case includes a write. The anonymous read observes the shared fixture.
 This diagnostic runs no CE server, browser, migration or transfer and
 awards no behavioral passes.
+
+## Query a private project across a change of default branch
+
+Add `--project` to each `graphql_viewer.py` invocation above. Use fresh
+output paths and the receipt from the project capture. Keep the capture,
+inventory and review under the same driver revision. Replay rejects
+different driver bytes, including a change to [the project fixture](graphql_project.py).
+Run `python3 -B scripts/compat.py run compat.benchmark.test_graphql_project`
+for the offline controls.
+
+Send 16 server queries from the CE inventory with their original
+`fullPath`, `projectPath` or `projectFullPath` variable. Test the owner,
+an independent outsider and an anonymous reader on every query. Also
+test the Reporter or Developer where the E8 assignment calls for one.
+All accounts are synthetic. Check membership and identity through REST.
+
+Read each selection on the original repository, immediately after the
+owner creates `next` and changes both the default branch and description,
+and after restarting the server. Then have the owner query a missing
+project. Each phase checks the REST project, grants and repository
+independently. Git must advertise the right symbolic HEAD even though the
+branches point to the same commit. A present null project differs from
+missing data, top-level null or a GraphQL error, including on HTTP 200.
+
+The expected permission projections follow `examples/e8/probe/graphql.rs`
+and the pinned `app/graphql/types/permission_types/project.rb`.
+Use the CE project defaults in `db/structure.sql` with
+`app/graphql/types/ci/ci_cd_setting_type.rb`. Expect no pipelines, forks
+or job token use in this fresh fixture. With no catalog resource,
+`app/graphql/types/project_type.rb` returns false for `isCatalogResource`
+and null for `isPublished`.
+
+The schedule has 172 GraphQL requests, including the 16 missing-project
+controls. The two REST writes are counted once in the owner's
+`getProjectRootRef` case. Setup, introspection, Git and REST checks add
+no extra votes. The proposed 52 role cases have 1,044 steps across the
+six required legs. The proposal covers only the 16 operation IDs.
+The W02 `Query.project` root remains separate. No paired leg is run.
