@@ -34,6 +34,7 @@ import rest_artifacts as artifacts
 import rest_pipeline_reports as reports
 import rest_resource_groups as queues
 import rest_job_transitions as attempts
+import rest_artifact_cleanup as cleanup
 import rest_maven as maven
 import rest_npm as npm
 import rest_approvals as approvals
@@ -71,6 +72,7 @@ PYPI = "fc06ac6d04d78e3da08b3909438b2699423475597e148e4f131b390b9ce0c7b2"
 HELM = "4f49647ddfba4529232f93b529be160dad85dae9087a849f3994a49eb1c4374a"
 COMPOSER = "d5c64e507ef145ce5872937da72c881987478c3b70890fa4e4612b93f1ceb3d4"
 CONAN = "2e2b521939d500d540df5d758e5c93177d56cdb0bb8a2267dfdfa03b0d2114c0"
+CLEANUP = "813d35316ff3e933fe78267dbac8beaf8dee1c8bdf9cd409979568b02e2862ac"
 ATTEMPTS = "1fb420b85679237c4eef0e2f2e2f1d723c2d7d64ef2fdaf7d5467eff5a56ff8e"
 QUEUES = "2971829c939c533742c596395cc5474085f5baa17d25746879cdfe51147a48f3"
 REPORTS = "277bf68ba68a09048052a16fc1066c764e6645a2b6755079e4c9dd19194631f6"
@@ -174,10 +176,10 @@ def replay(data, source, binary, driver, *, unsigned=False, file_head=False, com
            markdown_uploads=False, group_uploads=False, badge_scope=False, label_scope=False,
            milestone_scope=False, board_scope=False, schedule_scope=False, integration_scope=False,
            variable_scope=False, snippet_scope=False, note_scope=False, template_scope=False, work_scope=False, validation_scope=False,
-           rule_scope=False, audience_scope=False, time_scope=False, delivery_scope=False, award_scope=False, thread_scope=False, protection_scope=False, subscription_scope=False, nuget_scope=False, terraform_scope=False, pypi_scope=False, helm_scope=False, composer_scope=False, conan_scope=False, maven_scope=False, archive_scope=False, artifact_scope=False, report_scope=False, queue_scope=False, attempt_scope=False, npm_scope=False, approval_scope=False, write_scope=False, action_scope=False, draft_scope=False, index_scope=False):
+           rule_scope=False, audience_scope=False, time_scope=False, delivery_scope=False, award_scope=False, thread_scope=False, protection_scope=False, subscription_scope=False, nuget_scope=False, terraform_scope=False, pypi_scope=False, helm_scope=False, composer_scope=False, conan_scope=False, maven_scope=False, archive_scope=False, artifact_scope=False, report_scope=False, queue_scope=False, attempt_scope=False, cleanup_scope=False, npm_scope=False, approval_scope=False, write_scope=False, action_scope=False, draft_scope=False, index_scope=False):
     ledger.require(sum((unsigned, file_head, commit_statuses, markdown_uploads, group_uploads, badge_scope,
                         label_scope, milestone_scope, board_scope, schedule_scope, integration_scope, variable_scope, snippet_scope,
-                        note_scope, template_scope, work_scope, validation_scope, rule_scope, audience_scope, time_scope, delivery_scope, award_scope, thread_scope, protection_scope, subscription_scope, nuget_scope, terraform_scope, pypi_scope, helm_scope, composer_scope, conan_scope, maven_scope, archive_scope, artifact_scope, report_scope, queue_scope, attempt_scope, npm_scope, approval_scope, write_scope, action_scope, draft_scope, index_scope)) <= 1,
+                        note_scope, template_scope, work_scope, validation_scope, rule_scope, audience_scope, time_scope, delivery_scope, award_scope, thread_scope, protection_scope, subscription_scope, nuget_scope, terraform_scope, pypi_scope, helm_scope, composer_scope, conan_scope, maven_scope, archive_scope, artifact_scope, report_scope, queue_scope, attempt_scope, cleanup_scope, npm_scope, approval_scope, write_scope, action_scope, draft_scope, index_scope)) <= 1,
                    "mixed T02 plans")
     pins = selector_inventory.pins("rest", data)
     ledger.require(pins == dict(driver_sha=driver, source_sha_declared=source, binary_sha256=binary),
@@ -187,7 +189,7 @@ def replay(data, source, binary, driver, *, unsigned=False, file_head=False, com
                   "request_plan_sha256".split())
     ledger.hexadecimal(data["commit"], 40)
     if (milestone_scope or board_scope or schedule_scope or integration_scope or variable_scope or snippet_scope
-            or note_scope or template_scope or work_scope or validation_scope or rule_scope or audience_scope or time_scope or delivery_scope or award_scope or thread_scope or protection_scope or subscription_scope or nuget_scope or terraform_scope or pypi_scope or helm_scope or composer_scope or conan_scope or maven_scope or archive_scope or artifact_scope or report_scope or queue_scope or attempt_scope or npm_scope or approval_scope or write_scope or action_scope or draft_scope or index_scope):
+            or note_scope or template_scope or work_scope or validation_scope or rule_scope or audience_scope or time_scope or delivery_scope or award_scope or thread_scope or protection_scope or subscription_scope or nuget_scope or terraform_scope or pypi_scope or helm_scope or composer_scope or conan_scope or maven_scope or archive_scope or artifact_scope or report_scope or queue_scope or attempt_scope or cleanup_scope or npm_scope or approval_scope or write_scope or action_scope or draft_scope or index_scope):
         if delivery_scope:
             ledger.require(data["request_plan_sha256"] == delivery.digest() == DELIVERY, "wrong delivery plan")
             return resource_cases(data, delivery.MODE, delivery.ROUTES, delivery.DOMAINS, delivery.FIXTURE,
@@ -242,6 +244,12 @@ def replay(data, source, binary, driver, *, unsigned=False, file_head=False, com
                                   conan.STATE, conan.requests, lambda req, r: conan.project(
                                       req, r["status"], r["media_ok"], r["headers"], r["body_ok"],
                                       r["schema_ok"], r["protocol_ok"], r["alternate_ok"], r["file_ok"], r["ready_ok"]))
+        elif cleanup_scope:
+            ledger.require(data["request_plan_sha256"] == cleanup.digest() == CLEANUP, "wrong cleanup plan")
+            return resource_cases(data, cleanup.MODE, cleanup.ROUTES, "W07R", cleanup.FIXTURE,
+                                  cleanup.STATE, cleanup.requests, lambda req, r: cleanup.project(
+                                      req, r["status"], r["media_ok"], r["headers"], r["body_ok"],
+                                      r["schema_ok"], r["selection_ok"], r["persisted_ok"], r["envelope_ok"]))
         elif attempt_scope:
             ledger.require(data["request_plan_sha256"] == attempts.digest() == ATTEMPTS, "wrong job action plan")
             return resource_cases(data, attempts.MODE, attempts.ROUTES, attempts.DOMAINS, attempts.FIXTURE,
@@ -437,7 +445,7 @@ def replay(data, source, binary, driver, *, unsigned=False, file_head=False, com
 
 
 def bind(row, cases, route=rest_tags.ROUTE):
-    resource = route in uploads.ALIASES or any(route in m.ROUTES for m in (badges, labels, milestones, boards, schedules, integrations, variables, snippets, conversations, templates, items, validation, rules, audiences, times, delivery, reactions, threads, protections, subscriptions, nuget, modules, pypi, helm, composer, conan, maven, archive, artifacts, reports, queues, attempts, npm, approvals, drafts, indexes, actions, writes))
+    resource = route in uploads.ALIASES or any(route in m.ROUTES for m in (badges, labels, milestones, boards, schedules, integrations, variables, snippets, conversations, templates, items, validation, rules, audiences, times, delivery, reactions, threads, protections, subscriptions, nuget, modules, pypi, helm, composer, conan, maven, archive, artifacts, reports, queues, attempts, cleanup, npm, approvals, drafts, indexes, actions, writes))
     ledger.require(route in SLUGS or resource, "unknown route")
     domain, roles = "W03", list(ROLES)
     if resource:
@@ -477,6 +485,10 @@ def bind(row, cases, route=rest_tags.ROUTE):
             fixture, state, domain = conan.FIXTURE, conan.STATE, "W08"
             plan = conan.requests(False)
             slug = conan.ROUTES[route]
+        elif route in cleanup.ROUTES:
+            fixture, state, domain = cleanup.FIXTURE, cleanup.STATE, "W07R"
+            plan = cleanup.requests(False)
+            slug = cleanup.ROUTES[route]
         elif route in attempts.ROUTES:
             fixture, state, domain = attempts.FIXTURE, attempts.STATE, attempts.DOMAINS[route]
             plan = attempts.requests(False)
@@ -660,6 +672,8 @@ def run(args):
         composer.check_ce(args.ce_source)
     elif args.conan:
         conan.check_ce(args.ce_source)
+    elif args.artifact_cleanup:
+        cleanup.check_ce(args.ce_source)
     elif args.job_transitions:
         attempts.check_ce(args.ce_source)
     elif args.resource_groups:
@@ -741,7 +755,9 @@ def run(args):
                           template_scope=args.template_catalog, work_scope=args.work_items, validation_scope=args.integration_validation,
                           rule_scope=args.registry_rules, audience_scope=args.feature_audiences, time_scope=args.issuable_time,
                           delivery_scope=args.deployment_windows, award_scope=args.issuable_awards,
-                          thread_scope=args.discussions, protection_scope=args.protections, subscription_scope=args.subscriptions, nuget_scope=args.nuget, terraform_scope=args.terraform, pypi_scope=args.pypi, helm_scope=args.helm, composer_scope=args.composer, conan_scope=args.conan, maven_scope=args.maven, archive_scope=args.archive, artifact_scope=args.job_artifacts, report_scope=args.pipeline_reports, queue_scope=args.resource_groups, attempt_scope=args.job_transitions, npm_scope=args.npm, approval_scope=args.approvals, write_scope=args.commit_actions, action_scope=args.merge_actions, draft_scope=args.drafts, index_scope=args.group_issues)
+                          thread_scope=args.discussions, protection_scope=args.protections, subscription_scope=args.subscriptions, nuget_scope=args.nuget, terraform_scope=args.terraform, pypi_scope=args.pypi, helm_scope=args.helm, composer_scope=args.composer, conan_scope=args.conan, maven_scope=args.maven, archive_scope=args.archive, artifact_scope=args.job_artifacts, report_scope=args.pipeline_reports, queue_scope=args.resource_groups, attempt_scope=args.job_transitions, cleanup_scope=args.artifact_cleanup, npm_scope=args.npm, approval_scope=args.approvals, write_scope=args.commit_actions, action_scope=args.merge_actions, draft_scope=args.drafts, index_scope=args.group_issues)
+    if args.artifact_cleanup:
+        cleanup.require_cleanup(data)
     if args.job_transitions:
         attempts.require_attempts(data)
     if args.resource_groups:
@@ -788,6 +804,8 @@ def run(args):
             prefix = composer.ROUTES[route]
         elif route in conan.ROUTES:
             prefix = conan.ROUTES[route]
+        elif route in cleanup.ROUTES:
+            prefix = cleanup.ROUTES[route]
         elif route in attempts.ROUTES:
             prefix = attempts.ROUTES[route]
         elif route in queues.ROUTES:
@@ -868,12 +886,12 @@ def run(args):
                    unchanged=data["unchanged"], outcome=data["outcome"], paired=False, approved=False,
                    behavioral_passes=0, blocked_legs=list(ledger.LEGS),
                    files={name: ledger.digest(raw) for name, raw in files.items()})
-    if (args.deployment_windows or args.protections or args.nuget or args.terraform or args.pypi or args.helm or args.composer or args.conan or args.maven or args.archive or args.job_artifacts or args.pipeline_reports or args.resource_groups or args.job_transitions or args.npm or args.approvals or args.commit_actions or args.merge_actions or args.drafts or args.group_issues or args.subscriptions or args.discussions or args.issuable_awards or args.issuable_time or args.feature_audiences or args.registry_rules or args.integration_validation or args.work_items or args.template_catalog or args.snippet_notes or args.snippet_files or args.ci_variables or args.task_integrations or args.schedules or args.boards or args.milestones or args.labels or args.badges or args.unsigned_refs or args.file_head or args.commit_statuses
+    if (args.deployment_windows or args.protections or args.nuget or args.terraform or args.pypi or args.helm or args.composer or args.conan or args.maven or args.archive or args.job_artifacts or args.pipeline_reports or args.resource_groups or args.job_transitions or args.artifact_cleanup or args.npm or args.approvals or args.commit_actions or args.merge_actions or args.drafts or args.group_issues or args.subscriptions or args.discussions or args.issuable_awards or args.issuable_time or args.feature_audiences or args.registry_rules or args.integration_validation or args.work_items or args.template_catalog or args.snippet_notes or args.snippet_files or args.ci_variables or args.task_integrations or args.schedules or args.boards or args.milestones or args.labels or args.badges or args.unsigned_refs or args.file_head or args.commit_statuses
             or args.markdown_uploads or args.group_uploads):
         summary["routes"] = routes
     else:
         summary["route"] = rest_tags.ROUTE
-    if args.deployment_windows or args.protections or args.nuget or args.terraform or args.pypi or args.helm or args.composer or args.conan or args.maven or args.archive or args.job_artifacts or args.pipeline_reports or args.resource_groups or args.job_transitions or args.npm or args.approvals or args.commit_actions or args.merge_actions or args.drafts or args.group_issues or args.subscriptions or args.discussions or args.issuable_awards or args.issuable_time or args.feature_audiences or args.registry_rules or args.integration_validation or args.work_items or args.template_catalog or args.snippet_notes or args.snippet_files or args.ci_variables or args.task_integrations or args.schedules:
+    if args.deployment_windows or args.protections or args.nuget or args.terraform or args.pypi or args.helm or args.composer or args.conan or args.maven or args.archive or args.job_artifacts or args.pipeline_reports or args.resource_groups or args.job_transitions or args.artifact_cleanup or args.npm or args.approvals or args.commit_actions or args.merge_actions or args.drafts or args.group_issues or args.subscriptions or args.discussions or args.issuable_awards or args.issuable_time or args.feature_audiences or args.registry_rules or args.integration_validation or args.work_items or args.template_catalog or args.snippet_notes or args.snippet_files or args.ci_variables or args.task_integrations or args.schedules:
         summary.update(route_gaps=route_gaps(observed), observed_steps=len(observed))
     if args.boards:
         summary.update(route_gaps=route_gaps(observed), observed_steps=len(observed),
@@ -900,6 +918,7 @@ def main():
     plan.add_argument("--helm", action="store_true")
     plan.add_argument("--composer", action="store_true")
     plan.add_argument("--conan", action="store_true")
+    plan.add_argument("--artifact-cleanup", action="store_true")
     plan.add_argument("--job-transitions", action="store_true")
     plan.add_argument("--resource-groups", action="store_true")
     plan.add_argument("--pipeline-reports", action="store_true")

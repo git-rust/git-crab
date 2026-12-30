@@ -40,6 +40,7 @@ import rest_artifacts as artifacts
 import rest_pipeline_reports as reports
 import rest_resource_groups as queues
 import rest_job_transitions as attempts
+import rest_artifact_cleanup as cleanup
 import rest_maven as maven
 import rest_maven_scopes as maven_scopes
 import rest_npm as npm
@@ -286,10 +287,10 @@ def resource_reader(origin, credentials, users, contract, *, template_catalog=No
     gid = group["id"]
     levels = {users["owner"]: 50, users["reporter"]: 20}
     api(origin, owner, f"/groups/{gid}/members", dict(user_id=users["reporter"], access_level=20))
-    if contract in (audiences, delivery, protections, writes, nuget, group_feed, modules, pypi, group_pypi, helm, composer, conan, maven, maven_scopes, archive, artifacts, reports, queues, attempts, npm, subscriptions, approvals, drafts, indexes, actions, cancellations):
+    if contract in (audiences, delivery, protections, writes, nuget, group_feed, modules, pypi, group_pypi, helm, composer, conan, maven, maven_scopes, archive, artifacts, reports, queues, attempts, cleanup, npm, subscriptions, approvals, drafts, indexes, actions, cancellations):
         api(origin, owner, f"/groups/{gid}/members", dict(user_id=users["maintainer"], access_level=40))
         levels[users["maintainer"]] = 40
-    if contract in (npm, nuget, group_feed, modules, pypi, group_pypi, helm, composer, conan, maven, maven_scopes, archive, artifacts, reports, queues, attempts):
+    if contract in (npm, nuget, group_feed, modules, pypi, group_pypi, helm, composer, conan, maven, maven_scopes, archive, artifacts, reports, queues, attempts, cleanup):
         developer = api(origin, credentials["developer"], "/user")
         require(developer["username"] == npm.DEVELOPER and developer.get("is_admin", False) is False
                 and type(developer["id"]) is int and developer["id"] > 0 and developer["id"] not in users.values())
@@ -300,14 +301,14 @@ def resource_reader(origin, credentials, users, contract, *, template_catalog=No
         other = api(origin, owner, "/projects", dict(name="separate", path="separate", namespace_id=gid,
                     visibility="private", auto_devops_enabled=False))
         api(origin, owner, f"/projects/{other['id']}/feature_flags_user_lists", dict(name="Separate", user_xids="x"))
-    if contract in (labels, milestones, boards, templates, times, delivery, indexes, archive, artifacts, reports, queues, attempts):
+    if contract in (labels, milestones, boards, templates, times, delivery, indexes, archive, artifacts, reports, queues, attempts, cleanup):
         guest = api(origin, credentials["guest"], "/user")
         require(guest["username"] == contract.GUEST and not guest.get("is_admin") and type(guest["id"]) is int
                 and guest["id"] > 0 and guest["id"] not in users.values())
         api(origin, owner, f"/groups/{gid}/members", dict(user_id=guest["id"], access_level=10))
         levels[guest["id"]] = 10
     options = dict(builds_access_level="disabled", default_branch="main") if contract is milestones else {}
-    if contract in (reports, queues, attempts):
+    if contract in (reports, queues, attempts, cleanup):
         options = dict(default_branch="main", public_jobs=True, builds_access_level="enabled")
     if contract in (schedules, delivery, artifacts):
         options = dict(default_branch="main")
@@ -330,7 +331,7 @@ def resource_reader(origin, credentials, users, contract, *, template_catalog=No
         ids.update({role: users[role] for role in snippets.USERS})
     if contract is attempts:
         ids.update(maintainer=users["maintainer"], developer=developer["id"])
-    if contract in (schedules, reports, queues, attempts):
+    if contract in (schedules, reports, queues, attempts, cleanup):
         ids["owner"] = users["owner"]
     require(all(type(value) is int and value > 0 for value in ids.values()))
     handles = dict(catalog=template_catalog) if contract is templates else {}
@@ -342,7 +343,7 @@ def resource_reader(origin, credentials, users, contract, *, template_catalog=No
         indexes.seed(api, origin, credentials, ids, handles)
     if contract is actions:
         actions.seed(api, origin, owner, ids, handles, source, git_ops)
-    if contract in (artifacts, reports, queues, attempts):
+    if contract in (artifacts, reports, queues, attempts, cleanup):
         contract.fixture.seed(api, origin, owner, ids["project"], handles, source, git_ops, remote)
     if contract in (writes, composer, archive):
         contract.seed(origin, owner, handles, source, git_ops, remote)
@@ -357,24 +358,24 @@ def resource_reader(origin, credentials, users, contract, *, template_catalog=No
         require(g["id"] == gid and p["id"] == ids["project"] and p["namespace"]["id"] == gid
                 and g["full_path"] == contract.GROUP and p["path_with_namespace"] == contract.PATH
                 and g["visibility"] == p["visibility"] == "private")
-        if contract in (reports, queues, attempts):
+        if contract in (reports, queues, attempts, cleanup):
             require(p["public_jobs"] is True and p["builds_access_level"] == "enabled" and p["default_branch"] == "main")
         if contract is composer:
             require(p["ssh_url_to_repo"] == composer.SSH)
         members = api(app, owner, f"/groups/{gid}/members/all")
         require(len(members) == len(levels) and {m["id"]: m["access_level"] for m in members} == levels)
-        if contract in (npm, nuget, group_feed, modules, pypi, group_pypi, helm, composer, conan, maven, maven_scopes, archive, artifacts, reports, queues, attempts):
+        if contract in (npm, nuget, group_feed, modules, pypi, group_pypi, helm, composer, conan, maven, maven_scopes, archive, artifacts, reports, queues, attempts, cleanup):
             actor = api(app, credentials["developer"], "/user")
             require(actor["username"] == npm.DEVELOPER and actor.get("is_admin", False) is False
                     and actor["id"] == developer["id"] and levels[actor["id"]] == 30)
-        if contract in (labels, milestones, boards, templates, times, delivery, indexes, archive, artifacts, reports, queues, attempts):
+        if contract in (labels, milestones, boards, templates, times, delivery, indexes, archive, artifacts, reports, queues, attempts, cleanup):
             actor = api(app, credentials["guest"], "/user")
             require(actor["username"] == contract.GUEST and not actor.get("is_admin") and levels[actor["id"]] == 10)
 
     def read_resources(app, tokens, commit, pid):
         check(app)
         kwargs = dict(ids=ids, handles=handles)
-        if contract in (protections, approvals, actions, writes, composer, archive, artifacts, reports, queues, attempts):
+        if contract in (protections, approvals, actions, writes, composer, archive, artifacts, reports, queues, attempts, cleanup):
             kwargs.update(read_refs=partial(repository_refs, app, owner, source, path=contract.PATH))
         result = contract.read(app, tokens, commit, pid, **kwargs)
         check(app)
@@ -387,10 +388,10 @@ def diagnostic(output, binary, *, tag_pages=False, unsigned=False, file_head=Fal
                commit_statuses=False, markdown_uploads=False, group_uploads=False, badge_scope=False, label_scope=False,
                milestone_scope=False, board_scope=False, schedule_scope=False, integration_scope=False,
                variable_scope=False, snippet_scope=False, note_scope=False, template_catalog=None, work_scope=False, validation_scope=False,
-               rule_scope=False, audience_scope=False, time_scope=False, delivery_scope=False, award_scope=False, thread_scope=False, protection_scope=False, subscription_scope=False, nuget_scope=False, nuget_group_scope=False, terraform_scope=False, pypi_scope=False, pypi_group_scope=False, helm_scope=False, composer_scope=False, conan_scope=False, maven_scope=False, maven_secondary=False, archive_scope=False, artifact_scope=False, report_scope=False, queue_scope=False, attempt_scope=False, registry_schemas=None, npm_scope=False, approval_scope=False, write_scope=False, action_scope=False, cancellation_scope=False, draft_scope=False, index_scope=False):
+               rule_scope=False, audience_scope=False, time_scope=False, delivery_scope=False, award_scope=False, thread_scope=False, protection_scope=False, subscription_scope=False, nuget_scope=False, nuget_group_scope=False, terraform_scope=False, pypi_scope=False, pypi_group_scope=False, helm_scope=False, composer_scope=False, conan_scope=False, maven_scope=False, maven_secondary=False, archive_scope=False, artifact_scope=False, report_scope=False, queue_scope=False, attempt_scope=False, cleanup_scope=False, registry_schemas=None, npm_scope=False, approval_scope=False, write_scope=False, action_scope=False, cancellation_scope=False, draft_scope=False, index_scope=False):
     require(sum((tag_pages, unsigned, file_head, commit_statuses, markdown_uploads, group_uploads, badge_scope,
                  label_scope, milestone_scope, board_scope, schedule_scope, integration_scope, variable_scope, snippet_scope,
-                 note_scope, template_catalog is not None, work_scope, validation_scope, rule_scope, audience_scope, time_scope, delivery_scope, award_scope, thread_scope, protection_scope, subscription_scope, nuget_scope, nuget_group_scope, terraform_scope, pypi_scope, pypi_group_scope, helm_scope, composer_scope, conan_scope, maven_scope, maven_secondary, archive_scope, artifact_scope, report_scope, queue_scope, attempt_scope, npm_scope, approval_scope, write_scope, action_scope, cancellation_scope, draft_scope, index_scope)) <= 1)
+                 note_scope, template_catalog is not None, work_scope, validation_scope, rule_scope, audience_scope, time_scope, delivery_scope, award_scope, thread_scope, protection_scope, subscription_scope, nuget_scope, nuget_group_scope, terraform_scope, pypi_scope, pypi_group_scope, helm_scope, composer_scope, conan_scope, maven_scope, maven_secondary, archive_scope, artifact_scope, report_scope, queue_scope, attempt_scope, cleanup_scope, npm_scope, approval_scope, write_scope, action_scope, cancellation_scope, draft_scope, index_scope)) <= 1)
     reader = files.read if file_head else refs.read if unsigned else tags.read if tag_pages else read
     tag_pages = tag_pages or unsigned
     env = {k: os.environ[k] for k in ("PATH", "LD_LIBRARY_PATH", "PGSHAREDIR") if k in os.environ}
@@ -419,7 +420,7 @@ def diagnostic(output, binary, *, tag_pages=False, unsigned=False, file_head=Fal
             output["stage"] = "accounts"
             credentials = {role: smoke.run(binary, "create-user", name, env=env).stdout.decode().strip()
                            for role, name in NAMES.items()}
-            if npm_scope or nuget_scope or nuget_group_scope or terraform_scope or pypi_scope or pypi_group_scope or helm_scope or composer_scope or conan_scope or maven_scope or maven_secondary or archive_scope or artifact_scope or report_scope or queue_scope or attempt_scope:
+            if npm_scope or nuget_scope or nuget_group_scope or terraform_scope or pypi_scope or pypi_group_scope or helm_scope or composer_scope or conan_scope or maven_scope or maven_secondary or archive_scope or artifact_scope or report_scope or queue_scope or attempt_scope or cleanup_scope:
                 token = smoke.run(binary, "create-user", npm.DEVELOPER, env=env).stdout.decode().strip()
                 require(token and token not in credentials.values())
                 credentials["developer"] = token
@@ -430,10 +431,10 @@ def diagnostic(output, binary, *, tag_pages=False, unsigned=False, file_head=Fal
                 credentials["admin"] = token
             choices = ((delivery_scope, delivery), (time_scope, times), (audience_scope, audiences), (rule_scope, rules), (validation_scope, validation), (work_scope, items), (template_catalog is not None, templates),
                        (note_scope, conversations), (snippet_scope, snippets), (variable_scope, variables), (integration_scope, integrations),
-                       (schedule_scope, schedules), (award_scope, reactions), (thread_scope, threads), (subscription_scope, subscriptions), (nuget_scope, nuget), (nuget_group_scope, group_feed), (terraform_scope, modules), (pypi_scope, pypi), (pypi_group_scope, group_pypi), (helm_scope, helm), (composer_scope, composer), (conan_scope, conan), (maven_scope, maven), (maven_secondary, maven_scopes), (archive_scope, archive), (artifact_scope, artifacts), (report_scope, reports), (queue_scope, queues), (attempt_scope, attempts), (npm_scope, npm), (approval_scope, approvals), (write_scope, writes), (action_scope, actions), (cancellation_scope, cancellations), (draft_scope, drafts), (index_scope, indexes), (protection_scope, protections),
+                       (schedule_scope, schedules), (award_scope, reactions), (thread_scope, threads), (subscription_scope, subscriptions), (nuget_scope, nuget), (nuget_group_scope, group_feed), (terraform_scope, modules), (pypi_scope, pypi), (pypi_group_scope, group_pypi), (helm_scope, helm), (composer_scope, composer), (conan_scope, conan), (maven_scope, maven), (maven_secondary, maven_scopes), (archive_scope, archive), (artifact_scope, artifacts), (report_scope, reports), (queue_scope, queues), (attempt_scope, attempts), (cleanup_scope, cleanup), (npm_scope, npm), (approval_scope, approvals), (write_scope, writes), (action_scope, actions), (cancellation_scope, cancellations), (draft_scope, drafts), (index_scope, indexes), (protection_scope, protections),
                        (board_scope, boards), (milestone_scope, milestones), (label_scope, labels), (badge_scope, badges))
             resource = next((module for selected, module in choices if selected), None)
-            if resource in (labels, milestones, boards, templates, times, delivery, indexes, archive, artifacts, reports, queues, attempts):
+            if resource in (labels, milestones, boards, templates, times, delivery, indexes, archive, artifacts, reports, queues, attempts, cleanup):
                 token = smoke.run(binary, "create-user", resource.GUEST, env=env).stdout.decode().strip()
                 require(token and token not in credentials.values())
                 credentials["guest"] = token
@@ -496,6 +497,7 @@ def main():
     mode.add_argument("--helm", action="store_true", help="check Helm chart publication, indexes and archives")
     mode.add_argument("--composer", action="store_true", help="check Composer publication, metadata and Git archives")
     mode.add_argument("--conan", action="store_true", help="check Conan project recipes, files and revisions")
+    mode.add_argument("--artifact-cleanup", action="store_true", help="check archive retention and log erasure")
     mode.add_argument("--job-transitions", action="store_true", help="check manual jobs and pipeline retry histories")
     mode.add_argument("--resource-groups", action="store_true", help="check resource queue ordering and handoff")
     mode.add_argument("--pipeline-reports", action="store_true", help="check pipeline selection and JUnit reports")
@@ -564,6 +566,8 @@ def main():
         output.update(request_plan_sha256=composer.digest(), mode=composer.MODE, routes=list(composer.ROUTES))
     elif args.conan:
         output.update(request_plan_sha256=conan.digest(), mode=conan.MODE, routes=list(conan.ROUTES))
+    elif args.artifact_cleanup:
+        output.update(request_plan_sha256=cleanup.digest(), mode=cleanup.MODE, routes=list(cleanup.ROUTES))
     elif args.job_transitions:
         output.update(request_plan_sha256=attempts.digest(), mode=attempts.MODE, routes=list(attempts.ROUTES))
     elif args.resource_groups:
@@ -678,6 +682,8 @@ def main():
             registry_schemas = composer.check_ce(args.ce_source)
         elif args.conan:
             conan.check_ce(args.ce_source)
+        elif args.artifact_cleanup:
+            cleanup.check_ce(args.ce_source)
         elif args.job_transitions:
             attempts.check_ce(args.ce_source)
         elif args.resource_groups:
@@ -747,7 +753,7 @@ def main():
                    template_catalog=template_catalog, work_scope=args.work_items, validation_scope=args.integration_validation,
                    rule_scope=args.registry_rules, audience_scope=args.feature_audiences, time_scope=args.issuable_time,
                    delivery_scope=args.deployment_windows, award_scope=args.issuable_awards,
-                   thread_scope=args.discussions, protection_scope=args.protections, subscription_scope=args.subscriptions, nuget_scope=args.nuget, nuget_group_scope=args.nuget_groups, terraform_scope=args.terraform, pypi_scope=args.pypi, pypi_group_scope=args.pypi_groups, helm_scope=args.helm, composer_scope=args.composer, conan_scope=args.conan, maven_scope=args.maven, maven_secondary=args.maven_scopes, archive_scope=args.archive, artifact_scope=args.job_artifacts, report_scope=args.pipeline_reports, queue_scope=args.resource_groups, attempt_scope=args.job_transitions, registry_schemas=registry_schemas, npm_scope=args.npm, approval_scope=args.approvals, write_scope=args.commit_actions, action_scope=args.merge_actions, cancellation_scope=args.merge_cancellations, draft_scope=args.drafts, index_scope=args.group_issues)
+                   thread_scope=args.discussions, protection_scope=args.protections, subscription_scope=args.subscriptions, nuget_scope=args.nuget, nuget_group_scope=args.nuget_groups, terraform_scope=args.terraform, pypi_scope=args.pypi, pypi_group_scope=args.pypi_groups, helm_scope=args.helm, composer_scope=args.composer, conan_scope=args.conan, maven_scope=args.maven, maven_secondary=args.maven_scopes, archive_scope=args.archive, artifact_scope=args.job_artifacts, report_scope=args.pipeline_reports, queue_scope=args.resource_groups, attempt_scope=args.job_transitions, cleanup_scope=args.artifact_cleanup, registry_schemas=registry_schemas, npm_scope=args.npm, approval_scope=args.approvals, write_scope=args.commit_actions, action_scope=args.merge_actions, cancellation_scope=args.merge_cancellations, draft_scope=args.drafts, index_scope=args.group_issues)
     except Exception as error:
         # Keep command lines, server logs, URLs and HTTP bodies in the disposable workspace.
         output["fault"] = type(error).__name__

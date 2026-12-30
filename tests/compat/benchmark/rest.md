@@ -834,6 +834,41 @@ denial or an empty result cannot replace a populated report. Keep Guest
 and error differences on their specific selectors. Only projected checks
 leave the run. The paired CE, E8 and conversion legs remain unverified.
 
+## Artifact retention, cleanup and log erasure (W07R)
+
+Use `--artifact-cleanup` with `rest_local.py` and both
+`rest_tag_bindings.py` commands. Run
+`python3 -B scripts/compat.py run compat.benchmark.test_rest_artifact_cleanup --timeout 90`
+for the offline tests. The [plan](rest_artifact_cleanup.py) covers
+`POST /projects/:id/jobs/:job_id/artifacts/keep`,
+`DELETE /projects/:id/jobs/:job_id/artifacts`,
+`POST /projects/:id/jobs/:job_id/erase` and `DELETE /projects/:id/artifacts`.
+
+The [fixture](rest_cleanup_fixture.py) uses an isolated private project
+with public jobs enabled. Four pushes produce six jobs with distinct
+equal-length ZIPs and individual logs. Local coordinator calls upload
+the archives with a one-day expiry and finish the jobs with the byte
+count and CRC32 of each log. No job script or external runner executes.
+
+Check the initial expiry windows, job IDs, commits and pipeline status.
+Exercise seven roles, including a Developer trying to erase someone
+else's topic job. Verify the full project job inventory after each
+write. Check job detail, archive bytes, ZIP layout, member and log by job
+ID for the affected jobs. Only the selected expiry can change on keep.
+Project cleanup must preserve the latest completed and latest successful
+pipelines per ref. Check that both older archives lose member access,
+then wait up to 45 seconds for the local collector. Keep both logs.
+Verify that deleting one archive leaves its log and that erasure clears
+the log, removes any remaining archive and sets a fresh erasure timestamp.
+
+The first batch has 37 mutation requests and 42 job reads. Repeat all 42
+reads after restart. Full controls also run before and after both batches.
+Require actual successful actions, matching byte and state checks, and
+unchanged denials and retries. Keep differences in denial messages, Guest
+access and the project cleanup 202 envelope visible. The job reads are
+readbacks of the four actions. Only projected results leave the run.
+All six paired legs remain unverified.
+
 ## Private job artifacts by ref (W07R)
 
 Use `--job-artifacts` with `rest_local.py` and both `rest_tag_bindings.py`
