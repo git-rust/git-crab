@@ -40,6 +40,32 @@ with `Path` arguments and textual digests. It returns a mapping of file names to
 bytes. The standalone verifier expects exactly that set of files. The builder
 reads the inventory incrementally and never copies it into the output.
 
+## Find missing fixture bindings
+
+Add `--binding-gaps` to both `write` and `verify` with a separate output
+directory. This runs the same inventory, profile and partition checks in
+memory. It exports two files for the people assigning fixtures.
+
+* `binding-gaps.csv` lists each required key with `no_mapping` in
+  `untested.csv` exactly once, using the same domain, kind and public ID.
+  It includes the T suite, severity and an E8 assignment flag. A historical
+  assignment alone provides no executable binding. `missing_inputs` lists
+  absent field names. Client names, roles, raw IDs and fixture values
+  stay private.
+* `binding-summary.json` preserves the scope summary and input pins.
+  `gaps` equals required keys minus mapped keys. `assigned_e8_gaps`
+  counts gaps with a prior E8 assignment. `partial_matrix` counts gaps
+  with all inputs present but missing combinations. The summary also
+  binds the CSV bytes with SHA-256.
+
+A cell is one role, client, data state and leg. `missing_cells` counts
+uncovered cells among all combinations of the declared axes. When any
+axis is empty, the count is `N/A`. Cases covering the same cell count
+once. A named case with a missing fixture, unknown case ID or missing leg
+still fails verification. An empty gap list can coexist with unresolved
+source dispositions. The exit codes and lack of behavioral credit stay
+the same.
+
 ## Units and privacy
 
 * `inventory.csv` lists counts by domain and kind. `coverage.csv` consolidates

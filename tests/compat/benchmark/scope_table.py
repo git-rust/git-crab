@@ -6,9 +6,11 @@ import hashlib
 import io
 from itertools import product
 import json
+from math import prod
 from pathlib import Path
 import re
 import subprocess
+from typing import NamedTuple
 
 import ce_sources
 import inventory
@@ -86,7 +88,41 @@ def nonvoting(row):
     return "reviewed_support", "", row["review"], ledger.digest(row["reason"].encode())
 
 
-def count(row, cases, selected, groups, missing, exclusions, metadata, ce_source):
+class BindingGap(NamedTuple):
+    domain: str
+    kind: str
+    id: str
+    suite: str
+    severity: str
+    assigned_e8: int
+    missing_inputs: str
+    missing_cells: int | str
+
+
+def binding_gap(row, alias, cases):
+    """Describe a required key after its named cases have passed mapping validation."""
+    ledger.require(row["suite"] in ("T01", "T02", "T03", "T04", "T05")
+                   and row["severity"] in ("P0", "P1", "P2"), "invalid binding owner")
+    axes = ("roles", "clients", "data_states")
+    for key in axes:
+        values = row[key]
+        ledger.require(isinstance(values, list) and all(isinstance(v, str) and v.strip() for v in values)
+                       and len(values) == len(set(values)), "invalid binding axis")
+    ledger.require(row["fixture"] is None or isinstance(row["fixture"], str) and row["fixture"].strip(),
+                   "invalid fixture")
+    missing = [key for key in ("scenario_ids", "fixture", *axes) if not row[key]]
+    cells = "N/A"
+    if all(row[key] for key in axes):
+        # Every named case supplies all mandatory legs. Two cases can cover the same cell.
+        covered = {(case["role"], case["client"], case["data_state"])
+                   for case in (cases[name] for name in row["scenario_ids"])}
+        cells = (prod(len(row[key]) for key in axes) - len(covered)) * len(ledger.LEGS)
+        ledger.require(cells > 0, "inconsistent binding gap")
+    return BindingGap(row["domain"], row["kind"], alias, row["suite"], row["severity"],
+                      int("e8_assignment" in row), " ".join(missing), cells)
+
+
+def count(row, cases, selected, groups, missing, exclusions, metadata, ce_source, gaps):
     kind, identity = inventory.key(row)
     domain, state, implementation = row["domain"], row["disposition"], row["implementation"]
     ledger.require((kind in inventory.EXPECTED or kind in SOURCES) and isinstance(identity, str) and identity
@@ -108,6 +144,8 @@ def count(row, cases, selected, groups, missing, exclusions, metadata, ce_source
     stats["applicable"] += 1
     stats["untested"] += 1
     stats["mapped"] += int(mapped)
+    if gaps is not None and state == "required" and not mapped:
+        gaps.append(binding_gap(row, alias, cases))
     if implementation in REVIEWED:
         stats["reviewed"] += 1
         stats[implementation] += 1
@@ -117,7 +155,7 @@ def count(row, cases, selected, groups, missing, exclusions, metadata, ce_source
     missing.writerow((domain, kind, alias, implementation, "needs_disposition" if state == "needs_review" else reason))
 
 
-def collect(path, lock, cases, ce_source, links):
+def collect(path, lock, cases, ce_source, links, gaps=None):
     groups, exclusions, metadata, selected = defaultdict(Counter), [], [], set()
     stream = io.StringIO(newline="")
     missing = csv.writer(stream, lineterminator="\n")
@@ -134,7 +172,7 @@ def collect(path, lock, cases, ce_source, links):
             for raw in source:
                 checksum.update(raw)
                 row = json.loads(raw, object_pairs_hook=inventory.unique)
-                count(row, cases, selected, groups, missing, exclusions, metadata, ce_source)
+                count(row, cases, selected, groups, missing, exclusions, metadata, ce_source, gaps)
                 state = row["disposition"]
                 resources.observe(row)
                 dispositions[state] += 1
@@ -223,12 +261,13 @@ def summarize(groups, lock, review):
                 kinds={k: totals(v) for k, v in kinds.items()})
 
 
-def check_partition(files):
+def check_partition(files, gaps=None):
     """Recount the disjoint public ID lists without consulting private inventory rows."""
     data = ledger.decode(files["scope-summary.json"])
     for key in ("coverage", "agreement", "compatibility"):
         exact(data[key], scoring.ratio(0, 0))
     by_pair, seen = defaultdict(Counter), set()
+    outstanding = Counter(gap[:3] for gap in gaps) if gaps is not None else None
     for name in ("untested.csv", "nonvoting.csv", "exclusions.csv"):
         stream = io.TextIOWrapper(io.BytesIO(files[name]), encoding="utf-8", newline="")
         for row in csv.DictReader(stream):
@@ -244,6 +283,8 @@ def check_partition(files):
                 counts["untested"] += 1
                 counts["needs_review" if row["reason"] == "needs_disposition" else "required"] += 1
                 counts["mapped"] += int(row["reason"] == "mapped_no_observations")
+                if outstanding is not None and row["reason"] == "no_mapping":
+                    outstanding[row["domain"], row["kind"], identity] -= 1
                 if row["implementation"] in REVIEWED:
                     counts[row["implementation"]] += 1
                     counts["reviewed"] += 1
@@ -276,6 +317,8 @@ def check_partition(files):
                        "inconsistent domain row")
         remaining.remove(domain)
     ledger.require(not remaining, "missing domain")
+    if outstanding is not None:
+        ledger.require(not any(outstanding.values()), "inconsistent binding gap list")
 
 
 def render(summary, groups, missing, exclusions, metadata):
@@ -305,7 +348,16 @@ def render(summary, groups, missing, exclusions, metadata):
     }
 
 
-def rebuild(scope, scope_receipt, profile, profile_receipt, *, ce_source=None, links=None):
+def binding_files(summary, gaps):
+    rows = publication.table(BindingGap._fields, sorted(gaps))
+    totals = summary["totals"]
+    ledger.require(len(gaps) == totals["required"] - totals["mapped"], "inconsistent mapping count")
+    report = dict(summary, gaps=len(gaps), assigned_e8_gaps=sum(g.assigned_e8 for g in gaps),
+                  partial_matrix=sum(not g.missing_inputs for g in gaps), binding_gaps_sha256=ledger.digest(rows))
+    return {"binding-gaps.csv": rows, "binding-summary.json": ledger.encode(report)}
+
+
+def rebuild(scope, scope_receipt, profile, profile_receipt, *, ce_source=None, links=None, binding_gaps=False):
     """Return sanitized files without writing to disk or trusting a cached score."""
     path = scope/"inventory.jsonl"
     ledger.require(not scope.is_symlink() and path.is_file() and not path.is_symlink(), "invalid inventory")
@@ -318,7 +370,8 @@ def rebuild(scope, scope_receipt, profile, profile_receipt, *, ce_source=None, l
     ledger.hexadecimal(lock["gitcrab_sha"], 40)
     steps = sum(1 for _ in ledger.plan_steps(definitions))
     cases = {case["case_id"]: case for case in definitions}
-    groups, missing, exclusions, metadata, review, blockers = collect(path, lock, cases, ce_source, links)
+    gaps = [] if binding_gaps else None
+    groups, missing, exclusions, metadata, review, blockers = collect(path, lock, cases, ce_source, links, gaps)
     summary = summarize(groups, lock, review)
     summary.update(version=1, ce_sha=ledger.CE, ce_version=ce_sources.VERSION, gitcrab_sha=lock["gitcrab_sha"],
                    scope_receipt=scope_receipt, profile_receipt=profile_receipt, plan_sha256=lock["plan_sha256"],
@@ -328,8 +381,8 @@ def rebuild(scope, scope_receipt, profile, profile_receipt, *, ce_source=None, l
                    mapping_blockers=blockers, coverage=scoring.ratio(0, 0), agreement=scoring.ratio(0, 0),
                    compatibility=scoring.ratio(0, 0), paired=False, behavioral_passes=0, release_verified=False)
     files = render(summary, groups, missing, exclusions, metadata)
-    check_partition(files)
-    return files
+    check_partition(files, gaps)
+    return binding_files(summary, gaps) if binding_gaps else files
 
 
 def main(argv=None):
@@ -340,13 +393,16 @@ def main(argv=None):
     parser.add_argument("--scope-receipt", required=True)
     parser.add_argument("--profile-receipt", required=True)
     parser.add_argument("--ce-source", type=Path)
+    parser.add_argument("--binding-gaps", action="store_true",
+                        help="export only the summary and missing mandatory fixture bindings")
     args = parser.parse_args(argv)
     try:
         if args.mode == "write":
             ledger.require(not args.out.exists() and not args.out.is_symlink()
                            and all(not args.out.resolve().is_relative_to(root.resolve())
                                    for root in (ledger.ROOT, args.scope, args.ce_source) if root), "unsafe destination")
-        files = rebuild(args.scope, args.scope_receipt, args.profile, args.profile_receipt, ce_source=args.ce_source)
+        files = rebuild(args.scope, args.scope_receipt, args.profile, args.profile_receipt,
+                        ce_source=args.ce_source, binding_gaps=args.binding_gaps)
         if args.mode == "write":
             args.out.mkdir(mode=0o700)
             for name, data in files.items():
@@ -357,7 +413,8 @@ def main(argv=None):
             subprocess.SubprocessError):
         print('{"error":"inconclusive_scope"}')
         return 2
-    print(ledger.encode(ledger.decode(files["scope-summary.json"])["totals"]).decode().rstrip())
+    name = "binding-summary.json" if args.binding_gaps else "scope-summary.json"
+    print(ledger.encode(ledger.decode(files[name])["totals"]).decode().rstrip())
     return 1
 
 

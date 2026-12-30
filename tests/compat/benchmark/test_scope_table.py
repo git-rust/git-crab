@@ -174,6 +174,100 @@ class ScopeTable(unittest.TestCase):
         files = table.rebuild(*self.freeze(items))
         self.assertEqual(ledger.decode(files["scope-summary.json"])["totals"]["mapped"], 0)
 
+    def test_binding_gaps_only_list_unmapped_required_keys(self):
+        args = self.freeze()
+        original = table.rebuild(*args)
+        self.assertNotIn("binding-gaps.csv", original)
+        files = table.rebuild(*args, binding_gaps=True)
+        self.assertEqual(set(files), {"binding-gaps.csv", "binding-summary.json"})
+        [gap] = rows(files, "binding-gaps.csv")
+        self.assertEqual(gap, dict(domain="W02", kind="rest", id=publication.alias(["rest", "unmapped"]),
+                                   suite="T02", severity="P0", assigned_e8="0", missing_cells="N/A",
+                                   missing_inputs="scenario_ids fixture roles clients data_states"))
+        summary = ledger.decode(files["binding-summary.json"])
+        self.assertEqual((summary["scope_receipt"], summary["profile_receipt"]), (args[1], args[3]))
+        self.assertEqual(summary["gaps"], 1)
+        self.assertEqual(summary["behavioral_passes"], 0)
+        self.assertFalse(summary["paired"])
+        self.assertNotIn(PRIVATE.encode(), b"".join(files.values()))
+
+    def test_e8_assignment_and_declared_fixture_do_not_fill_an_empty_case_list(self):
+        items = entries()
+        items[1].update(fixture=PRIVATE, roles=["guest", "owner"], clients=["http"], data_states=["seed"],
+                        e8_assignment={"scenario": PRIVATE})
+        with patch.dict(inventory.EXPECTED, {"rest": (2, 1, "T02")}):
+            files = table.rebuild(*self.freeze(items), binding_gaps=True)
+        [gap] = rows(files, "binding-gaps.csv")
+        self.assertEqual((gap["assigned_e8"], gap["missing_inputs"], gap["missing_cells"]),
+                         ("1", "scenario_ids", "12"))
+        self.assertEqual(ledger.decode(files["binding-summary.json"])["assigned_e8_gaps"], 1)
+        self.assertNotIn(PRIVATE.encode(), b"".join(files.values()))
+
+    def test_matrix_gaps_count_unique_cells_not_case_names_or_steps(self):
+        items = entries()
+        items[0].update(roles=["guest", "owner"], clients=["http", "git"],
+                        scenario_ids=["private-case", "repeat", "guest-git"])
+        cases = profile()
+        cases.extend([dict(cases[0], case_id="repeat"),
+                      dict(cases[0], case_id="guest-git", role="guest", client="git")])
+        files = table.rebuild(*self.freeze(items, cases), binding_gaps=True)
+        gaps = {r["id"]: r for r in rows(files, "binding-gaps.csv")}
+        gap = gaps[publication.alias(["rest", PRIVATE])]
+        self.assertEqual((gap["missing_inputs"], gap["missing_cells"]), ("", "12"))
+        summary = ledger.decode(files["binding-summary.json"])
+        self.assertEqual(summary["partial_matrix"], 1)
+        self.assertEqual(summary["gaps"], 2)
+
+    def test_binding_gaps_reject_unreviewed_public_labels(self):
+        for update in (dict(suite=PRIVATE), dict(severity=PRIVATE)):
+            items = entries()
+            items[1].update(update)
+            self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+            with self.subTest(update=update), self.assertRaises(ValueError):
+                table.rebuild(*self.freeze(items), binding_gaps=True)
+
+    def test_reconcile_gap_ids_with_the_full_unmapped_partition(self):
+        files = table.rebuild(*self.freeze())
+        key = ("W02", "rest", publication.alias(["rest", "unmapped"]))
+        for gaps in ([], [key, key], [("W01", *key[1:])], [("W02", "rest", publication.alias(["rest", PRIVATE]))]):
+            with self.subTest(gaps=gaps), self.assertRaisesRegex(ValueError, "inconsistent binding gap list"):
+                table.check_partition(files, gaps)
+
+    def test_explicit_incomplete_case_is_never_downgraded_to_a_gap(self):
+        items = entries()
+        items[0]["fixture"] = None
+        with self.assertRaisesRegex(ValueError, "incomplete fixture"):
+            table.rebuild(*self.freeze(items), binding_gaps=True)
+
+    def test_complete_bindings_do_not_hide_pending_dispositions(self):
+        items = entries()
+        items[1] = dict(items[0], id="alias")
+        files = table.rebuild(*self.freeze(items), binding_gaps=True)
+        self.assertEqual(rows(files, "binding-gaps.csv"), [])
+        summary = ledger.decode(files["binding-summary.json"])
+        self.assertEqual(summary["gaps"], 0)
+        self.assertEqual(summary["totals"]["needs_review"], 1)
+        self.assertFalse(summary["scope_approved"])
+        self.assertFalse(summary["release_verified"])
+
+    def test_verify_binding_gap_bundle_recomputes_ids_and_pins(self):
+        scope, lock, path, digest = self.freeze()
+        out = self.home/"gaps"
+        args = ["--binding-gaps", "--scope", str(scope), "--scope-receipt", lock,
+                "--profile", str(path), "--profile-receipt", digest, "--out", str(out)]
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(table.main(["write", *args]), 1)
+            self.assertEqual(table.main(["verify", *args]), 1)
+            self.assertEqual(table.main(["verify", *args[1:]]), 2)
+            stale = args.copy()
+            stale[stale.index(digest)] = "a"*64
+            self.assertEqual(table.main(["verify", *stale]), 2)
+            for item in out.iterdir():
+                data = item.read_bytes()
+                item.write_bytes(data+b" ")
+                self.assertEqual(table.main(["verify", *args]), 2)
+                item.write_bytes(data)
+
     def test_reviewed_exclusion_requires_a_nonblank_pinned_ce_line(self):
         items = entries()
         note = dict(reason="EE-only", review="#123", evidence="lib/api/api.rb#L2")
