@@ -287,6 +287,13 @@ def check_engine(env, facts):
         return "docker_socket"
     try:
         image = probe(env, "docker", "image", "inspect", "--format", "{{.Id}}", lab.IMAGE)
+    except subprocess.TimeoutExpired:
+        return "docker_image_timeout"
+    except subprocess.CalledProcessError as error:
+        missing = f"Error response from daemon: No such image: {lab.IMAGE}"
+        if error.returncode == 1 and error.stdout in ("", "\n") and error.stderr in (missing, missing + "\n"):
+            return "docker_image_missing"
+        return "docker_image_probe"
     except (OSError, subprocess.SubprocessError):
         return "docker_image_probe"
     if image != lab.DIGEST:

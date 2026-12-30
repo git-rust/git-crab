@@ -769,6 +769,34 @@ class Preflight(unittest.TestCase):
             self.assertEqual(driver.check_engine({}, facts), "docker_image_probe")
             self.assertNotIn("image_id", facts)
 
+    def check_inspect_failure(self, error, blocker):
+        self.probe.reset_mock()
+        self.probe.side_effect = error
+        facts = {}
+        with patch.object(Path, "is_socket", return_value=True):
+            self.assertEqual(driver.check_engine({}, facts), blocker)
+        self.probe.assert_called_once_with({}, "docker", "image", "inspect", "--format", "{{.Id}}", lab.IMAGE)
+        self.assertEqual(facts, {})
+
+    def test_local_inspect_distinguishes_a_missing_pinned_image(self):
+        message = f"Error response from daemon: No such image: {lab.IMAGE}"
+        for newline in ("", "\n"):
+            error = subprocess.CalledProcessError(1, ["docker"], output=newline, stderr=message + newline)
+            self.check_inspect_failure(error, "docker_image_missing")
+
+    def test_inspect_timeout_never_attests_an_image(self):
+        error = subprocess.TimeoutExpired(["docker"], 30, output=b"private", stderr=b"private")
+        self.check_inspect_failure(error, "docker_image_timeout")
+
+    def test_ambiguous_inspect_failure_does_not_report_a_missing_image(self):
+        message = f"Error response from daemon: No such image: {lab.IMAGE}\n"
+        for code, output, stderr in ((2, "", message), (1, lab.DIGEST, message),
+                                     (1, "", message.replace(lab.IMAGE, "other")),
+                                     (1, "", message + "private diagnostic"), (1, "", "permission denied")):
+            with self.subTest(code=code, output=output, stderr=stderr):
+                error = subprocess.CalledProcessError(code, ["docker"], output=output, stderr=stderr)
+                self.check_inspect_failure(error, "docker_image_probe")
+
     def test_patch_versions_and_compatible_dump(self):
         clients = dict(postgres="17.12", pg_dump="18.1", initdb="17.2", psql="16.4", pg_isready="17.9")
         self.assertEqual(driver.postgres_version(clients), 170012)
