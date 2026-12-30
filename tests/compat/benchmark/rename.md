@@ -379,3 +379,45 @@ one difference at `reclaimed.restart.reclaim.lfs.replacement` covering
 `repository`, `commit` and `bytes`. Only `reclaim.lfs.replacement` should
 appear in `restart_drift`. An incomplete control exits 2. This local
 owner check awards no component votes and leaves paired CE runs pending.
+
+## Create an issue through the reclaimed path
+
+Add `--reclaim-issues` with `--reclaim-path --fork-issues`. After the first
+restart, the Reporter from the original group submits one issue through
+`qa-source/origin` in the replacement project. It shares its title and IID
+with the transferred issue and the private fork issue. Require a distinct
+global ID, the replacement project, the Reporter as author and the correct
+work item URL. A missing or ambiguous response stops the run without a retry.
+
+```sh
+for fault in none wrong-reclaimed-search; do
+  code=0
+  python3 -B tests/compat/benchmark/rename_local.py \
+    --scope "$SCOPE" --ce-source "$CE" --binary "$FORGE_BIN" \
+    --binary-sha256 "$DIGEST" --source-sha "$SOURCE" \
+    --disconnect-transfer --event-pages --fork-issues --pending-ci \
+    --git-access --lfs --fork-wiki --reclaim-path --reclaim-lfs \
+    --reclaim-issues --fault "$fault" --out "$OUT_DIR/claim-$fault.json" || code=$?
+  printf '%s exit %s\n' "$fault" "$code"
+done
+python3 -B scripts/compat.py run compat.benchmark.test_rename_issues --timeout 120
+```
+
+Before and after the second restart, each of four actors reads each issue
+by the encoded project path and searches for `Pending` by numeric project ID.
+The owner sees all three projects. The Reporter sees only the replacement,
+the Maintainer only the transferred project and the outsider none. Expect
+10 successful reads and 14 project denials at each checkpoint, all without
+redirects. Check the exact unordered search results, including the second
+issue that lives only in the fork. Require the original author and current
+work item URL on every hit. The CE anchors are `lib/api/issues.rb:371`,
+`lib/api/search.rb:12,382` and `lib/api/entities/issue_basic.rb:23`.
+
+A matching run exits 0. The control sends the owner's final replacement
+search to the transferred project. Require HTTP 200 with the actual source
+issue and exit 1 with `reclaim_issues_control_matched=true`. Expect a single
+W06 `identities` difference at
+`reclaimed.restart.claim_issues.replacement.owner.search` and only
+`claim_issues.replacement.owner.search` in `restart_drift`. Missing or
+ambiguous control evidence exits 2. The 49 additional W04 and W06
+observations add no REST keys, component votes or paired CE evidence.
