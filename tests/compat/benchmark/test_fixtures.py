@@ -133,6 +133,7 @@ class Store:
         self.sibling = {}
         self.share = None
         self.issues = []
+        self.issue_start = NOW
         self.repository = Repository(side)
         self.fork = None
         self.fork_polls = 0
@@ -348,14 +349,23 @@ class Store:
         if keys[2:] == ["issues"]:
             if method == "POST":
                 author = 1 if self.fault == "author" else actor
-                self.issues.append(dict(body, id=len(self.issues)+1, project_id=pid, author=dict(id=author)))
+                index = len(self.issues)
+                iid = (101 if self.side == "a" else 507) + index*2
+                created = self.issue_start + timedelta(milliseconds=index)
+                self.issues.append(dict(body, id=index+1, iid=iid, project_id=pid, author=dict(id=author),
+                                        created_at=created.isoformat(), state="opened"))
                 return 201, self.issues[-1]
             query = parse_qs(route.query)
             size = int(query["per_page"][0])
             page = int(query["page"][0])
+            rows = self.issues[::-1]
             if self.fault == "duplicate_page" and page == 2:
-                return 200, self.issues[:1]
-            return 200, self.issues[(page-1)*size:page*size]
+                return 200, rows[:1]
+            if self.fault == "issue_boundary":
+                rows[size-1], rows[size] = rows[size], rows[size-1]
+            return 200, rows[(page-1)*size:page*size]
+        if keys[2] == "issues" and method == "GET":
+            return next(((200, row) for row in self.issues if row["iid"] == int(keys[3])), absent)
         if keys[2] == "repository" and project["path"] == "private":
             if actor in self.dates and keys[3:] == ["branches", "main"]:
                 return 200, dict(name="main", commit=dict(id=self.repository.refs["main"]),
@@ -837,6 +847,126 @@ class TestPair(unittest.TestCase):
         self.assertEqual(result["graph"]["counts"]["issues"], 21)
         self.assertEqual(len(self.servers[1].store.issues), 21)
 
+    def issue_filter(self, route, change):
+        request = fixtures.client.request
+
+        def alter(base, token, method, path, body):
+            code, headers, data = request(base, token, method, path, body)
+            if not data or "/issues" not in path:
+                return code, headers, data
+            operation = "create" if method == "POST" else "list" if "?" in path else "detail"
+            if operation == route:
+                change(data)
+            return code, headers, data
+
+        return patch.object(fixtures.client, "request", alter)
+
+    def test_issue_detail_uses_posted_iid_on_each_origin(self):
+        reads = []
+        with self.issue_filter("detail", lambda row: reads.append(row["iid"])):
+            result = self.run_pair(profile="populated")
+        expected = [row["iid"] for server in self.servers for row in reversed(server.store.issues)]
+        self.assertEqual(reads, expected)
+        self.assertNotIn("created_at", json.dumps(result))
+        self.assertNotIn("iid", json.dumps(result))
+
+    def test_issue_creation_requires_unique_positive_iids(self):
+        for iid in (True, 0, -1, "7", 7.0, None, 19):
+            with self.subTest(iid=iid), self.issue_filter("create", lambda row, iid=iid: row.update(iid=iid)):
+                self.reset_stores()
+                with self.assertRaisesRegex(fixtures.FixtureError, "issue"):
+                    self.run_pair(profile="populated" if iid == 19 else "small")
+                self.assertEqual(len(self.servers[0].store.issues), 2 if iid == 19 else 1)
+                self.assertFalse(self.servers[1].store.projects)
+
+    def test_issue_creation_bounds_both_ends_of_each_post(self):
+        for offset in (-5000001, 5000001):
+            with self.subTest(offset=offset):
+                self.reset_stores()
+                self.servers[0].store.issue_start = NOW + timedelta(microseconds=offset)
+                with self.assertRaisesRegex(fixtures.FixtureError, "clock outside issue"):
+                    self.run_pair(after_access=lambda _: self.fail("unexpected access cycle"))
+                self.assertFalse(self.servers[1].store.projects)
+
+    def test_issue_dates_can_differ_across_origins_and_offsets(self):
+        self.servers[0].store.issue_start = NOW - timedelta(seconds=5)
+        self.servers[1].store.issue_start = NOW + timedelta(seconds=5)
+
+        def reformat(row):
+            created = datetime.fromisoformat(row["created_at"])
+            row["created_at"] = created.astimezone(timezone(timedelta(hours=9))).isoformat()
+
+        with self.issue_filter("detail", reformat):
+            self.run_pair()
+
+    def test_issue_creation_date_requires_an_instant(self):
+        for value in (None, "private-corrupt", "2026-12-31T23:59:59"):
+            with self.subTest(value=value), self.issue_filter("create", lambda row, v=value: row.update(created_at=v)):
+                self.reset_stores()
+                with self.assertRaisesRegex(fixtures.FixtureError, "time") as error:
+                    self.run_pair()
+                self.assertNotIn("private-", str(error.exception))
+                self.assertFalse(self.servers[1].store.projects)
+
+    def test_issue_creation_does_not_reuse_the_first_request_window(self):
+        def clock():
+            return NOW + timedelta(seconds=10 if self.servers[0].store.issues else 0)
+
+        with self.assertRaisesRegex(fixtures.FixtureError, "clock outside issue"):
+            fixtures.provision(self.a, self.b, seed=35, profile="populated", clock=clock)
+        self.assertEqual(len(self.servers[0].store.issues), 2)
+        self.assertFalse(self.servers[1].store.projects)
+
+    def test_issue_order_permits_equal_timestamps(self):
+        def freeze(data):
+            for row in data if isinstance(data, list) else [data]:
+                row["created_at"] = NOW.isoformat()
+
+        with self.issue_filter("create", freeze), self.issue_filter("list", freeze), self.issue_filter("detail", freeze):
+            self.run_pair(profile="populated")
+
+    def test_identical_issue_iid_swap_in_pages_is_rejected(self):
+        def swap(rows):
+            if len(rows) > 1:
+                rows[0]["iid"], rows[1]["iid"] = rows[1]["iid"], rows[0]["iid"]
+
+        with self.issue_filter("list", swap), self.assertRaisesRegex(fixtures.FixtureError, "issue"):
+            self.run_pair(profile="populated")
+
+    def test_issue_pages_must_be_ordered_across_the_page_boundary(self):
+        for server in self.servers:
+            server.store.fault = "issue_boundary"
+        with self.assertRaisesRegex(fixtures.FixtureError, "issue order"):
+            self.run_pair(profile="populated")
+
+    def test_issue_readback_rejects_changed_instant_on_either_route(self):
+        def change(data):
+            row = data[0] if isinstance(data, list) else data
+            row["created_at"] = (NOW + timedelta(microseconds=1)).isoformat()
+
+        for route in ("list", "detail"):
+            with self.subTest(route=route), self.issue_filter(route, change):
+                self.reset_stores()
+                with self.assertRaisesRegex(fixtures.FixtureError, "issue"):
+                    self.run_pair()
+
+    def test_issue_detail_rejects_a_foreign_or_closed_issue(self):
+        for field, value in (("id", True), ("iid", 8), ("project_id", 55), ("author", {"id": 1}),
+                             ("title", "private-other"), ("state", "closed")):
+            change = {field: value}
+            with self.subTest(field=field), self.issue_filter("detail", lambda row, c=change: row.update(c)):
+                self.reset_stores()
+                with self.assertRaisesRegex(fixtures.FixtureError, "issue") as error:
+                    self.run_pair()
+                self.assertNotIn("private-", str(error.exception))
+
+    def test_checkpoint_readback_rechecks_original_issue_binding(self):
+        tenants = []
+        self.run_pair(after_access=tenants.extend)
+        self.servers[0].store.issues[0]["iid"] += 1
+        with self.assertRaisesRegex(fixtures.FixtureError, "issue"):
+            tenants[0].readback()
+
     def test_creation_time_must_be_read_from_each_identity(self):
         self.servers[1].store.fault = "compact_creation"
         self.run_pair()
@@ -1005,6 +1135,7 @@ class TestPair(unittest.TestCase):
         self.assertFalse(self.servers[0].store.projects)
 
     def test_stale_compact_creation_fails_on_delayed_candidate(self):
+        self.servers[0].store.issue_start += timedelta(seconds=6)
         self.servers[1].store.fault = "compact_creation"
 
         def clock():
@@ -1021,6 +1152,7 @@ class TestPair(unittest.TestCase):
     def test_delayed_response_can_confirm_creation_inside_the_request_window(self):
         for server in self.servers:
             server.store.fault = "future_creation"
+            server.store.issue_start += timedelta(seconds=20)
 
         def clock():
             return NOW+timedelta(seconds=20 if len(self.servers[0].store.users) > 1 else 0)

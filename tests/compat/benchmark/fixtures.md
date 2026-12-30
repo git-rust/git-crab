@@ -19,8 +19,23 @@ python3 -B scripts/compat.py run compat.benchmark.test_fixtures --timeout 90
 The tenant has a public root, an empty private subgroup and a private team nested under a
 division. The four projects are public and internal projects under the root, a private team
 project and its private fork under the owner's personal namespace. Issue titles include
-Unicode. The client also checks one empty page after the last result, every issue's author
-and project, and the order of the logical issue aliases across origins.
+Unicode.
+
+## Issue identity and time
+
+For each issue the owner checks the creation response, the paginated list and an
+independent `GET /projects/:id/issues/:issue_iid`. All three must identify the same
+open issue, project, author, title and creation instant. Each project-local IID
+must be a unique positive integer. The client bounds creation by the UTC interval
+of that issue's POST, allowing five seconds of clock skew at each end.
+
+The default list must run from newest to oldest, including across page boundaries.
+Tied timestamps are allowed. The client checks the final empty page and compares
+the order of logical issue aliases across installations. Checkpoint reads use the
+original bindings. Only the live client checks the physical IDs, IIDs and timestamps.
+Offline reports omit these values and cannot repeat the check.
+See the pinned [list defaults](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/lib/api/issues.rb#L107-110)
+and [issue lookup](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/lib/api/issues.rb#L337-340).
 
 ## Repository checks
 
