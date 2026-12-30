@@ -70,11 +70,12 @@ def access_evidence(bound):
 
 
 class VerifiedAttempts(unittest.TestCase):
-    def setUp(self):
-        def digest(value):
-            raw = json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
-            return hashlib.sha256((raw + "\n").encode("ascii")).hexdigest()
+    @staticmethod
+    def digest(value):
+        raw = json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        return hashlib.sha256((raw + "\n").encode("ascii")).hexdigest()
 
+    def setUp(self):
         scope = dict(format_version=1, ce_version="19.6.2", ce_sha=candidate.CE, gitcrab_sha="1" * 40,
                      plan_sha256="2" * 64, approved=True, blockers={}, behavioral_passes=0)
         case = dict(case_id="move.project", role="owner", data_state="populated", config="private",
@@ -83,8 +84,8 @@ class VerifiedAttempts(unittest.TestCase):
         profile = [case, dict(case, case_id="read.issue", legs=["A"], steps=[dict(id="get", kind="read")])]
         self.run = dict(version=1, run_id="run-1", ce_sha=scope["ce_sha"], gitcrab_sha=scope["gitcrab_sha"],
                         source_dirty=False, driver_sha="3" * 40, runtime="python3", clock="monotonic_ns",
-                        fixture_seed="seed-42", plan_sha256=scope["plan_sha256"], scope_sha256=digest(scope),
-                        profile_sha256=digest(profile), binary_sha256="4" * 64, machine_sha256="5" * 64,
+                        fixture_seed="seed-42", plan_sha256=scope["plan_sha256"], scope_sha256=self.digest(scope),
+                        profile_sha256=self.digest(profile), binary_sha256="4" * 64, machine_sha256="5" * 64,
                         config_sha256="6" * 64, fixture_sha256="7" * 64,
                         image_sha256="926ff73d53698c1e3724e65a8be5cc980bd18104f87db6d8d461c6f7a84d7bba")
         previous, current = [], []
@@ -102,7 +103,7 @@ class VerifiedAttempts(unittest.TestCase):
                 current.append((event, {"status": 200}))
         self.rows = previous + current
         self.expected = deepcopy(current)
-        self.record = dict(receipt="8" * 64, run_sha256=digest(self.run), expires=101, attempts=[
+        self.record = dict(receipt="8" * 64, run_sha256=self.digest(self.run), expires=101, attempts=[
             dict(case_id="move.project", leg="A", attempt=2),
             dict(case_id="move.project", leg="B", attempt=1),
             dict(case_id="read.issue", leg="A", attempt=1),
@@ -127,6 +128,34 @@ class VerifiedAttempts(unittest.TestCase):
                 self.assertIsInstance(selected, list)
                 self.assertCountEqual(selected, self.expected)
                 self.assertEqual((self.record, self.ledger.verify.return_value), before)
+
+    def test_replay_orders_latest_observations_by_profile_without_changing_payloads(self):
+        run, scope, (move, issue), _ = deepcopy(self.ledger.verify.return_value)
+        profile = [issue, move]
+        move["legs"] = ["B", "A"]
+        move["steps"][0]["id"] = "write"
+        run["profile_sha256"] = self.digest(profile)
+        previous, expected = [], []
+        for case in profile:
+            for leg, step, side in product(case["legs"], case["steps"], ("reference", "candidate")):
+                event = dict(run_id=run["run_id"], case_id=case["case_id"], leg=leg,
+                             step=step["id"], side=side, attempt=1, state="observed")
+                observation = {"status": 200, "body": {"items": ["z", "a", "z"]}}
+                if case is move and leg == "A":
+                    previous.append((event.copy(), {"status": 200}))
+                    event["attempt"] = 2
+                    if (step["id"], side) == ("write", "reference"):
+                        event["state"], observation = "invalid_oracle", {"reason": "control setup failed"}
+                    if (step["id"], side) == ("reload", "candidate"):
+                        event["state"], observation = "missing", {"reason": "no readback"}
+                expected.append((event, observation))
+
+        rows = expected[1::2] + previous + expected[::2]
+        self.ledger.verify.return_value = (run, scope, profile, rows)
+        before = deepcopy(self.ledger.verify.return_value)
+        expected = deepcopy(expected)
+        self.assertEqual(self.select(run_sha256=self.digest(run)), expected)
+        self.assertEqual(self.ledger.verify.return_value, before)
 
     def test_absent_declared_retry_cannot_fall_back_to_success(self):
         self.rows[:] = [row for row in self.rows if row[0]["attempt"] == 1]
