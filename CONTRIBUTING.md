@@ -30,8 +30,8 @@ Run the command that fits your change from a Linux checkout with Bash. The scrip
 | Change | Command | What it checks |
 | --- | --- | --- |
 | Contributor guides | `./scripts/doctor docs` | Git and Python 3.10+ |
-| Rust | `./scripts/doctor rust` | Also the pinned toolchain, rustfmt and Clippy |
-| Server integration | `./scripts/doctor server` | Also `git show-ref --exists`, `flock --no-fork` (util-linux), PostgreSQL tools, curl and ssh-keygen |
+| Rust | `./scripts/doctor rust` | Also `git show-ref --exists`, the pinned toolchain, rustfmt and Clippy |
+| Server integration | `./scripts/doctor server` | Rust checks plus `flock --no-fork` (util-linux), PostgreSQL tools, curl and ssh-keygen |
 | Browser assets | `./scripts/doctor ui` | Git, Python, Node.js and npm when required by this checkout |
 
 The server checks whether a Git ref exists after a deletion and uses a shared lock while Git serves requests. If you have multiple versions of Git or `flock`, put the compatible binaries first in `PATH`. If PostgreSQL tools are missing from `PATH`, add your installation's binary directory. Quality on Ubuntu uses `export PATH="/usr/lib/postgresql/16/bin:$PATH"`.

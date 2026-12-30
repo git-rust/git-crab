@@ -45,7 +45,8 @@ EOF
 chmod +x incompatible/git
 ln -s git incompatible/flock
 ln -s git incompatible/rustup
-for option in 'git show-ref --exists' 'flock --no-fork'; do
-    reject "$option" env PATH="$work/incompatible:$PATH" ./scripts/doctor server
+for mode in rust server; do
+    reject 'git show-ref --exists' env PATH="$work/incompatible:$PATH" ./scripts/doctor "$mode"
 done
-echo 'Verified duplicate skill, broken link, missing archive and server tool checks.'
+reject 'flock --no-fork' env PATH="$work/incompatible:$PATH" ./scripts/doctor server
+echo 'Verified duplicate skill, broken link, missing archive and tool checks.'
