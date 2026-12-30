@@ -43,3 +43,33 @@ This exercises original examples with a replacement transport. The complete
 QA bundle, normal suite hooks, original HTTP transport, a CE peer and all
 transfer legs remain unverified. These diagnostics leave the F02 profile
 and behavioral votes unchanged.
+
+## Select the nested repository file example
+
+Use the same inputs with a fresh output for each run.
+
+```bash
+python3 -B "$driver" "${args[@]}" --repository-file --out "$OUT/file.json"
+python3 -B "$driver" "${args[@]}" --repository-file --change --out "$OUT/changed-file.json"
+python3 -B scripts/compat.py run compat.benchmark.test_rspec_file_bridge --timeout 90
+```
+
+The selector is `./qa/specs/features/api/3_create/repository/files_spec.rb[1:1:1]`
+at line 16. RSpec runs that original example alone under the original request
+builder. The separate SVG example is filtered out. The account is a non-admin
+owner on a fresh instance. The parent checks each method, path, query and body
+before dispatch. The generated project name must agree with the namespace in
+the creation response. The QA default branch fallback is `main`.
+
+A passing run requires six exchanges in order. The project and file must be
+created, then the repeated Unicode path must return the expected base64 bytes.
+The file deletion must leave an empty tree before the owner requests project
+deletion. A 202 response confirms acceptance only. The report omits the
+generated name, request and response bodies, tokens and raw failure text.
+
+With `--change`, the parent changes the content after checking a matching
+HTTP 200. The original assertion must fail at the third request, with no
+subsequent deletes. Expect exit 1. An earlier failure, missing selection
+or unexpected command blocks the control with exit 2. The private database
+and repositories are discarded on exit. Like the [translated example](rspec_repository.md),
+this provides no credit for CE, the full QA environment or transfer legs.
