@@ -532,7 +532,7 @@ compat.benchmark.startup_export	tests/compat/benchmark/startup_export.py	helper	
 compat.benchmark.test_joined_startup	tests/compat/benchmark/test_joined_startup.py	pr	16	benchmark-publication	fixture	python	-	-
 compat.benchmark.conversion_export	tests/compat/benchmark/conversion_export.py	helper	0	benchmark-publication	caller	python	-	-
 compat.benchmark.test_joined_rollback	tests/compat/benchmark/test_joined_rollback.py	pr	15	benchmark-publication	fixture	python	-	-
-compat.benchmark.test_joined_conversion	tests/compat/benchmark/test_joined_conversion.py	pr	16	benchmark-publication	fixture	python	-	-
+compat.benchmark.test_joined_conversion	tests/compat/benchmark/test_joined_conversion.py	pr	17	benchmark-publication	fixture	python	-	-
 compat.benchmark.capacity_export	tests/compat/benchmark/capacity_export.py	helper	0	benchmark-publication	caller	python	-	-
 compat.benchmark.test_joined_capacity	tests/compat/benchmark/test_joined_capacity.py	pr	12	benchmark-publication	fixture	python	-	-
 compat.benchmark.inventory_evidence	tests/compat/benchmark/inventory_evidence.py	helper	0	benchmark-publication	caller	python	-	-
@@ -580,7 +580,7 @@ compat.benchmark.test_reverse_inventory	tests/compat/benchmark/test_reverse_inve
 compat.benchmark.conversion_readiness	tests/compat/benchmark/conversion_readiness.py	manual	1	database-exchange	files	ce-source,git,python	-	--ce-source <checkout> --candidate <sha> --binary-sha256 <digest> --d02 <reports> --receipt <digest> --preflight <report> --preflight-sha256 <digest> --controls <report> --controls-sha256 <digest>
 compat.benchmark.test_conversion_readiness	tests/compat/benchmark/test_conversion_readiness.py	pr	13	database-exchange	fixture	python	-	-
 compat.benchmark.conversion_stages	tests/compat/benchmark/conversion_stages.py	manual	1	database-exchange	files	python	-	--help
-compat.benchmark.test_conversion_stages	tests/compat/benchmark/test_conversion_stages.py	pr	17	database-exchange	fixture	python	-	-
+compat.benchmark.test_conversion_stages	tests/compat/benchmark/test_conversion_stages.py	pr	22	database-exchange	fixture	python	-	-
 compat.benchmark.conversion_copies	tests/compat/benchmark/conversion_copies.py	manual	1	database-exchange	files	python	-	--help
 compat.benchmark.test_conversion_copies	tests/compat/benchmark/test_conversion_copies.py	pr	50	database-exchange	fixture	python	-	-
 compat.benchmark.conversion_ci_links	tests/compat/benchmark/conversion_ci_links.py	manual	1	database-exchange	files	python	-	--help
