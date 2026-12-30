@@ -67,7 +67,9 @@ pub(super) async fn list(
 ) -> WebResult<Response> {
     let page = paging.validate()?;
     let (_, repo) = super::readable_commit_repository(&app, &headers, &project).await?;
-    let sha = resolve(&repo, &reference).await?;
+    let sha = resolve(&repo, &reference)
+        .await
+        .map_err(|error| super::not_found_as(error, "404 Commit Not Found"))?;
     let mut tx = issues::snapshot(&app.db).await?;
     let total: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM commit_comments WHERE project_id=$1 AND commit_sha=$2",
