@@ -69,6 +69,8 @@ compat.benchmark.jest_sources	tests/compat/benchmark/jest_sources.py	manual	1	be
 compat.benchmark.jest_shared	tests/compat/benchmark/jest_shared.py	manual	1	benchmark-rspec	temp	ce-source,git,node,python	compat.benchmark.jest_sources	<write|verify> --ce-source <checkout> --scope <inventory-dir> --scope-receipt <digest> --node <node> --modules <node_modules> --out <new-file> [--select <all|group|snippets|none>]
 compat.benchmark.test_jest_shared	tests/compat/benchmark/test_jest_shared.py	pr	8	benchmark-rspec	fixture	python	-	-
 compat.benchmark.test_jest_sources	tests/compat/benchmark/test_jest_sources.py	pr	10	benchmark-rspec	fixture	python	-	-
+compat.benchmark.rails_sources	tests/compat/benchmark/rails_sources.py	manual	1	benchmark-rspec	files	ce-source,git,python,ruby	-	<write|verify> --ce-source <checkout> --scope <inventory-dir> --scope-receipt <digest> --out <new-file>
+compat.benchmark.test_rails_sources	tests/compat/benchmark/test_rails_sources.py	pr	9	benchmark-rspec	fixture	python	-	-
 compat.benchmark.rspec	tests/compat/benchmark/rspec.py	manual	1	benchmark-rspec	files	ce-source,git,python,ruby	-	--ce-source <checkout> --scope <inventory-dir> --out <new-file>
 compat.benchmark.rspec_parameters	tests/compat/benchmark/rspec_parameters.py	manual	1	benchmark-rspec	files	ce-source,git,python,ruby	compat.benchmark.rspec	<write|verify> --ce-source <checkout> --scope <inventory-dir> --scope-receipt <digest> --out <new-file> [--native [--tag <tag>]]
 compat.benchmark.test_rspec_parameters	tests/compat/benchmark/test_rspec_parameters.py	pr	9	benchmark-rspec	fixture	python	-	-
