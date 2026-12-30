@@ -26,11 +26,24 @@ if ! "$binary" --ignored --exact "${tests[@]}" > "$report" 2>&1; then
     # Keep names and source locations in the PR annotation without copying fixture data.
     awk '
       /^test [[:alnum:]_:]+ \.\.\. FAILED$/ { failures = failures $2 "%0A" }
-      /^thread / && /panicked at (tests|src)\/[[:alnum:]_\/.]+\.rs:[0-9]+:[0-9]+:/ {
-        if (match($0, /(tests|src)\/[[:alnum:]_\/.]+\.rs:[0-9]+:[0-9]+/))
-          locations = locations substr($0, RSTART, RLENGTH) "%0A"
+      location != "" {
+        locations = locations location
+        if ($0 ~ /^fixture curl failed with exit status: [1-9][0-9]?[0-9]?$/ && $NF <= 255)
+          locations = locations " curl exit status: " $NF
+        else if ($0 ~ /^could not start fixture curl: (ArgumentListTooLong|NotFound|PermissionDenied|Other)$/)
+          locations = locations " curl start failure: " $NF
+        locations = locations "%0A"
+        location = ""
       }
-      END { print "::error::Server tests failed%0A" failures locations }
+      /^thread \047[^\047]+\047( \([0-9]+\))? panicked at (tests|src)\/([[:alnum:]_]+\/)*[[:alnum:]_]+\.rs:[0-9]+:[0-9]+:$/ {
+        location = $0
+        sub(/^.* panicked at /, "", location)
+        sub(/:$/, "", location)
+      }
+      END {
+        if (location != "") locations = locations location "%0A"
+        print "::error::Server tests failed%0A" failures locations
+      }
     ' "$report"
     exit 1
 fi

@@ -303,12 +303,18 @@ mod webhook_queue;
 // Arguments, environment and stderr can all contain fixture credentials.
 #[track_caller]
 fn checked(command: &mut Command) -> Vec<u8> {
-    let output = command
-        .output()
-        .unwrap_or_else(|error| panic!("could not start fixture command: {error}"));
+    let kind = if command.get_program() == "curl" {
+        "curl"
+    } else {
+        "command"
+    };
+    let output = match command.output() {
+        Ok(output) => output,
+        Err(error) => panic!("could not start fixture {kind}: {:?}", error.kind()),
+    };
     assert!(
         output.status.success(),
-        "fixture command failed with {}",
+        "fixture {kind} failed with {}",
         output.status
     );
     output.stdout
@@ -547,6 +553,27 @@ fn serve_with_args(mut command: Command, root: &Path, args: &[&str]) -> (TestPro
 }
 
 #[test]
+#[ignore = "requires local curl"]
+fn request_failure_reports_only_the_curl_exit_code() {
+    let result = std::panic::catch_unwind(|| {
+        request(
+            "http://127.0.0.1",
+            "/private-path",
+            &[
+                "-H",
+                "Private-Token: private-value",
+                "--invalid-private-option",
+            ],
+        )
+    });
+    assert!(result.is_err_and(|failure| {
+        failure
+            .downcast_ref::<String>()
+            .is_some_and(|message| message == "fixture curl failed with exit status: 2")
+    }));
+}
+
+#[test]
 fn malformed_response_keeps_fixture_bytes_out_of_diagnostics() {
     let value = "dummy-body-value";
     let mut body = value.as_bytes().to_vec();
@@ -629,6 +656,7 @@ impl<'a> Api<'a> {
     }
 }
 
+#[track_caller]
 fn request_bytes(base: &str, path: &str, options: &[&str]) -> (u16, Vec<u8>) {
     request_response(base, path, options, None)
 }
@@ -648,6 +676,7 @@ fn request_with_headers(
     )
 }
 
+#[track_caller]
 fn request_response(
     base: &str,
     path: &str,
