@@ -904,6 +904,47 @@ CE uses an asynchronous worker for conaninfo.txt. Wait for extraction
 before paired metadata comparisons. CE, transfer, Conan CLI, user-token
 endpoints, internal Workhorse authorization and instance routes remain open.
 
+## Maven releases and timestamped snapshots (W08)
+
+Use `--maven` with `rest_local.py` and both `rest_tag_bindings.py` commands.
+Run `python3 -B scripts/compat.py run compat.benchmark.test_rest_maven --timeout 90`
+for the offline controls. The [project plan](rest_maven.py) covers GET and
+PUT for the owner, Maintainer, Developer, Reporter, authenticated nonmember
+and anonymous reader of a private project. Use HTTP Basic for signed-in
+roles. Allow duplicate packages. Disable FIPS, Maven Central forwarding
+and `maven_problem_details_errors` for this fixture.
+
+Publish release 1.2.0, replace the 1.10.0 JAR at the same coordinates
+and retry the replacement. Publish two timestamped builds of 2.0-SNAPSHOT.
+Upload POMs, source archives, metadata and stored SHA-256 and SHA-512 files.
+Check the registry's virtual SHA-1 and MD5 files separately. A matching
+SHA-1 upload returns 204. A stale digest or a trailing newline yields
+409. MD5 uploads return 200 and leave the actual digest unchanged.
+A Reporter reads the target file and both virtual checksums after each
+of the 39 PUTs, including rejected writes. Keep these 117 readbacks
+in the write verdicts.
+
+Resolve the stable release from the root metadata and the latest build
+from the version metadata. Check the POM, JAR and sources classifier
+for each selection. Compare exact bytes before parsing the synthetic XML
+and ZIP contents in memory. Reassemble the release JAR from three byte
+ranges and check each response against the full file checksums. Repeat
+the 83 project GETs after restart. Check `If-None-Match` with a wildcard
+and a different tag. A 304 must have an empty body and denial statuses
+must stand even with the wildcard. Metadata selections contribute to
+`resolution_ok`. Only the last range carries `assembly_ok`. The local
+capture contains 205 primary observations including the initial writes.
+
+Run `rest_local.py --maven-scopes` separately with the same pins.
+The [group and instance diagnostics](rest_maven_scopes.py) require
+23 successful project uploads and 50 project read controls before each
+batch of 70 group and 63 instance reads. Upload only on the first pass.
+For the instance endpoint the package path must match the project path
+before the version segment. Omit versionless metadata on that endpoint.
+These diagnostics have no route bindings. A missing endpoint cannot
+earn coverage through matching denial statuses. CE, transfer, Maven
+CLI and internal Workhorse authorization remain outside the local run.
+
 ## PyPI simple indexes and wheels (W08)
 
 Use `--pypi` with `rest_local.py` and both `rest_tag_bindings.py` commands.
