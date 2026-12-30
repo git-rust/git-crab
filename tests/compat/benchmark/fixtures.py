@@ -200,6 +200,7 @@ class Tenant:
         self.marker = checksum([side, graph["groups"]["root"]["path"]])
         self.tokens = dict(admin=origin.admin, anonymous="")
         self.ids = {family: {} for family in graph["counts"]}
+        self.issue_records = {}
         self.commits = []
         self.paths = {"owner": graph["users"]["owner"]}
 
@@ -238,6 +239,10 @@ class Tenant:
         self.request("admin", "GET", "/groups/" + self.graph["groups"]["root"]["path"], status=404)
         require(not self.request("admin", "GET", "/projects?per_page=1", shape=list), "nonempty lab")
 
+    def creation_window(self):
+        sent, received = self.request_window
+        return sent-timedelta(seconds=5), received+timedelta(seconds=5)
+
     def users(self):
         names = self.graph["users"]
         for role in USERS if self.side == "reference" else reversed(USERS):
@@ -246,8 +251,7 @@ class Tenant:
                 username=username, name=username, email=username+"@example.org",
                 password=secrets.token_urlsafe(34), skip_confirmation=True,
                 can_create_group=True, projects_limit=20), status=201)
-            sent, received = self.request_window
-            earliest, latest = sent-timedelta(seconds=5), received+timedelta(seconds=5)
+            earliest, latest = self.creation_window()
             reported = parse_time(user["created_at"]) if "created_at" in user else None
             if reported is not None:
                 require(earliest <= reported <= latest, "clock outside user creation window")
@@ -319,10 +323,48 @@ class Tenant:
         self.request("owner", "DELETE", self.project+f"/members/{outsider}", status=204, shape=None)
         self.request("outsider", "GET", self.project, status=404)
 
+    def issue_record(self, index, row):
+        require(positive(row.get("id")) and row["id"] == self.ids["issues"][index]
+                and positive(row.get("iid")) and row.get("title") == self.graph["issues"][index]
+                and row.get("state") == "opened"
+                and positive(row.get("project_id")) and row["project_id"] == self.ids["projects"]["private"]
+                and isinstance(row.get("author"), dict) and positive(row["author"].get("id"))
+                and row["author"]["id"] == self.ids["users"]["owner"], "wrong issue")
+        return row["iid"], parse_time(row.get("created_at"))
+
     def issues(self):
+        seen = set()
         for index, title in enumerate(self.graph["issues"]):
             data = self.request("owner", "POST", self.project+"/issues", {"title": title}, status=201)
             self.assign("issues", index, data)
+            iid, created = self.issue_record(index, data)
+            require(iid not in seen, "repeated issue IID")
+            earliest, latest = self.creation_window()
+            require(earliest <= created <= latest, "clock outside issue creation window")
+            seen.add(iid)
+            self.issue_records[index] = iid, created
+
+    def issue_readback(self):
+        remaining = {ident: index for index, ident in self.ids["issues"].items()}
+        order = []
+        previous = None
+        for page in range(1, (len(remaining)+PAGE-1)//PAGE + 2):
+            rows = self.request("owner", "GET", f"{self.project}/issues?per_page={PAGE}&page={page}", shape=list)
+            require(len(rows) == min(PAGE, len(remaining)), "pagination boundary")
+            for row in rows:
+                require(isinstance(row, dict) and positive(row.get("id")), "invalid issue")
+                index = remaining.pop(row["id"], None)
+                require(index is not None, "wrong issue")
+                expected = self.issue_records[index]
+                require(self.issue_record(index, row) == expected, "changed issue in list")
+                iid, created = expected
+                require(previous is None or created <= previous, "wrong issue order")
+                previous = created
+                detail = self.request("owner", "GET", f"{self.project}/issues/{iid}")
+                require(self.issue_record(index, detail) == expected, "changed issue in detail")
+                order.append(index)
+        require(not remaining, "incomplete pagination")
+        return order
 
     def seed_repository(self):
         git = self.graph["git"]
@@ -479,21 +521,7 @@ class Tenant:
                 "nonempty namespace")
         self.check_members("private", inherited=False)
         self.check_members("private", inherited=True)
-        remaining = dict(self.ids["issues"])
-        order = []
-        for page in range(1, (len(remaining)+PAGE-1)//PAGE + 2):
-            rows = self.request("owner", "GET", f"{self.project}/issues?per_page={PAGE}&page={page}", shape=list)
-            require(len(rows) == min(PAGE, len(remaining)), "pagination boundary")
-            for row in rows:
-                require(isinstance(row, dict) and positive(row.get("id")), "invalid issue")
-                index = next((k for k, ident in remaining.items() if ident == row["id"]), None)
-                require(index is not None and row.get("title") == self.graph["issues"][index]
-                        and positive(row.get("project_id")) and row["project_id"] == self.ids["projects"]["private"]
-                        and isinstance(row.get("author"), dict) and positive(row["author"].get("id"))
-                        and row["author"]["id"] == self.ids["users"]["owner"], "wrong issue")
-                del remaining[index]
-                order.append(index)
-        require(not remaining, "incomplete pagination")
+        order = self.issue_readback()
         git = self.repository_readback("private", "reporter", "outsider")
         require(git == self.repository_readback("personal", "owner", "reporter"), "fork contents differ")
         return dict(paths=self.paths, grants=self.graph["grants"], issue_order=order, git=git)
