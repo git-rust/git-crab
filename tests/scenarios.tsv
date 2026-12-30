@@ -419,6 +419,8 @@ compat.benchmark.rest_registry_rules	tests/compat/benchmark/rest_registry_rules.
 compat.benchmark.rest_integrations	tests/compat/benchmark/rest_integrations.py	helper	0	benchmark-rest	fixture	python	compat.benchmark.test_rest_integrations	-
 compat.benchmark.rest_variables	tests/compat/benchmark/rest_variables.py	helper	0	benchmark-rest	fixture	python	compat.benchmark.test_rest_variables	-
 compat.benchmark.rest_npm	tests/compat/benchmark/rest_npm.py	helper	0	benchmark-rest	fixture	python	compat.benchmark.test_rest_npm	-
+compat.benchmark.rest_nuget	tests/compat/benchmark/rest_nuget.py	helper	0	benchmark-rest	fixture	python	compat.benchmark.test_rest_nuget	-
+compat.benchmark.rest_nuget_groups	tests/compat/benchmark/rest_nuget_groups.py	helper	0	benchmark-rest	fixture	python	compat.benchmark.test_rest_nuget	-
 compat.benchmark.rest_commit_actions	tests/compat/benchmark/rest_commit_actions.py	helper	0	benchmark-rest	fixture	python	compat.benchmark.test_rest_commit_actions	-
 compat.benchmark.rest_merge_actions	tests/compat/benchmark/rest_merge_actions.py	helper	0	benchmark-rest	fixture	python	compat.benchmark.test_rest_merge_actions	-
 compat.benchmark.rest_merge_cancellations	tests/compat/benchmark/rest_merge_cancellations.py	helper	0	benchmark-rest	fixture	python	compat.benchmark.test_rest_merge_actions	-
@@ -442,6 +444,7 @@ compat.benchmark.test_rest_registry_rules	tests/compat/benchmark/test_rest_regis
 compat.benchmark.test_rest_integrations	tests/compat/benchmark/test_rest_integrations.py	pr	17	benchmark-rest	fixture	python	-	-
 compat.benchmark.test_rest_variables	tests/compat/benchmark/test_rest_variables.py	pr	16	benchmark-rest	fixture	python	-	-
 compat.benchmark.test_rest_npm	tests/compat/benchmark/test_rest_npm.py	pr	16	benchmark-rest	fixture	python	-	-
+compat.benchmark.test_rest_nuget	tests/compat/benchmark/test_rest_nuget.py	pr	21	benchmark-rest	fixture	python	-	-
 compat.benchmark.test_rest_commit_actions	tests/compat/benchmark/test_rest_commit_actions.py	pr	16	benchmark-rest	fixture	python	-	-
 compat.benchmark.test_rest_merge_actions	tests/compat/benchmark/test_rest_merge_actions.py	pr	15	benchmark-rest	fixture	python	-	-
 compat.benchmark.test_rest_group_issues	tests/compat/benchmark/test_rest_group_issues.py	pr	15	benchmark-rest	fixture	python	-	-

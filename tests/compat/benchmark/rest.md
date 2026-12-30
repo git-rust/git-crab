@@ -764,6 +764,49 @@ metadata and bytes or the gitlink through the alternate endpoint. Repeat
 stay attached to the original write cases. Keep projections and counts in
 the capture. The CE, Workhorse and transfer runs are still outstanding.
 
+## NuGet project feeds and group diagnostics (W08)
+
+Use `--nuget` with `rest_local.py` and both `rest_tag_bindings.py` commands.
+Run `python3 -B scripts/compat.py run compat.benchmark.test_rest_nuget --timeout 90`
+for the offline controls. The [project plan](rest_nuget.py) covers 15 routes,
+each as an owner, Maintainer, Developer, Reporter, authenticated nonmember
+and anonymous visitor. It records 128 initial steps and repeats the 100
+reads after restarting GitCrab. Keep the group and project private with
+default duplicate package settings. Pass the API key for the owner's writes
+and use HTTP Basic for other authenticated requests.
+
+Publish ZIPs with versioned manifests and distinct contents through
+multipart PUTs on v2 and v3. Attach synthetic symbol archives, replace a
+release with different bytes, attempt denied writes, delete two versions
+and retry both deletions. Recheck metadata and file contents independently
+as a Reporter after each write. The symbol upload can take up to 48 polls
+within 12 seconds. Missing or altered readbacks fail the write comparison.
+Check all retained archives and both removals again after restart. Compare
+a suffix range and require a 304 for an If-Modified-Since request using the
+Reporter's verified Last-Modified value. Readbacks and the conditional check
+remain attached to the originating step.
+
+Check the service index, registration, search and version responses against
+the six pinned CE schemas, including dependency groups. Compare names,
+published times across reads, download links, dependency ranges and
+version order independently. Include short versions under old and modern
+client headers. Traverse single-result pages after excluding prereleases
+and check the empty page and invalid limits. Compare XML namespaces, child
+order, nesting, values and attributes. The v2 policy check accepts fresh
+nonces in the expected format and retains only the verdict. Public OData
+descriptors can reference a package whose archive does not exist.
+
+Run `rest_local.py --nuget-groups` separately with the usual binary,
+source and output arguments. The [group probe](rest_nuget_groups.py)
+populates and verifies project packages before checking six group routes
+with 50 reads per phase. Group discovery uses group URLs. Version and
+archive links still identify the project. This diagnostic adds no bindings.
+An HTTP 404 by itself cannot establish whether a route was dispatched.
+
+Both modes keep credentials, archives and response bodies out of the capture.
+The CE and transfer runs remain outstanding, as do NuGet CLI execution,
+Workhorse authorization and individual debug symbol retrieval.
+
 ## Scoped npm packages and dist-tags (W08)
 
 Use `--npm` with `rest_local.py` and `rest_tag_bindings.py`.
