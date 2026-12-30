@@ -1,3 +1,6 @@
+#[path = "import_previews/history.rs"]
+mod history;
+
 use crate::{Api, GitAccount, Postgres, TestProcess, checked, serve, wait_for};
 use serde_json::{Value, json};
 use sqlx::{Connection, PgConnection};

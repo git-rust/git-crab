@@ -471,6 +471,7 @@ pub(super) struct MergeSettings {
     ci_separated_caches: Option<bool>,
     #[serde(default, deserialize_with = "super::optional_boolean")]
     keep_latest_artifact: Option<bool>,
+    #[serde(alias = "ci_skip_branch_pipelines_for_mrs")]
     skip_branch_pipelines_for_mrs: Option<bool>,
     group_runners_enabled: Option<bool>,
     squash_option: Option<crate::squash::Policy>,
