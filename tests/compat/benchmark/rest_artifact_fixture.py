@@ -121,6 +121,10 @@ def finish(origin, key, jid, token, state):
     headers = {"JOB-TOKEN": token, "Content-Type": "multipart/form-data; boundary=bench"}
     status, _, _ = exchange(origin, "POST", runner.target("upload", jid), headers, multipart(key))
     ledger.require(status == 201, "missing job archive")
+    complete(origin, jid, token, state)
+
+
+def complete(origin, jid, token, state):
     payload = dict(token=token, state=state)
     if state == "failed":
         payload.update(failure_reason="script_failure")
@@ -130,6 +134,10 @@ def finish(origin, key, jid, token, state):
 
 
 def seed(api, origin, owner, pid, handles, source, git, remote):
+    coordinate(api, origin, owner, pid, handles, source, git, remote, PATH, PUSHES, commit, finish)
+
+
+def coordinate(api, origin, owner, pid, handles, source, git, remote, path, pushes, make_commit, submit):
     root = source.parent / "artifact-git"
     runner_row = api(origin, owner, "/user/runners",
                      dict(runner_type="project_type", project_id=pid, tag_list=["receipt"],
@@ -138,10 +146,10 @@ def seed(api, origin, owner, pid, handles, source, git, remote):
                    and runner_row["token"].strip(), "missing local coordinator registration")
     jobs, pipelines, refs = {}, {}, {}
     previous = 0
-    for revision, (ref, names, state) in PUSHES.items():
-        sha = commit(root, git, revision)
+    for revision, (ref, names, state) in pushes.items():
+        sha = make_commit(root, git, revision)
         branch = "refs/heads/" + ref
-        remote(origin, owner, root, "push", git._remote(origin.base, PATH), sha + ":" + branch)
+        remote(origin, owner, root, "push", git._remote(origin.base, path), sha + ":" + branch)
         refs[branch] = sha
         pending = set(names)
         while pending:
@@ -152,7 +160,7 @@ def seed(api, origin, owner, pid, handles, source, git, remote):
                            "ambiguous artifact history")
             jobs[key] = jid
             pending.remove(name)
-            finish(origin, key, jid, token, state)
+            submit(origin, key, jid, token, state)
         previous = pipelines[revision][0]
     handles.update(jobs=jobs, pipelines=pipelines, refs=refs, runner=runner_row["id"])
 

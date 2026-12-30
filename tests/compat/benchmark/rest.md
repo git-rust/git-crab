@@ -730,6 +730,41 @@ with HTTP 200. Only the local process compares response bytes across
 restart. The review package contains projections. All six paired legs
 remain blocked until both engines and the transfer cases run.
 
+## Latest pipeline and JUnit reports (W07)
+
+Use `--pipeline-reports` with `rest_local.py` and both `rest_tag_bindings.py`
+commands. Run
+`python3 -B scripts/compat.py run compat.benchmark.test_rest_pipeline_reports --timeout 90`
+for the offline checks. The [plan](rest_pipeline_reports.py) exercises
+`GET /projects/:id/pipelines/latest`, `GET /projects/:id/pipelines/:pipeline_id/test_report`
+and `GET /projects/:id/pipelines/:pipeline_id/test_report_summary`.
+It repeats 95 reads after restarting GitCrab. Each phase includes owner,
+Maintainer, Developer, Reporter, Guest, outsider and anonymous requests.
+
+The [fixture](rest_junit_fixture.py) creates four pipelines from Git
+pushes into an isolated private project with public jobs enabled.
+The local coordinator claims six jobs, uploads five JUnit artifacts and
+reports their terminal states. No job script or external runner executes.
+The first main pipeline has no reports. Its successor fails with three
+reports at different access levels. Two more recent branches exercise a
+multi-member gzip and a valid gzip with an empty XML document.
+Before and after each phase verify refs, pipeline and job IDs, source,
+status, runner identity, report metadata and every compressed byte by job ID.
+
+Check the default and explicit ref against the branch tip and a direct
+pipeline read, including a failed main tip. Read detail and summary in both
+role orders. Compare visible job names, build IDs, counts, case order,
+messages, files, declared suite times and accumulated case times. Verify
+that the summary agrees with the independent detail response. The parser
+error case requires a failed suite, zero tests and an error message. Keep
+wording differences visible. Include missing pipeline and ref responses.
+
+Draft bindings require actual 200 responses and matching data for every
+normal owner, Maintainer, Developer and Reporter read in both phases. A
+denial or an empty result cannot replace a populated report. Keep Guest
+and error differences on their specific selectors. Only projected checks
+leave the run. The paired CE, E8 and conversion legs remain unverified.
+
 ## Private job artifacts by ref (W07R)
 
 Use `--job-artifacts` with `rest_local.py` and both `rest_tag_bindings.py`
