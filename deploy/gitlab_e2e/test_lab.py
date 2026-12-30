@@ -3,6 +3,7 @@ from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -151,6 +152,33 @@ class Lab(unittest.TestCase):
         with self.assertRaises(ValueError), lab.lab(self.root, "gitlab", "ordinary", "chrome"):
             self.fail("unexpected system browser")
         self.ce.assert_not_called()
+
+    def test_webhook_chrome_keeps_nss_for_qa_only(self):
+        driver = self.root / "qa-browser/bin/chromedriver"
+        driver.write_text("""#!/bin/sh
+set -eu
+test -z "${LD_PRELOAD+x}${NSS_WRAPPER_HOSTS+x}"
+test "$#" -eq 3
+test "$1" = "--port=4567"
+test "$2" = 'a b *'
+test -z "$3"
+test "$CHROME_BIN" = "$SE_BROWSER_PATH"
+""")
+        self.config["qa_env"].update(LD_PRELOAD="", NSS_WRAPPER_HOSTS="synthetic-hosts")
+        for target in ("gitlab", "gitcrab"):
+            with self.subTest(target=target), lab.lab(self.root, target, "webhooks", "chrome") as (url, env):
+                self.check_qa(url, env)
+                launcher = Path(env["HOME"]) / "webdriver/chromedriver"
+                self.assertEqual(shutil.which("chromedriver", path=env["PATH"]), str(launcher))
+                self.assertEqual(launcher.stat().st_mode & 0o777, 0o700)
+                check = subprocess.run(["chromedriver", "--port=4567", "a b *", ""], env=env,
+                                       capture_output=True, timeout=5)
+                self.assertEqual((check.returncode, check.stdout, check.stderr), (0, b"", b""))
+                self.assertEqual(env["NSS_WRAPPER_HOSTS"], "synthetic-hosts")
+                self.assertIn("LD_PRELOAD", env)
+            self.assertFalse(launcher.exists())
+        with lab.lab(self.root, "gitlab", "ordinary", "chrome") as (_, env):
+            self.assertEqual(shutil.which("chromedriver", path=env["PATH"]), str(driver))
 
     def test_local_chromium_path_is_explicit(self):
         (self.root / "qa-browser/bin/chrome").unlink()

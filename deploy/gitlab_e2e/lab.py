@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shlex
 import shutil
 import sys
 import tempfile
@@ -132,6 +133,19 @@ def metrics(stack, cid):
         stack.callback(relay.shutdown)
 
 
+def isolate_webhook_driver(work: Path, env: dict, driver: Path) -> None:
+    # Ruby needs the Smocker resolver, but ChromeDriver and Chrome inherit Ruby's environment.
+    ce_lab.require(driver.is_absolute() and driver.name == "chromedriver"
+                   and driver.is_file() and os.access(driver, os.X_OK))
+    directory = work / "webdriver"
+    directory.mkdir(mode=0o700)
+    launcher = directory / "chromedriver"
+    launcher.write_text("#!/bin/sh\nunset LD_PRELOAD NSS_WRAPPER_HOSTS\n"
+                        f'exec {shlex.quote(str(driver))} "$@"\n')
+    launcher.chmod(0o700)
+    env["PATH"] = str(directory) + os.pathsep + env["PATH"]
+
+
 @contextmanager
 def lab(root: Path, target: str, profile: str, browser: str, *, services=()):
     ce_lab.require(target in {"gitlab", "gitcrab"} and browser in {"chrome", "firefox"})
@@ -189,6 +203,8 @@ def lab(root: Path, target: str, profile: str, browser: str, *, services=()):
             url, account, group = native.ce_sandbox(private)
             ce_lab.require(admin and admin != account["GITLAB_QA_ACCESS_TOKEN"])
             env.update(config["qa_env"])
+            if profile == "webhooks" and browser == "chrome":
+                isolate_webhook_driver(work, env, driver)
             env.update(account, QA_GITLAB_URL=url, GITLAB_SANDBOX_NAME=group,
                        GITLAB_ADMIN_USERNAME="qaadmin", GITLAB_ADMIN_PASSWORD=password,
                        GITLAB_QA_ADMIN_ACCESS_TOKEN=admin)
