@@ -123,6 +123,10 @@ The summary on standard output holds counts, sizes and digests without names or 
 }
 ```
 
+If any project reports `records.pipelines` greater than zero, the summary sets `status` to `needs_action` unless the plan is blocked. Its `required_preflights` array lists `ci_history_preflight_required` with the project and pipeline totals. The private `--details` file lists each affected project and its pipeline count.
+
+In the manifest, `support.pipelines` remains `supported` because GitCrab has a CI history importer. Run [`import-ci-history --preflight`](#import-ci-history) against the prepared target with each project's export and staged files. This check requires no `--accept-finding`.
+
 `--details` lists the affected paths and IDs and the largest files and projects. `staging_bytes` adds the snapshot, one unpacked copy of all project data and a second copy of the largest project. The same input always produces the same manifest. A manifest above 4 MiB blocks the plan, because the later commands reject it. Record `manifest_sha256` when you approve it. The [JSON schema](schemas/migration-manifest-v1.schema.json) describes the format.
 
 The command trusts the declared versions, times and counts. It verifies file sizes and digests, and it does not read inside the archives. Compare the inventory with the source database before you approve the manifest.

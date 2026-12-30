@@ -175,6 +175,54 @@ fn exported_bridges(db: &Postgres) -> Vec<Value> {
     serde_json::from_value(row["jobs"].take()).unwrap()
 }
 
+fn check_pipeline_sources(
+    pipeline: &Value,
+    push: &Value,
+    check_sources: impl Fn(&str, bool) -> Value,
+) {
+    let supported = check_sources(&format!("{pipeline}\n{push}\n"), true);
+    assert_eq!(
+        supported["counts"],
+        json!({
+            "pipelines":2,"new_pipelines":2,"jobs":2,"artifacts":6,"archived_traces":2,"variable_snapshots":2
+        })
+    );
+    assert_eq!(supported["blockers"], json!({}));
+    let mut linked_api = pipeline.clone();
+    linked_api["merge_request_id"] = json!(17);
+    let mut linked_push = push.clone();
+    linked_push["trigger_id"] = json!(55);
+    let mut mr = pipeline.clone();
+    mr["source"] = json!(10);
+    let mut trigger = push.clone();
+    trigger["source"] = json!(3);
+    let mut unknown = push.clone();
+    unknown["source"] = json!(999);
+    let mut linked_mr = mr.clone();
+    linked_mr["merge_request_id"] = json!(17);
+    let mut linked_trigger = trigger.clone();
+    linked_trigger["trigger_id"] = json!(55);
+    for (first, last, ids) in [
+        (&linked_mr, push, &[5][..]),
+        (pipeline, &linked_trigger, &[8]),
+        (pipeline, &unknown, &[8]),
+        (&mr, &trigger, &[5, 8]),
+        (&linked_api, &linked_push, &[5, 8]),
+    ] {
+        let report = check_sources(&format!("{first}\n{last}\n"), false);
+        assert_eq!(report["counts"], supported["counts"]);
+        assert_eq!(
+            report["blockers"],
+            json!({"unsupported_pipeline_source":ids.len()})
+        );
+        let examples: Vec<_> = ids
+            .iter()
+            .map(|id| json!({"reason":"unsupported_pipeline_source","source_id":id}))
+            .collect();
+        assert_eq!(report["examples"], json!(examples));
+    }
+}
+
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn preserves_imported_ci_history_and_artifact_permissions() {
@@ -462,12 +510,84 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     let before_import = || {
         checked(Command::new("psql").args(["-XAt","-d",db.dsn.as_str(),"-c",
         "SELECT (SELECT count(*) FROM ci_pipelines),(SELECT count(*) FROM ci_jobs),
+        (SELECT max(last_iid) FROM ci_pipeline_counters),
         (SELECT count(*) FROM ci_job_artifacts),(SELECT count(*) FROM gitlab_ci_pipeline_imports),
         (SELECT count(*) FROM pipeline_webhook_deliveries),(SELECT last_value FROM ci_pipelines_id_seq),
         (SELECT is_called FROM ci_pipelines_id_seq),(SELECT last_value FROM ci_jobs_id_seq),(SELECT is_called FROM ci_jobs_id_seq)"]))
     };
     let untouched = before_import();
     let blocked = root.join("blocked.ndjson");
+    let variables = tempfile::NamedTempFile::new_in(root).unwrap();
+    // Export independent identities without joining children back to the nested snapshot.
+    let inventory = root.join("ci-inventory.json");
+    let write_inventory = |rows: &str| {
+        let setup = format!(
+            "CREATE TEMP TABLE projects AS SELECT 93 AS id;
+             CREATE TEMP TABLE p_ci_pipelines(project_id int,partition_id int,id int,iid int,sha text);
+             CREATE TEMP TABLE p_ci_builds(project_id int,partition_id int,commit_id int,id int,type text);
+             CREATE TEMP TABLE p_ci_job_artifacts(project_id int,partition_id int,job_id int,id int,file_type int);
+             {rows} SET default_transaction_read_only=on;"
+        );
+        let data = checked(Command::new("psql").args([
+            "-XAtqw",
+            "-d",
+            db.dsn.as_str(),
+            "-v",
+            "project_id=93",
+            "-c",
+            &setup,
+            "-f",
+            "scripts/export-ci-inventory.sql",
+        ]));
+        assert!(fs::write(&inventory, data).is_ok());
+    };
+    let strict_batch = || {
+        let mut command = import(&blocked);
+        command
+            .arg("--project-inventory")
+            .arg(&inventory)
+            .arg("--variables-snapshot")
+            .arg(variables.path());
+        command
+    };
+    let check_sources = |rows: &str, passed: bool| {
+        assert!(fs::write(&blocked, rows).is_ok());
+        let attempt = || {
+            let report = preview(&mut strict_batch(), passed);
+            if !passed {
+                refused(&mut strict_batch());
+            }
+            assert_eq!(before_import(), untouched);
+            report
+        };
+        let report = attempt();
+        assert_eq!(attempt(), report);
+        report
+    };
+    write_inventory("");
+    assert!(fs::write(variables.path(), "[]").is_ok());
+    let empty = check_sources("", false);
+    assert_eq!(empty["counts"], json!({}));
+    assert_eq!(empty["blockers"], json!({"no_readable_pipelines":1}));
+    assert_eq!(
+        empty["examples"],
+        json!([{"reason":"no_readable_pipelines","source_id":null}])
+    );
+
+    write_inventory(&format!(
+        "INSERT INTO p_ci_pipelines VALUES (93,100,5,17,'{sha}'),(93,100,8,18,'{sha}');
+         INSERT INTO p_ci_builds VALUES (93,100,5,7,'Ci::Build'),(93,100,8,9,'Ci::Build');
+         INSERT INTO p_ci_job_artifacts VALUES (93,100,7,3,1),(93,100,7,6,3),(93,100,7,5,4),
+            (93,100,9,13,1),(93,100,9,16,3),(93,100,9,15,4);"
+    ));
+    let snapshots = [5, 8].map(|id| {
+        json!({
+            "project_id":93,"partition_id":100,"pipeline_id":id,"sha":sha,"variables":[]
+        })
+    });
+    assert!(fs::write(variables.path(), json!(snapshots).to_string()).is_ok());
+    check_pipeline_sources(&pipeline, &push, check_sources);
+
     let mut broken = pipeline.clone();
     broken["project_id"] = json!(94);
     broken["merge_request_id"] = json!(7);
@@ -608,7 +728,6 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     refused(&mut import(&blocked));
     assert_eq!(before_import(), untouched);
     // A repeated IID must not attach a snapshot to the other pipeline's commit.
-    let variables = tempfile::NamedTempFile::new_in(root).unwrap();
     for (id, iid, revision, mismatch) in [
         (8, 17, sha, false),
         (8, 17, before, true),
@@ -1031,31 +1150,13 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
             .arg(variable_file.path());
         command
     };
-    // Export independent identities without joining children back to the nested snapshot.
-    let inventory = root.join("ci-inventory.json");
     let export_inventory = |change: &str| {
-        let setup = format!(
-            "CREATE TEMP TABLE projects AS SELECT 93 AS id;
-             CREATE TEMP TABLE p_ci_pipelines(project_id int,partition_id int,id int,iid int,sha text);
-             INSERT INTO p_ci_pipelines VALUES (93,100,10,20,'{sha}'),(93,100,11,21,'{sha}');
-             CREATE TEMP TABLE p_ci_builds(project_id int,partition_id int,commit_id int,id int,type text);
+        write_inventory(&format!(
+            "INSERT INTO p_ci_pipelines VALUES (93,100,10,20,'{sha}'),(93,100,11,21,'{sha}');
              INSERT INTO p_ci_builds VALUES (93,100,10,18,'Ci::Bridge'),(93,100,11,19,'Ci::Build');
-             CREATE TEMP TABLE p_ci_job_artifacts(project_id int,partition_id int,job_id int,id int,file_type int);
              INSERT INTO p_ci_job_artifacts VALUES (93,100,19,40,3),(93,100,19,41,4),(94,100,19,42,1);
-             {change} SET default_transaction_read_only=on;"
-        );
-        let data = checked(Command::new("psql").args([
-            "-XAtqw",
-            "-d",
-            db.dsn.as_str(),
-            "-v",
-            "project_id=93",
-            "-c",
-            &setup,
-            "-f",
-            "scripts/export-ci-inventory.sql",
-        ]));
-        assert!(fs::write(&inventory, data).is_ok());
+             {change}"
+        ));
     };
     let strict = || {
         let mut command = import_variables();

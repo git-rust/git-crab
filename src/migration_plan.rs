@@ -113,6 +113,20 @@ struct Summary<'a> {
     manifest_sha256: Option<String>,
     totals: manifest::Totals,
     findings: Vec<FindingCount<'a>>,
+    required_preflights: Vec<PreflightCount>,
+}
+
+const CI_PREFLIGHT: &str = "ci_history_preflight_required";
+const CI_ACTION: &str = "The CI history importer is available. Pipeline counts cannot establish \
+    batch eligibility. Run import-ci-history --preflight with the exported records and staged \
+    files on the prepared target";
+
+#[derive(Serialize)]
+struct PreflightCount {
+    code: &'static str,
+    projects: usize,
+    records: u128,
+    action: &'static str,
 }
 
 #[derive(Serialize)]
@@ -215,10 +229,27 @@ pub(crate) async fn run(options: &Options) -> Result<()> {
         .iter()
         .filter(|finding| finding.severity == Severity::Blocked)
         .count();
+    let (projects, records) = manifest
+        .pipeline_counts()
+        .fold((0, 0_u128), |(projects, total), (_, records)| {
+            (projects + 1, total + u128::from(records))
+        });
     if let Some(path) = &options.details {
+        let required_preflights: Vec<_> = manifest
+            .pipeline_counts()
+            .map(|(path, records)| {
+                serde_json::json!({
+                    "code": CI_PREFLIGHT,
+                    "subject": format!("{path}:pipelines"),
+                    "records": records,
+                    "action": CI_ACTION,
+                })
+            })
+            .collect();
         let mut report = serde_json::to_vec_pretty(&serde_json::json!({
             "format_version": manifest::FORMAT_VERSION,
             "findings": findings,
+            "required_preflights": required_preflights,
             "largest": manifest.largest(&capture),
         }))?;
         report.push(b'\n');
@@ -229,7 +260,7 @@ pub(crate) async fn run(options: &Options) -> Result<()> {
     }
     let summary = Summary {
         format_version: manifest::FORMAT_VERSION,
-        status: match (blocked, findings.is_empty()) {
+        status: match (blocked, findings.is_empty() && projects == 0) {
             (0, true) => "ready",
             (0, false) => "needs_action",
             _ => "blocked",
@@ -237,6 +268,16 @@ pub(crate) async fn run(options: &Options) -> Result<()> {
         manifest_sha256: (blocked == 0).then(|| sha256(&content)),
         totals: manifest.totals(&capture),
         findings: count(&findings),
+        required_preflights: if projects == 0 {
+            Vec::new()
+        } else {
+            vec![PreflightCount {
+                code: CI_PREFLIGHT,
+                projects,
+                records,
+                action: CI_ACTION,
+            }]
+        },
     };
     println!("{}", serde_json::to_string_pretty(&summary)?);
     ensure!(
