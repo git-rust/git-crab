@@ -255,6 +255,10 @@ def topology(tenant, *, marker=None, history=None):
         for row in views:
             check(row, dict(project(alias), visibility=plan["visibility"]), "changed checkpoint project")
             check(row.get("namespace"), namespaces[plan["namespace"]], "wrong checkpoint project namespace")
+        if alias != "private":
+            issues = f"/projects/{detail['id']}/issues?scope=all&state=all&per_page=1"
+            ledger.require(tenant.request("owner", "GET", issues, shape=list) == [],
+                           "unexpected checkpoint issue outside private project")
         repository(tenant, alias, detail, marker, history)
 
 

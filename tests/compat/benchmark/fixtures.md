@@ -512,6 +512,14 @@ The personal project must still be a finished fork of the private team
 project, and the source's fork list must contain exactly that project.
 Identical Git contents alone cannot establish these links.
 
+Only the private team project may contain issues. At each sample and
+access phase, the owner lists issues in the public project, the internal
+project and the personal fork with `scope=all&state=all&per_page=1`.
+Each list must be empty. A closed issue or a copy of the marker in
+another project blocks the run even when the private project still has
+the expected issue count. These live checks add no issue data to the
+report. Offline replay cannot repeat them.
+
 At the same checkpoints, the owner reads each project's default branch,
 `empty_repo`, branch list and tag list. The public and internal repositories
 must stay empty. The private project and its personal fork must keep all

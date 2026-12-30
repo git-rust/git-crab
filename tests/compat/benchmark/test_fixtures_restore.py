@@ -381,6 +381,8 @@ class Restore(unittest.TestCase):
         replies["/projects/13"].update(import_status="finished", forked_from_project=deepcopy(projects[0]))
         for alias, ident in tenant.ids["projects"].items():
             path = f"/projects/{ident}"
+            if alias != "private":
+                replies[path+"/issues?scope=all&state=all&per_page=1"] = []
             empty = alias in ("company", "open")
             replies[path].update(empty_repo=empty, default_branch="main")
             replies[path+"/repository/tags?per_page=100"] = []
@@ -529,6 +531,22 @@ class Restore(unittest.TestCase):
                 with self.subTest(path=path, patch=patch_row), self.assertRaisesRegex(ValueError, "repository state"):
                     self.check_inventory(replies)
 
+    def test_unplanned_issues_in_public_internal_or_fork_projects_block_sampling(self):
+        tenant, rows = self.seeded()
+        for ident in (11, 12, 13):
+            for state in ("opened", "closed"):
+                replies = self.inventory(tenant) | self.grants(tenant)
+                replies[f"/projects/{ident}/issues?scope=all&state=all&per_page=1"] = [
+                    dict(rows[0], id=201, project_id=ident, state=state)]
+                with (self.subTest(project=ident, state=state), patch.object(restore, "account_check"),
+                      patch.object(tenant, "request", side_effect=lambda role, method, path, **kw: replies[path]),
+                      patch.object(tenant, "readback", return_value=dict(issue_order=[0], git={})) as read,
+                      patch.object(tenant, "project_access", return_value=tenant.graph["roles"]),
+                      patch.object(restore.repeat, "database", return_value="c"*64),
+                      self.assertRaisesRegex(ValueError, "unexpected checkpoint issue")):
+                    restore.sample(tenant)
+                read.assert_not_called()
+
     def test_unscheduled_heads_on_empty_sibling_projects_block_sampling(self):
         tenant, _ = self.seeded()
         for ident in (11, 12):
@@ -623,6 +641,18 @@ class Restore(unittest.TestCase):
             for row in issues:
                 self.assertIn(tenant.project+"/issues/"+str(row["iid"]), paths)
         self.assertEqual(before, (original.graph, original.ids, original.issue_records))
+
+    def test_source_and_restored_restarts_reject_marker_copies_in_other_projects(self):
+        original, rows = self.seeded()
+        for name in (restore.BRANCH, restore.RESTORED):
+            tenant, issues = self.write(original, rows, name)
+            for ident in (11, 12, 13):
+                replies = self.inventory(tenant)
+                replies[f"/projects/{ident}/issues?scope=all&state=all&per_page=1"] = [
+                    dict(issues[0], id=224, project_id=ident)]
+                with (self.subTest(name=name, project=ident),
+                      self.assertRaisesRegex(ValueError, "unexpected checkpoint issue")):
+                    self.observe_restart(tenant, issues, inventory=replies)
 
     def test_restarts_reject_a_retargeted_fork_even_with_unchanged_issues(self):
         original, rows = self.seeded()
