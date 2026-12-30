@@ -19,6 +19,7 @@ import rename_access
 import rename_clients as transport
 import rename_data as c
 import rename_events
+import rename_files
 import rename_issues
 import rename_pending
 import rename_reclaim
@@ -108,6 +109,7 @@ def register(repo, directory):
     )
     ledger.require(all(ids[c.ROUTES[key]] == domain for key, domain in rename_pending.DOMAINS.items()),
                    "changed pending route owner")
+    ledger.require(ids[c.ROUTES["file"]] == "W03", "changed repository file owner")
     return dict(
         borrowed={route: ids[route] for route in sorted(c.ROUTES.values())},
         rules=rules,
@@ -169,6 +171,7 @@ def verify_stage(journey, output, prefix, index):
 def run(output, binary):
     wrong_claim_search = output["control"] == "wrong-reclaimed-search"
     wrong_claim_image = output["control"] == "wrong-reclaimed-image"
+    wrong_claim_file = output["control"] == "wrong-reclaimed-file"
     wrong_claim_event = output["control"] == "wrong-reclaimed-event"
     wrong_claim_jobs = output["control"] == "wrong-reclaimed-jobs"
     reclaim = dict(with_lfs=output["reclaim_lfs"], wrong_lfs=output["control"] == "wrong-reclaimed-lfs")
@@ -255,6 +258,8 @@ def run(output, binary):
                     if stage in ("restart", "reclaimed") and output["reclaim_path"]:
                         phase = "reclaimed.initial" if stage == "restart" else "reclaimed.restart"
                         rename_reclaim.observe(journey, phase, output["control"] == "wrong-retained-fetch", **reclaim)
+                        if output["reclaim_files"]:
+                            rename_files.observe(journey, wrong_claim_file, access=output["reclaim_file_access"])
                         if output["reclaim_issues"]:
                             rename_issues.observe_claim(journey, wrong_claim_search)
                         if output["reclaim_wiki"]:
@@ -272,6 +277,11 @@ def run(output, binary):
         output["server_starts"] = len(processes)
         if fault:
             output["reclaim_control_matched"] = True
+    if output["reclaim_files"]:
+        output["stage"] = "reclaim_files_check"
+        drift.extend(rename_files.check(output["steps"], wrong_claim_file, access=output["reclaim_file_access"]))
+        if wrong_claim_file:
+            output["reclaim_files_control_matched"] = True
     if output["pending_ci"]:
         output["stage"] = "pending_check"
         fault = output["control"] == "wrong-pending-job"
@@ -349,6 +359,8 @@ def main():
         "--lfs", action="store_true", help="fetch the source and fork objects with Git LFS"
     )
     parser.add_argument("--reclaim-path", action="store_true", help="reuse the old path and fetch across two restarts")
+    parser.add_argument("--reclaim-files", action="store_true", help="bind path and commit file reads after reuse")
+    parser.add_argument("--reclaim-file-access", action="store_true", help="check denied file reads after reuse")
     parser.add_argument("--reclaim-lfs", action="store_true", help="verify three cold LFS reads after path reuse and restart")
     parser.add_argument("--reclaim-issues", action="store_true", help="write and verify a third issue at the reused path")
     parser.add_argument("--reclaim-wiki", action="store_true", help="check Wiki uploads and old links after path reuse")
@@ -365,11 +377,17 @@ def main():
         "--fault",
         choices=("none", "wrong-fork-lfs", "wrong-retained-fetch", "wrong-reclaimed-lfs",
                  "wrong-transfer-readback", "wrong-git-actor", "wrong-reclaimed-search", "wrong-reclaimed-image",
-                 "wrong-reclaimed-event", "wrong-reclaimed-jobs",
+                 "wrong-reclaimed-event", "wrong-reclaimed-jobs", "wrong-reclaimed-file",
                  "repeat-event-page", "wrong-fork-issue", "wrong-pending-job", "wrong-fork-image", "wrong-wiki-search"),
         default="none",
     )
     args = parser.parse_args()
+    if args.reclaim_files and not args.reclaim_path:
+        parser.error("--reclaim-files requires --reclaim-path")
+    if args.reclaim_file_access and not args.reclaim_files:
+        parser.error("--reclaim-file-access requires --reclaim-files")
+    if args.fault == "wrong-reclaimed-file" and not args.reclaim_files:
+        parser.error("--fault wrong-reclaimed-file requires --reclaim-files")
     if args.reclaim_ci and not (args.reclaim_path and args.pending_ci):
         parser.error("--reclaim-ci requires --reclaim-path and --pending-ci")
     if args.fault == "wrong-reclaimed-jobs" and not args.reclaim_ci:
@@ -428,6 +446,8 @@ def main():
         with_lfs=args.lfs,
         git_access=args.git_access,
         reclaim_path=args.reclaim_path,
+        reclaim_files=args.reclaim_files,
+        reclaim_file_access=args.reclaim_file_access,
         reclaim_wiki=args.reclaim_wiki,
         reclaim_lfs=args.reclaim_lfs,
         reclaim_issues=args.reclaim_issues,
