@@ -51,7 +51,7 @@ READS = {
 
 
 def core(data):
-    ledger.require("ci" not in data, "coordinator calls need a separate scope")
+    ledger.require("ci" not in data and "commit_reads" not in data, "coordinator calls need a separate scope")
     # Reuse the driver's exact timeline, status, Git and restart checks on a copy.
     try:
         c.finish(data.copy())
@@ -243,6 +243,7 @@ UNIFORM_VIEWS = "505451859b3648675f8593c3798dcc458b3b4557"
 # includes the opt-in publication and coordinator schedule.
 OPTIONAL_CI = "5101acd64ea4a673edf3c7cf50eab58cb8947f94"
 RETAINED = "e4b2ec4c6d3c9500dc8fc72fa5bd93658ae9ba9c"
+COMMIT_READS = "51a53a53229b83a73c0df1ceb58dce9f8c9750f1"
 REVIEWED = {
     "contributor.py": {
         "d308025b436fb943b5a4dc5a82e73bd39bf816d8c97a3af39d380e6631504d2b": RETAINED,
@@ -250,6 +251,7 @@ REVIEWED = {
         "fa42c161310aa7ef21a4b622b84867f25610cdc2a52d52abe26c048769276965": CORE,
     },
     "contributor_local.py": {
+        "5d237228475e10d388fa9e7c26c82fad4e2e8cfd29853eff454f5b467b7f2a6d": COMMIT_READS,
         "4f5059906e3695f02b2343c2a87802a41fb34f83bcb8830561d1bd6c0e47a1b6": RETAINED,
         "0bc9289ce1411a71757b28b0ff003c3d0bfb973534670d80bd1ae4fea03891ac": OPTIONAL_CI,
         "41486b1d11100c914d367d2bb6ac74649db3865bac9f43c7ecc25c6965f0698a": CORE,
