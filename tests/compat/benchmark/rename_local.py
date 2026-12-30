@@ -170,6 +170,7 @@ def run(output, binary):
     wrong_claim_search = output["control"] == "wrong-reclaimed-search"
     wrong_claim_image = output["control"] == "wrong-reclaimed-image"
     wrong_claim_event = output["control"] == "wrong-reclaimed-event"
+    wrong_claim_jobs = output["control"] == "wrong-reclaimed-jobs"
     reclaim = dict(with_lfs=output["reclaim_lfs"], wrong_lfs=output["control"] == "wrong-reclaimed-lfs")
     env = {k: os.environ[k] for k in ("PATH", "PGSHAREDIR", "LD_LIBRARY_PATH") if k in os.environ}
     pg = subprocess.check_output(["postgres", "--version"], env=env, text=True).split()[2]
@@ -260,6 +261,8 @@ def run(output, binary):
                             rename_wiki.observe_claim(journey, wrong_claim_image)
                         if output["reclaim_events"]:
                             rename_events.observe_claim(journey, wrong_claim_event, access=output["reclaim_event_access"])
+                        if output["reclaim_ci"]:
+                            rename_pending.observe_claim(journey, wrong_claim_jobs)
                 ledger.require(child.poll() is not None, "child alive")
     drift = lab.drift(output["steps"])
     if output["reclaim_path"]:
@@ -272,7 +275,10 @@ def run(output, binary):
     if output["pending_ci"]:
         output["stage"] = "pending_check"
         fault = output["control"] == "wrong-pending-job"
-        rename_pending.check(output["steps"], fault)
+        drift.extend(rename_pending.check(output["steps"], fault, reclaimed=output["reclaim_ci"],
+                                          wrong_jobs=wrong_claim_jobs))
+        if wrong_claim_jobs:
+            output["reclaim_ci_control_matched"] = True
         if fault:
             output["pending_control_matched"] = True
     if output["fork_wiki"]:
@@ -349,6 +355,7 @@ def main():
     parser.add_argument("--reclaim-events", action="store_true", help="check push histories by ID and path after reuse")
     parser.add_argument("--reclaim-event-access", action="store_true", help="check denied push history responses")
     parser.add_argument("--pending-ci", action="store_true", help="follow separate source and fork jobs")
+    parser.add_argument("--reclaim-ci", action="store_true", help="check project pipelines and jobs after path reuse")
     parser.add_argument("--fork-wiki", action="store_true", help="compare source and fork Wiki images and search hits")
     parser.add_argument("--fork-issues", action="store_true", help="check overlapping issue numbers in the fork")
     parser.add_argument("--event-pages", action="store_true", help="check push event pagination in both orders")
@@ -358,11 +365,15 @@ def main():
         "--fault",
         choices=("none", "wrong-fork-lfs", "wrong-retained-fetch", "wrong-reclaimed-lfs",
                  "wrong-transfer-readback", "wrong-git-actor", "wrong-reclaimed-search", "wrong-reclaimed-image",
-                 "wrong-reclaimed-event",
+                 "wrong-reclaimed-event", "wrong-reclaimed-jobs",
                  "repeat-event-page", "wrong-fork-issue", "wrong-pending-job", "wrong-fork-image", "wrong-wiki-search"),
         default="none",
     )
     args = parser.parse_args()
+    if args.reclaim_ci and not (args.reclaim_path and args.pending_ci):
+        parser.error("--reclaim-ci requires --reclaim-path and --pending-ci")
+    if args.fault == "wrong-reclaimed-jobs" and not args.reclaim_ci:
+        parser.error("--fault wrong-reclaimed-jobs requires --reclaim-ci")
     if args.reclaim_events and not (args.reclaim_path and args.event_pages):
         parser.error("--reclaim-events requires --reclaim-path and --event-pages")
     if args.reclaim_event_access and not args.reclaim_events:
@@ -426,6 +437,7 @@ def main():
         fork_wiki=args.fork_wiki,
         fork_issues=args.fork_issues,
         pending_ci=args.pending_ci,
+        reclaim_ci=args.reclaim_ci,
         disconnect_transfer=args.disconnect_transfer,
         control=args.fault,
         blocked_legs=list(ledger.LEGS),
