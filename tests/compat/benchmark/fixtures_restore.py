@@ -162,6 +162,11 @@ def seed(left, right, graph):
     except fixtures.AccessMismatch as exc:
         ledger.require(exc.graph == graph and len(tenants) == 2 and
                        all(t.project_access() == exc.access[t.side] for t in tenants), "unstable access")
+    # Personal namespace and user IDs belong to separate sequences.
+    for tenant in tenants:
+        owner = tenant.request("owner", "GET", "/namespaces/"+tenant.paths["owner"])
+        tenant.ids["namespaces"] = {}
+        tenant.assign("namespaces", "owner", owner)
     return {str(graph["shard"])+"."+t.side: t for t in tenants}
 
 
@@ -177,8 +182,61 @@ def account_check(tenant):
                        and user.get("username") == name and user.get("is_admin", False) is False, "swapped identity")
 
 
+def inventory(tenant, family):
+    """Join the complete owner-visible collection to the original per-installation aliases."""
+    ids = tenant.ids[family]
+    rows = tenant.request("owner", "GET", f"/{family}?per_page=100", shape=list)
+    ledger.require(ids.keys() == tenant.graph[family].keys() and len(rows) == len(ids) == tenant.graph["counts"][family]
+                   and all(isinstance(row, dict) and fixtures.positive(row.get("id")) for row in rows),
+                   "unexpected checkpoint inventory")
+    index = {row["id"]: row for row in rows}
+    ledger.require(len(index) == len(ids) and index.keys() == set(ids.values()), "changed checkpoint identities")
+    for alias, ident in ids.items():
+        yield alias, index[ident], tenant.request("owner", "GET", f"/{family}/{ident}")
+
+
+def topology(tenant):
+    """Read the namespace and fork edges independently of the repository contents."""
+    def check(row, expected, label):
+        ledger.require(isinstance(row, dict) and all(key in row and ledger.encode(row[key]) == ledger.encode(value)
+                       for key, value in expected.items()), label)
+
+    groups = tenant.ids["groups"]
+    owner = tenant.graph["users"]["owner"]
+    namespaces = dict(owner=dict(id=tenant.ids["namespaces"]["owner"], name=owner, path=owner, full_path=owner,
+                                 kind="user", parent_id=None))
+    check(tenant.request("owner", "GET", "/namespaces/"+owner), namespaces["owner"], "changed owner namespace")
+    for alias, listed, detail in inventory(tenant, "groups"):
+        plan = tenant.graph["groups"][alias]
+        namespace = dict(id=groups[alias], name=plan["path"], path=plan["path"], full_path=tenant.paths[alias],
+                         kind="group", parent_id=groups[plan["parent"]] if plan["parent"] else None)
+        for row in (listed, detail):
+            check(row, dict(namespace, visibility=plan["visibility"]), "changed checkpoint group")
+        namespaces[alias] = namespace
+
+    def project(alias):
+        return dict(id=tenant.ids["projects"][alias], name=alias, path=alias, path_with_namespace=tenant.paths[alias])
+
+    for alias, listed, detail in inventory(tenant, "projects"):
+        plan = tenant.graph["projects"][alias]
+        views = [listed, detail]
+        if "fork_of" in plan:
+            parent = project(plan["fork_of"])
+            check(detail.get("forked_from_project"), parent, "wrong checkpoint fork parent")
+            ledger.require(detail.get("import_status") == "finished", "unfinished checkpoint fork")
+            forks = tenant.request("owner", "GET", f"/projects/{parent['id']}/forks?per_page=100", shape=list)
+            ledger.require(len(forks) == 1, "unexpected checkpoint forks")
+            views.extend(forks)
+        else:
+            ledger.require(detail.get("forked_from_project") is None, "unexpected checkpoint fork parent")
+        for row in views:
+            check(row, dict(project(alias), visibility=plan["visibility"]), "changed checkpoint project")
+            check(row.get("namespace"), namespaces[plan["namespace"]], "wrong checkpoint project namespace")
+
+
 def sample(tenant):
     account_check(tenant)
+    topology(tenant)
     reading = tenant.readback()
     return dict(shard=tenant.graph["shard"], side=tenant.side, plan=fixtures.checksum(tenant.graph),
                 system=repeat.database(tenant.origin), aliases=fixtures.checksum(tenant.ids),
@@ -321,6 +379,7 @@ def role_access(tenant, role, iid, name):
 
 def observe(tenant, iid, name):
     account_check(tenant)
+    topology(tenant)
     index = len(tenant.graph["issues"])-1
     ledger.require(tenant.graph["issues"][index] == name and tenant.issue_records[index][0] == iid,
                    "wrong marker issue")
