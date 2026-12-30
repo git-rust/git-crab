@@ -20,7 +20,9 @@ import rspec_mr_pipelines as family
 
 CASES = {key: (profile, skip, list(sources))
          for key, (_, _, profile, skip, sources) in family.MAPPING.items()
-         if profile in ("default", "branch", "both", "mr") and isinstance(sources, tuple)}
+         if isinstance(sources, tuple)}
+INVALID_CONFIG = ("CI configuration .gitlab-ci.yml: expected a CI YAML mapping: "
+                  "mapping values are not allowed in this context at line 1 column 14")
 REST = "ci_skip_branch_pipelines_for_mrs"
 PIPELINE_FIELDS = ("id", "iid", "project_id", "source", "ref", "sha", "status")
 # Only the disposable cluster created by run(). Keep error text and runner details out of the report.
@@ -33,6 +35,7 @@ events AS (SELECT e.receipt FROM project p JOIN push_events e ON e.project_id=p.
 attempts AS (
     SELECT q.finished_at IS NOT NULL AS finished,q.pipeline_id,
       CASE WHEN q.error IS NULL AND q.pipeline_id IS NOT NULL THEN 'created'
+           WHEN q.error=:'invalid_config' AND q.pipeline_id IS NULL THEN 'invalid_yaml'
            WHEN q.error='The pipeline did not run. Review the workflow:rules configuration for the pipeline.' THEN 'workflow'
            WHEN q.error='The resulting pipeline would have been empty. Review the rules configuration for the relevant jobs.'
              THEN 'job_rules' ELSE 'other' END AS result
@@ -42,9 +45,11 @@ attempts AS (
 runs AS (
     SELECT c.id,c.iid,p.api_id project_id,c.source,coalesce(c.merge_request_ref,c.branch) ref,
            c.sha,c.status,c.config_error IS NULL AS valid,
+           coalesce(c.config_error=:'invalid_config', false) AS yaml_error,
+           (SELECT count(*) FROM ci_jobs j WHERE j.pipeline_id=c.id) job_count,
            CASE WHEN c.source='push' THEN c.push_receipt IN (SELECT receipt FROM events)
                 ELSE c.merge_request_id IN (SELECT id FROM mr) END AS linked,
-           (SELECT count(*) FROM ci_jobs j WHERE j.pipeline_id=c.id AND j.name='test_job') jobs
+           (SELECT count(*) FROM ci_jobs j WHERE j.pipeline_id=c.id AND j.name='test_job' AND j.status='pending') jobs
     FROM project p JOIN ci_pipelines c ON c.project_id=p.id WHERE c.sha=:'sha')
 SELECT json_build_object(
     'events',(SELECT count(*) FROM events),
@@ -55,12 +60,40 @@ SELECT json_build_object(
 """
 
 
+def check_errors(origin, token, row, sql):
+    if row["profile"] != "invalid":
+        return
+    for run in sql["runs"]:
+        ledger.require(type(run["id"]) is int and run["id"] > 0, "invalid pipeline ID")
+        detail = local.api(origin, token, f"/projects/{row['pid']}/pipelines/{run['id']}")
+        run["detail_matches"] = (ledger.encode([detail.get(k) for k in PIPELINE_FIELDS])
+                                 == ledger.encode([run[k] for k in PIPELINE_FIELDS])
+                                 and detail.get("yaml_errors") == detail.get("config_error") == INVALID_CONFIG)
+
+
+def job_matches(profile, run):
+    invalid = profile == "invalid"
+    count = 0 if invalid else 1
+    return (run["valid"] is (not invalid)
+            and run["yaml_error"] is invalid and run["status"] == ("failed" if invalid else "pending")
+            and type(run["jobs"]) is int and type(run["job_count"]) is int
+            and run["jobs"] == run["job_count"] == count
+            and (not invalid or run["detail_matches"] is True))
+
+
+def list_digest(rows):
+    return ledger.digest(ledger.encode([{key: item.get(key) for key in PIPELINE_FIELDS} for item in rows]))
+
+
 def selected(row, sql, api, *, opening=False):
     """No scheduler evidence means blocked, including when no pipeline is expected."""
     ledger.require(sql["idle"] is True and sql["events"] == 1 and len(sql["attempts"]) == 1,
                    "incomplete push or unsafe runner state")
     attempt, = sql["attempts"]
-    ledger.require(attempt["finished"] is True and attempt["result"] in ("created", "workflow", "job_rules")
+    allowed = {"created", "workflow", "job_rules"}
+    if row["profile"] == "invalid":
+        allowed.add("invalid_yaml")
+    ledger.require(attempt["finished"] is True and attempt["result"] in allowed
                    and (attempt["result"] == "created") == (attempt["pipeline_id"] is not None),
                    "unconfirmed scheduling decision")
     expected = CASES[row["id"]][2]
@@ -69,30 +102,30 @@ def selected(row, sql, api, *, opening=False):
         expected = [family.PUSH, *expected]
     sources = []
     issues = []
-    fields = []
     for run in sql["runs"]:
         source = run["source"]
         ledger.require(source in (family.MR, family.PUSH) and run["sha"] == row["sha"]
                        and run["project_id"] == row["pid"] and type(run["id"]) is int and run["id"] > 0,
                        "unexpected pipeline")
         sources.append(source)
-        fields.append({key: run[key] for key in PIPELINE_FIELDS})
         ref = row["branch"] if source == family.PUSH else f"refs/merge-requests/{row['iid']}/head"
         if run["ref"] != ref or run["linked"] is not True:
             issues.append("ref")
-        if run["valid"] is not True or run["jobs"] != 1 or run["status"] != "pending":
+        if not job_matches(row["profile"], run):
             issues.append("job")
     linked = [run["id"] for run in sql["runs"] if run["source"] == family.MR]
     if linked != ([] if attempt["pipeline_id"] is None else [attempt["pipeline_id"]]):
         issues.append("mr_link")
     ledger.require(isinstance(api, list) and all(isinstance(item, dict) for item in api), "missing list")
-    if ledger.encode([{key: item.get(key) for key in PIPELINE_FIELDS} for item in api]) != ledger.encode(fields):
+    listed = list_digest(api)
+    if listed != list_digest(sql["runs"]):
         issues.append("rest")
     if sorted(sources) != sorted(expected):
         issues.append("sources")
     if attempt["result"] != want:
         issues.append("decision")
-    return dict(decision=attempt["result"], expected_decision=want, sources=sources,
+    return dict(rest_sha256=listed, pipeline_iids=[run["iid"] for run in sql["runs"]],
+                decision=attempt["result"], expected_decision=want, sources=sources,
                 pipeline_ids=[run["id"] for run in sql["runs"]], differences=sorted(set(issues)),
                 snapshot_sha256=ledger.digest(ledger.encode(sql)))
 
@@ -100,6 +133,7 @@ def selected(row, sql, api, *, opening=False):
 def snapshot(env, row):
     ledger.hexadecimal(row["sha"], 40)
     command = ["psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-d", env["DATABASE_URL"]]
+    command.extend(["-v", f"invalid_config={INVALID_CONFIG}"])
     for key in ("pid", "iid", "branch", "sha"):
         command.extend(["-v", f"{key}={row[key]}"])
     for _ in range(40):
@@ -118,6 +152,7 @@ def observe(origin, token, env, row, *, opening=False):
     mr = local.api(origin, token, f"/projects/{pid}/merge_requests/{iid}")
     ledger.require(mr["iid"] == iid and mr["sha"] == sha and mr["source_branch"] == row["branch"]
                    and mr["target_branch"] == "main" and mr["state"] == "opened", "stale MR")
+    check_errors(origin, token, row, sql)
     listed = local.api(origin, token, f"/projects/{pid}/pipelines?sha={sha}")
     return selected(row, sql, listed, opening=opening)
 
@@ -129,11 +164,15 @@ def before_mr(row, sql, api):
     if row["profile"] == "mr":
         ledger.require(api == [] and sql["runs"] == [], "unexpected branch pipeline")
     else:
-        ledger.require(len(api) == len(sql["runs"]) == 1 and api[0]["source"] == family.PUSH
-                       and api[0]["ref"] == row["branch"] and api[0]["sha"] == row["base"]
-                       and api[0]["status"] == "pending" and api[0]["id"] == sql["runs"][0]["id"]
-                       and sql["runs"][0]["linked"] is True, "no branch control")
-    return dict(processed=True, count=len(api), snapshot_sha256=ledger.digest(ledger.encode(sql)))
+        ledger.require(len(api) == len(sql["runs"]) == 1, "missing branch pipeline")
+        run, = sql["runs"]
+        ledger.require(run["source"] == family.PUSH and run["ref"] == row["branch"]
+                       and run["sha"] == row["base"] and run["project_id"] == row["pid"]
+                       and run["linked"] is True and job_matches(row["profile"], run)
+                       and ledger.encode([api[0].get(k) for k in PIPELINE_FIELDS])
+                       == ledger.encode([run[k] for k in PIPELINE_FIELDS]), "no branch control")
+    return dict(processed=True, count=len(api), rest_sha256=list_digest(api),
+                snapshot_sha256=ledger.digest(ledger.encode(sql)))
 
 
 def git_push(origin, token, repo, branch, message):
@@ -162,6 +201,7 @@ def workload(origin, token, env, repo, row):
     root = f"/projects/{row['pid']}"
     sql = snapshot(env, dict(row, iid=0, sha=row["base"]))
     prior = local.api(origin, token, root + "/pipelines?sha=" + row["base"])
+    check_errors(origin, token, row, sql)
     row["branch_control"] = before_mr(row, sql, prior)
     mr = local.api(origin, token, root + "/merge_requests",
                    dict(source_branch=branch, target_branch="main", title=f"Review {branch}"))
@@ -313,7 +353,7 @@ def main():
         ledger.hexadecimal(args.binary_sha256)
         ledger.require(projects.binary_digest(binary) == args.binary_sha256, "wrong binary")
         scope, plan = rspec.read_plan(args.scope)
-        ledger.require(len(CASES) == 8 and all(plan[key]["ce_blob"] == family.BLOB for key in CASES),
+        ledger.require(len(CASES) == 10 and all(plan[key]["ce_blob"] == family.BLOB for key in CASES),
                        "missing QA case")
         queries = setting.documents(args.ce_source, plan)
         report.update(binary_sha256=args.binary_sha256, source_sha=args.source_sha, plan_sha256=scope["plan_sha256"],
