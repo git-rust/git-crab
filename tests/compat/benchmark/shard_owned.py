@@ -32,6 +32,18 @@ def size(job):
     return len(job["legs"]) * job["attempts"] * len(job["steps"]) * len(ledger.SIDES)
 
 
+def budget(plan):
+    """Count the pinned workload without expanding trials, starting workers or naming cases."""
+    limits = dict(jobs=4096, slots=100_000, per_job=4096, deadline_s=86400)
+    waves = plan["waves"]
+    counts = [[size(job) for job in wave] for wave in waves]
+    required = dict(jobs=sum(map(len, counts)), slots=sum(map(sum, counts)),
+                    per_job=max(map(max, counts)), deadline_s=plan["deadline_s"])
+    excess = {k: value - limits[k] for k, value in required.items() if value > limits[k]}
+    return dict(required=required, limits=limits, excess=excess, waves=len(waves),
+                peak_workers=max(map(len, waves)), peak_slots=max(map(sum, counts)))
+
+
 def launch(root, request, output):
     # No inherited environment, worker-supplied executable, input-derived argv or shell.
     command = [sys.executable, "-I", "-S", "-B", str(Path(shard_blocked.__file__).resolve())]
@@ -138,10 +150,9 @@ class Controller:
 def exercise(out, run, scope, profile, bindings, *, parallel, trusted, origins=None, lease_sha256=None):
     spool = out/"collection"
     plan = watch.schedule(spool, run, scope, profile, bindings, parallel, trusted)
-    jobs = [job for wave in plan["waves"] for job in wave]
-    slots = sum(map(size, jobs))
-    ledger.require(len(jobs) <= 4096 and slots <= 100_000 and max(map(size, jobs)) <= 4096
-                   and plan["deadline_s"] <= 86400, "rehearsal exceeds local budget")
+    estimate = budget(plan)
+    ledger.require(not estimate["excess"], "rehearsal exceeds local budget")
+    slots = estimate["required"]["slots"]
     controller = Controller(out/"workers", plan, trusted, origins, lease_sha256)
     out.mkdir(mode=0o700)
     receipt = dict(state="invalid", schedule_sha256=trusted, lease_sha256=lease_sha256,
@@ -175,16 +186,27 @@ def exercise(out, run, scope, profile, bindings, *, parallel, trusted, origins=N
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    for name in ("run", "scope", "profile", "bindings", "out"):
+    for name in ("run", "scope", "profile", "bindings"):
         parser.add_argument("--"+name, type=Path, required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--out", type=Path)
+    mode.add_argument("--budget-only", action="store_true", help="check the pinned schedule without starting workers")
     parser.add_argument("--parallel", type=int, required=True)
     parser.add_argument("--schedule-sha256", required=True)
     args = parser.parse_args(argv)
     try:
-        ledger.require(not args.out.resolve().is_relative_to(args.scope.resolve()), "private output required")
+        if args.out is not None:
+            ledger.require(not args.out.resolve().is_relative_to(args.scope.resolve()), "private output required")
         profile = ingest.read(args.profile)
         scope = ledger.check_inventory(args.scope, profile)
-        result = exercise(args.out, ingest.read(args.run), scope, profile, ingest.read(args.bindings),
+        inputs = ingest.read(args.run), scope, profile, ingest.read(args.bindings)
+        if args.budget_only:
+            plan = watch.full_plan(*inputs, args.parallel, args.schedule_sha256)
+            estimate = budget(plan)
+            print(ledger.encode(dict(estimate, schedule_sha256=args.schedule_sha256, scope_approved=scope["approved"],
+                                     executed=False, paired=False, release=False, behavioral_passes=0)).decode().strip())
+            return 1 if estimate["excess"] else 0
+        result = exercise(args.out, *inputs,
                           parallel=args.parallel, trusted=args.schedule_sha256)
     except KeyboardInterrupt:
         print("Offline rehearsal interrupted.", file=sys.stderr)

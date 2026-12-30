@@ -226,6 +226,26 @@ records every step on both sides of each scheduled leg and attempt as
 jobs. The local limits are 4,096 cases, 4,096 observations per case,
 100,000 observations overall and one day of planned wave deadlines.
 
+Before allocating workers, replace `--out "$NEW_PRIVATE_DIR"` with
+`--budget-only`. Keep the same inputs and schedule digest. This rechecks
+the inventory, bindings and full schedule. It prints a JSON estimate
+without creating tickets, reports, worker directories or a ledger.
+No case IDs, paths or run labels appear in the estimate.
+
+* `required.slots` counts each case's steps times its legs, attempts
+  and both sides. `required.per_job` is the largest such count.
+* `peak_slots` counts the largest wave by observations. The largest
+  concurrent worker count appears separately as `peak_workers`.
+  `required.deadline_s` adds the maximum timeout of each successive wave.
+* Exit 0 means the plan fits the local limits. Exit 1 lists the overage
+  for every exceeded limit in `excess`. Invalid inputs, a stale pin or
+  capacity work on this controller exit 2 without an estimate.
+
+The same limits apply during execution. Altering concurrency can change
+the wave deadline but cannot reduce the number of observations. Never
+drop retries, legs or cases to fit a full plan. A draft estimate carries
+`scope_approved=false` and gives no evidence of execution.
+
 The controller verifies the ticket before launch. A worker must exit
 successfully before the controller links its output into
 `collection/incoming/`. Each observation carries a fresh ownership digest.
