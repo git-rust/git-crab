@@ -637,7 +637,7 @@ compat.benchmark.test_conversion_ci_links	tests/compat/benchmark/test_conversion
 compat.benchmark.conversion_ci	tests/compat/benchmark/conversion_ci.py	helper	0	database-exchange	fixture	python	compat.benchmark.conversion_copies	-
 compat.benchmark.test_conversion_ci	tests/compat/benchmark/test_conversion_ci.py	pr	13	database-exchange	fixture	python	-	-
 compat.benchmark.conversion_registry	tests/compat/benchmark/conversion_registry.py	helper	0	database-exchange	fixture	python	compat.benchmark.conversion_copies	-
-compat.benchmark.test_conversion_registry	tests/compat/benchmark/test_conversion_registry.py	pr	8	database-exchange	fixture	python	-	-
+compat.benchmark.test_conversion_registry	tests/compat/benchmark/test_conversion_registry.py	pr	13	database-exchange	fixture	python	-	-
 compat.benchmark.conversion_issues	tests/compat/benchmark/conversion_issues.py	helper	0	database-exchange	fixture	python	compat.benchmark.conversion_copies	-
 compat.benchmark.test_conversion_issues	tests/compat/benchmark/test_conversion_issues.py	pr	15	database-exchange	fixture	python	-	-
 compat.benchmark.conversion_issue_history	tests/compat/benchmark/conversion_issue_history.py	helper	0	database-exchange	fixture	python	compat.benchmark.test_conversion_issue_history	-

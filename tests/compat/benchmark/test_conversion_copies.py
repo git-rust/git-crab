@@ -41,10 +41,10 @@ def archive(*entries):
     return raw.getvalue()
 
 
-def registry_image(tag, *, payload=None, size_delta=0, diff=None):
+def registry_image(tag, *, payload=None, size_delta=0, diff=None, mtime=0):
     payload = payload if payload is not None else hashlib.shake_256(f"forge-e7-{tag}\n".encode()).digest(65536)
     tar = archive(("payload.bin", payload))
-    layer = gzip.compress(tar, mtime=0)
+    layer = gzip.compress(tar, mtime=mtime)
     config = ledger.encode(dict(architecture="amd64", os="linux",
                                 rootfs=dict(type="layers", diff_ids=[diff or "sha256:" + ledger.digest(tar)])))
     manifest = ledger.encode(dict(schemaVersion=2, mediaType="application/vnd.oci.image.manifest.v1+json",
@@ -135,8 +135,8 @@ def ci_history(sha="a" * 40):
 
 
 def storage_archive(name, *entries):
-    ci = ci_history()[3] if name == "./ce.tar" else {}
-    return archive(*entries, *ci.items())
+    files = ci_history()[3] if name == "./ce.tar" else registry_files()[0]
+    return archive(*entries, *files.items())
 
 
 def sums(values):

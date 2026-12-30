@@ -180,7 +180,7 @@ checksums. These checks cover files in the frozen capture. They do not
 prove that the SQL dump contains the same rows, that a Runner executed
 the jobs or that any CI history was restored.
 
-### Cross-check the CE image registry before copying
+### Cross-check both image registries before copying
 
 The same command reads `ce-registry.tar` without extracting it. It checks
 the Distribution v2 tree used by [the forward registry importer](../../../tools/e8/registry-conversion.sh)
@@ -201,10 +201,15 @@ Runtime lock files outside the versioned tree are excluded.
 Both clients' final round A receipts must identify the same manifest and
 payload for `1.0.100` and record the expected denied requests. The check
 reports counts only, `ce_oci_tags=102`, `ce_oci_blobs=306` and
-`ce_oci_links=510`. A historical capture without these receipts cannot
-establish this check. The Forge registry archive, generic package store,
-database ownership and permissions after import still need their own
-verification. No live registry operation is inferred.
+`ce_oci_links=510`. The [reverse importer](../../../tools/e8/reverse-registry.sh)
+reads the second Distribution store from `forge.tar`. Scan its registry
+subtree separately from LFS, without extracting the issuer key. The E7
+client builds the same bytes for both origins. Require the exact links
+and blob bytes for every tag, including warmups, before reporting
+`oci_origins_verified=2`. Archive entry order and runtime locks may differ.
+A capture missing either graph cannot establish this check. Generic
+packages, database ownership and permissions after import still need
+their own verification. This check grants no live registry credit.
 
 Run `python3 -B scripts/compat.py run compat.benchmark.test_conversion_registry --timeout 90`
 for the synthetic controls. They replace full images, change links and

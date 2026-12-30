@@ -17,13 +17,18 @@ class RegistryCopies(unittest.TestCase):
         self.pins, self.raw = inputs.fixture(self.source)
         self.files = inputs.registry_files()[0]
 
+    def repin(self, name, data):
+        (self.source / name).write_bytes(data)
+        hashes = self.raw["exchange"]["checkpoint"]["sha256"]
+        hashes["./" + name] = ledger.digest(data)
+        (self.source / "SHA256SUMS").write_text(inputs.sums(hashes))
+
+    def replace_forge(self, *entries):
+        self.repin("forge.tar", inputs.archive((inputs.MEMBERS["./forge.tar"], inputs.PAYLOAD), *entries))
+
     def verify(self, files=None, *, clone=False):
         if files is not None:
-            data = files if isinstance(files, bytes) else inputs.archive(*files.items())
-            (self.source / "ce-registry.tar").write_bytes(data)
-            hashes = self.raw["exchange"]["checkpoint"]["sha256"]
-            hashes["./ce-registry.tar"] = ledger.digest(data)
-            (self.source / "SHA256SUMS").write_text(inputs.sums(hashes))
+            self.repin("ce-registry.tar", files if isinstance(files, bytes) else inputs.archive(*files.items()))
         raw = ledger.encode(self.raw)
         receipt = raw, ledger.digest(raw)
         if clone:
@@ -36,6 +41,47 @@ class RegistryCopies(unittest.TestCase):
         self.assertFalse(result["conversion_verified"])
         self.assertEqual(result["behavioral_passes"], 0)
         self.assertNotIn(b"owner", ledger.encode(result))
+
+    def test_repinning_lfs_alone_cannot_publish_a_reverse_copy(self):
+        self.replace_forge()
+        with self.assertRaises(ValueError):
+            self.verify(clone=True)
+        self.assertFalse((self.home / "clone").exists())
+
+    def test_reverse_store_ignores_archive_order_and_runtime_files(self):
+        self.replace_forge(("registry/blobs/lock", b""), ("registry/issuer.key", b"unrelated"),
+                           *reversed(self.files.items()))
+        result = self.verify()
+        self.assertEqual(result["oci_origins_verified"], 2)
+        self.assertFalse(result["conversion_verified"])
+
+    def test_repacked_warmup_with_matching_last_receipts_is_not_the_same_graph(self):
+        old = inputs.registry_image("0.0.2")[0]
+        changed = inputs.registry_image("0.0.2", mtime=1)[0]
+        files = {k: v for k, v in self.files.items() if k not in old} | changed
+        self.replace_forge(*files.items())
+        with self.assertRaisesRegex(ValueError, "different Forge registry graph"):
+            self.verify()
+        self.assertEqual(self.verify(files)["oci_origins_verified"], 2)
+
+    def test_reverse_store_rejects_replaced_links_blobs_and_repository(self):
+        image = inputs.registry_image("0.0.1")[0]
+        link = next(k for k in image if k.endswith("/current/link"))
+        blob = next(k for k in image if k.endswith("/data"))
+        for key, value in ((link, b"sha256:" + b"0"*64), (blob, b"changed"), (link, "outside")):
+            self.replace_forge(*(self.files | {key: value}).items())
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.verify()
+        self.replace_forge(*((k.replace("4455owner", "4455other"), v) for k, v in self.files.items()))
+        with self.assertRaises(ValueError):
+            self.verify()
+
+    def test_reverse_store_rejects_a_duplicate_or_indirect_ancestor(self):
+        key = next(iter(self.files))
+        for entry in ((key, self.files[key]), ("registry", "elsewhere"), ("registry/blobs", "elsewhere")):
+            self.replace_forge(entry, *self.files.items())
+            with self.subTest(key=entry[0]), self.assertRaises(ValueError):
+                self.verify()
 
     def test_plain_file_cannot_publish_a_clone_even_with_both_hashes_recomputed(self):
         with self.assertRaises(ValueError):
@@ -67,6 +113,7 @@ class RegistryCopies(unittest.TestCase):
             image, receipt = inputs.registry_image("1.0.100", **change)
             for state in self.raw["rounds"]["A"]["state"].values():
                 state["registry"] = receipt
+            self.replace_forge(*(remaining | image).items())
             with self.subTest(change=list(change)), self.assertRaises(ValueError):
                 self.verify(remaining | image)
 

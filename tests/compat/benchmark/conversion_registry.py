@@ -1,4 +1,4 @@
-"""Reconcile the CE Distribution files with the E7 round A OCI client receipts."""
+"""Reconcile both Distribution stores with the E7 round A OCI client receipts."""
 import gzip
 import hashlib
 import io
@@ -94,7 +94,7 @@ class Registry:
         ledger.require(all(self.links[key] == ref for key, ref in links.items()), "wrong content link")
         return manifest, file
 
-    def summary(self, states):
+    def summary(self, states, forge):
         ledger.require(len(self.links) == 5 * len(self.tags) and len(self.blobs) == 3 * len(self.tags),
                        "incomplete registry graph")
         try:
@@ -107,4 +107,6 @@ class Registry:
         for side in ("ce", "forge"):
             ledger.require(ledger.encode(states[side]["registry"]) == ledger.encode(expected),
                            "different E7 registry receipt")
-        return dict(ce_oci_tags=len(self.tags), ce_oci_blobs=len(self.blobs), ce_oci_links=len(self.links))
+        ledger.require(self.links == forge.links and self.blobs == forge.blobs, "different Forge registry graph")
+        return dict(ce_oci_tags=len(self.tags), ce_oci_blobs=len(self.blobs), ce_oci_links=len(self.links),
+                    oci_origins_verified=2)
