@@ -1349,6 +1349,7 @@ impl ProjectObject {
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn work_items(
         &self,
         iid: Option<String>,

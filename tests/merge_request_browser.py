@@ -68,7 +68,7 @@ def sidebar_activity(page, api, api_root):
     sidebar = page.get_by_test_id("related-work-items-container")
     sidebar.get_by_test_id("add-work-item-button").click()
     dialog.get_by_placeholder("Search existing items", exact=False).fill("Browser controlled")
-    dialog.get_by_text(title, exact=True).click()
+    dialog.get_by_role("option", name=title).click()
     dialog.get_by_test_id("add-work-item-confirm").click()
     expect(dialog).to_be_hidden()
     page.reload()
