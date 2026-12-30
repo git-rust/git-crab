@@ -35,4 +35,17 @@ reject 'missing-contributor-page.md' python3 scripts/check-community.py
 touch scripts/package-ce.py
 if [[ -f web/ce.zip ]]; then mv web/ce.zip saved-archive; fi
 reject 'web/ce.zip' ./scripts/doctor ui
-echo 'Verified duplicate skill, broken link and missing archive checks.'
+
+mkdir incompatible
+cat > incompatible/git <<'EOF'
+#!/bin/sh
+[ "$1" = --version ] || exit 1
+echo 'test tool'
+EOF
+chmod +x incompatible/git
+ln -s git incompatible/flock
+ln -s git incompatible/rustup
+for option in 'git show-ref --exists' 'flock --no-fork'; do
+    reject "$option" env PATH="$work/incompatible:$PATH" ./scripts/doctor server
+done
+echo 'Verified duplicate skill, broken link, missing archive and server tool checks.'

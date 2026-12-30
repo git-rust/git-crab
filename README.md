@@ -98,7 +98,7 @@ Use [Docker Compose](deploy/dockerhub.md) to start GitCrab and PostgreSQL with p
 
 ### Run locally on Linux with Bash
 
-Install the [pinned Rust toolchain](rust-toolchain.toml), Git, `flock`, and PostgreSQL. Start PostgreSQL and use a local role that can create a database. Adjust the socket directory for your installation.
+Install the [pinned Rust toolchain](rust-toolchain.toml), Git with `git show-ref --exists`, util-linux `flock` with `--no-fork`, and PostgreSQL. Start PostgreSQL and use a local role that can create a database. Adjust the socket directory for your installation.
 
 ```sh
 cargo build --locked --bin forge-server

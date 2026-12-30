@@ -70,6 +70,14 @@ if [[ $1 == server ]]; then
     for tool in curl flock initdb postgres pg_ctl pg_isready psql pg_dump pg_restore; do
         check_tool "$tool"
     done
+    if [[ $(git show-ref -h 2>&1) != *--exists* ]]; then
+        echo 'Git must support git show-ref --exists.' >&2
+        status=1
+    fi
+    if ! flock --shared --no-fork --nonblock scripts/doctor true 2>/dev/null; then
+        echo 'The server requires flock --no-fork with shared locking (util-linux).' >&2
+        status=1
+    fi
     if ! command -v ssh-keygen >/dev/null; then
         echo 'Missing: ssh-keygen' >&2
         status=1
