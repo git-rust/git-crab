@@ -8,6 +8,37 @@ Example bodies never run. A dry run always contributes zero behavioral passes.
 The [frontend source inventory](jest_sources.md) accounts for the separate
 T01 Jest family and includes native registration for two shared specs.
 
+## Rails spec source locations
+
+For the separate T01 `ce_spec` family, bind the F01 file anchors to the
+pinned Git tree. With Ruby 3.4 and Prism available on PATH, run the
+following from the repository root. Use a private output path outside the
+checkouts and scope. Keep the lock receipt from the inventory build.
+
+```sh
+for mode in write verify; do
+  python3 tests/compat/benchmark/rails_sources.py "$mode" \
+    --ce-source "$CE_SOURCE" --scope "$SCOPE" --scope-receipt "$RECEIPT" \
+    --out "$PRIVATE/rails-sites.json" || exit 1
+done
+```
+
+The report distinguishes 12,647 `*_spec.rb` files, 1,577 additional
+`spec/support/**/*.rb` inputs and 1,567 other files retained by blob ID
+only. Prism parses the selected blobs without loading Rails or executing
+source. Each site records the one-based line and byte column of the method
+name, method, one-based parent index in that file (zero at the root), block
+presence and whether another Ruby block encloses the declaration. The
+projection pins all of these fields. Verification rebuilds it from Git.
+
+There are 153,120 static example calls, 147,429 groups, 7,329 shared
+definitions and 28,510 inclusions. A loop can register many examples at
+one location. Shared definitions may be unused or included repeatedly.
+The visitor skips method and example bodies, does not evaluate conditions,
+and cannot resolve runtime aliases or dynamically generated names.
+Native collection remains unknown. These counts provide no behavioral
+passes and do not change the F01 plan.
+
 ## Offline setup
 
 Use Python 3.12, Git with `--no-lazy-fetch`, Ruby 3.4.10 and Bundler 4.0.19.
