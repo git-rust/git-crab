@@ -293,10 +293,13 @@ class TestForkLfs(unittest.TestCase):
             self.assertEqual((row["role"], row["domain"], row["route"]), ("owner", "W03", None))
             self.assertEqual(row["sha256"], ledger.digest(d.BLOB))
         self.assertFalse(lab.lfs_control(rows))
+        self.assertFalse(lab.lfs_control(rows, require_clean=True))
 
     def test_identical_payload_from_other_repository_breaks_only_the_handoff(self):
         rows = self.snapshots("wrong-fork-lfs")
         self.assertTrue(lab.lfs_control(rows))
+        with self.assertRaises(ValueError):
+            lab.lfs_control(rows, require_clean=True)
         self.assertEqual(pipelines_local.drift(rows), ["fork.lfs.client"])
         self.assertEqual(
             [(r["selector"], r["differences"]) for r in rows if r["differences"]],
@@ -339,7 +342,12 @@ class TestForkLfs(unittest.TestCase):
         origin.child.poll.return_value = None
         with TemporaryDirectory() as raw:
             client = transport.Client(origin, {"owner": "credential-marker"}, Path(raw))
-            for commit, pointer in (("b" * 40, d.POINTER), (self.tip, b"wrong pointer")):
+            for commit, pointer, path, blob in (
+                ("b" * 40, d.POINTER, d.FORK, d.BLOB),
+                (self.tip, b"wrong pointer", d.FORK, d.BLOB),
+                (self.tip, d.POINTER, d.OLD, d.REPLACEMENT_BLOB),
+                (self.tip, d.pointer(d.REPLACEMENT_BLOB), d.FINAL, d.BLOB),
+            ):
                 reads = [
                     SimpleNamespace(returncode=0, stdout=data)
                     for data in (b"", commit.encode(), d.PROOF, pointer)
@@ -348,7 +356,7 @@ class TestForkLfs(unittest.TestCase):
                     patch.object(transport.local.git_ops, "_git", side_effect=reads),
                     patch.object(client, "fetch_lfs") as fetch,
                 ):
-                    result = client.clone(d.FORK, lfs_head=self.tip)
+                    result = client.clone(path, lfs_head=self.tip, lfs_blob=blob)
                     self.assertNotIn("lfs", result)
                     fetch.assert_not_called()
 

@@ -323,3 +323,41 @@ alias. Expect six successful fetches with equal file digests, exit 1,
 `reclaim.fetch`. An incomplete control exits 2. This tests the local Git
 and REST clients. It leaves paired CE execution, project route reuse by
 other owners and server failure during the transfer unverified.
+
+## Check Git LFS after the old URL changes hands
+
+Add `--reclaim-lfs` to the run with `--reclaim-path --lfs`. Both private
+projects use `proof.bin`. Their 19-byte payloads differ by one byte. The
+fork retains the original object. The replacement uploads its object to
+the reclaimed URL before pushing its own pointer. The source anchors in
+`app/controllers/repositories/lfs_api_controller.rb:63,70` select objects by
+project and OID in GitLab FOSS 19.6.2.
+
+```sh
+for fault in none wrong-reclaimed-lfs; do
+  code=0
+  python3 -B tests/compat/benchmark/rename_local.py \
+    --scope "$SCOPE" --ce-source "$CE" --binary "$FORGE_BIN" \
+    --binary-sha256 "$DIGEST" --source-sha "$SOURCE" \
+    --disconnect-transfer --event-pages --fork-issues --pending-ci \
+    --git-access --lfs --fork-wiki --reclaim-path --reclaim-lfs \
+    --fault "$fault" --out "$OUT_DIR/reclaim-lfs-$fault.json" || code=$?
+  printf '%s exit %s\n' "$fault" "$code"
+done
+python3 -B scripts/compat.py run compat.benchmark.test_rename_reclaim --timeout 120
+```
+
+The eight additional W03 observations cover the batch and upload, then
+three fresh clones both before and after the final restart. Check the
+source, fork and replacement against their expected Git tips, `proof.txt`
+and exact pointers. Each clone starts without the requested LFS object.
+Verify the configured endpoint, fetch, `git lfs fsck`, byte count and
+SHA-256. A missing pointer blocks its read even if both processes agree.
+
+A matching run exits 0. The control reads the source instead of the
+replacement for the last clone only. All six fetches and object checks
+must succeed. Expect exit 1 with `reclaim_lfs_control_matched=true` and
+one difference at `reclaimed.restart.reclaim.lfs.replacement` covering
+`repository`, `commit` and `bytes`. Only `reclaim.lfs.replacement` should
+appear in `restart_drift`. An incomplete control exits 2. This local
+owner check awards no component votes and leaves paired CE runs pending.

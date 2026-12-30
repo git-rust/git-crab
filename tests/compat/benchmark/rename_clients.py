@@ -112,7 +112,7 @@ class Client:
         ledger.hexadecimal(commit, 40)
         return start, commit
 
-    def fetch_lfs(self, repo, env, path, wrong_lfs):
+    def fetch_lfs(self, repo, env, path, wrong_lfs, *, blob=d.BLOB):
         git = local.git_ops
         ledger.require(
             path in (*d.PATHS, d.FORK) and (not wrong_lfs or path == d.FORK),
@@ -132,7 +132,7 @@ class Client:
         ledger.require(endpoints == [target], "unexpected LFS endpoint")
         selected = endpoints[0].removeprefix(self.base + "/").removesuffix(".git/info/lfs")
 
-        oid = ledger.digest(d.BLOB)
+        oid = ledger.digest(blob)
         obj = repo / ".git" / "lfs" / "objects" / oid[:2] / oid[2:4] / oid
         ledger.require(not obj.exists() and not obj.is_symlink(), "warm LFS object")
         helper = (
@@ -154,12 +154,12 @@ class Client:
         )
         if fetch.returncode == 0 and not obj.is_symlink() and obj.is_file():
             result["size"] = obj.stat().st_size
-            if result["size"] == len(d.BLOB):
+            if result["size"] == len(blob):
                 result["sha256"] = ledger.digest(obj.read_bytes())
             result["fsck"] = git._git(repo, env, "lfs", "fsck", "--objects", "HEAD").returncode
         return result
 
-    def clone(self, path, image=None, *, lfs_head=None, wrong_lfs=False):
+    def clone(self, path, image=None, *, lfs_head=None, wrong_lfs=False, lfs_blob=d.BLOB):
         ledger.require(
             path in (*d.PATHS, d.FORK) and (image is None or d.upload_path(image)),
             "unknown repository",
@@ -191,8 +191,8 @@ class Client:
             snapshot = dict(
                 head=read("rev-parse", "HEAD").decode("ascii").strip(),
                 content_sha256=ledger.digest(read("show", "HEAD:proof.txt")),
-                pointer=read("show", "HEAD:proof.bin") == d.POINTER,
+                pointer=read("show", "HEAD:proof.bin") == d.pointer(lfs_blob),
             )
             if lfs_head is not None and snapshot["head"] == lfs_head and snapshot["pointer"]:
-                snapshot["lfs"] = self.fetch_lfs(root / "copy", env, path, wrong_lfs)
+                snapshot["lfs"] = self.fetch_lfs(root / "copy", env, path, wrong_lfs, blob=lfs_blob)
             return snapshot
