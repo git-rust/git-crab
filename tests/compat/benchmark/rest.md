@@ -807,6 +807,37 @@ Both modes keep credentials, archives and response bodies out of the capture.
 The CE and transfer runs remain outstanding, as do NuGet CLI execution,
 Workhorse authorization and individual debug symbol retrieval.
 
+## Helm channels and chart archives (W08)
+
+Use `--helm` with `rest_local.py` and both `rest_tag_bindings.py` commands.
+The live reader needs PyYAML. Run
+`python3 -B scripts/compat.py run compat.benchmark.test_rest_helm --timeout 90`
+for the offline controls. The [plan](rest_helm.py) covers three REST routes
+in a private project. Each route has an owner, Maintainer, Developer,
+Reporter, authenticated nonmember and anonymous case. Use HTTP Basic.
+
+Publish eight synthetic archives across three channels. Reuse a name and
+version with different contents across channels. Replace one chart and
+repeat the upload. Send a tarball without a nested Chart.yaml and attempt
+three denied publications. After every POST a Reporter reads the index
+and file. Check the original channel after publishing a matching release
+elsewhere. Missing files, stale data and wrong ordering fail the readback.
+Repeat the 46 planned reads after restart, including an empty index,
+absent files, wrong channels and a suffix range.
+
+Check chart fields, quoted appVersion, nested metadata, exact relative
+URLs, SHA-256 and archive bytes. Reject aliases, duplicate mapping keys
+and explicit tags in the YAML response. Validate generation time separately
+from each file's creation time. Omit only the variable generation timestamp
+from the normalized index digest. The CE query selects the newest file per
+package in each channel and orders a batch by descending package ID.
+Record an ordering difference separately from a changed or missing chart.
+
+GitCrab reads follow writes immediately. CE uses an extraction worker and
+may serve a cached index. The paired harness must wait for extraction and
+cache refresh before comparing the same results. CE, transfer, Helm CLI
+and the internal Workhorse authorization route remain outstanding.
+
 ## PyPI simple indexes and wheels (W08)
 
 Use `--pypi` with `rest_local.py` and both `rest_tag_bindings.py` commands.
