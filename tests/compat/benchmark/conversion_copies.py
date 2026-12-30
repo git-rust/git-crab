@@ -228,9 +228,10 @@ def project_history(ce, pins, profiles, run_id, state):
     owner = users["owner"]["id"]
     history = conversion_issues.check(contents("issues"), state, owner, run_id)
     ci = conversion_ci.History(contents("pipelines"), contents("traces.sha256"), state, owner)
-    registry = conversion_registry.Registry(users["owner"]["username"], run_id, stages.E8.PROFILE)
+    registries = {name: conversion_registry.Registry(users["owner"]["username"], run_id, stages.E8.PROFILE)
+                  for name in ("ce-registry.tar", "forge.tar")}
     return dict(accounts=len(users), direct_memberships=len(direct), effective_grants=len(grants),
-                account_ssh_keys=public_keys(contents("keys"), users, run_id), **history), ci, registry
+                account_ssh_keys=public_keys(contents("keys"), users, run_id), **history), ci, registries
 
 
 def lfs_receipt(raw):
@@ -253,7 +254,7 @@ def storage_members(stream, archive, oid, ci, registry):
             path = item.name
             parts = path.split("/")
             ledger.require(not {"", ".", ".."}.intersection(parts), "ambiguous archive path")
-            if archive == "ce-registry.tar":
+            if archive == "ce-registry.tar" or (not ce and parts[0] == "registry" and path != "registry/issuer.key"):
                 registry.observe(items, item)
                 continue
             if ce:
@@ -300,7 +301,7 @@ def storage(root, pins, oid, raw):
                        and exported == f"{oid}\t{LFS_SIZE}\n".encode(), "different LFS export")
         count, profiles = protected_branches(ce, branches, pins)
         states = raw["rounds"]["A"]["state"]
-        access, ci, registry = project_history(ce, pins, profiles, raw["run_id"], states["ce"])
+        access, ci, registries = project_history(ce, pins, profiles, raw["run_id"], states["ce"])
         if "artifact-locks.json" in files:
             ledger.require(read(ce, "artifact-locks.json") == pins["ce/artifact-locks.json"], "wrong export")
         for name in FENCE:
@@ -310,10 +311,11 @@ def storage(root, pins, oid, raw):
                 ledger.require(hashlib.file_digest(stream, "sha256").hexdigest() == pins["./" + name], "wrong archive")
                 stream.seek(0)
                 try:
-                    storage_members(stream, name, oid, ci, registry)
+                    storage_members(stream, name, oid, ci, registries.get(name))
                 except (tarfile.TarError, OverflowError, RecursionError) as error:
                     raise ValueError("invalid checkpoint archive") from error
-        return count, access | ci.summary() | registry.summary(states)
+        images = registries["ce-registry.tar"].summary(states, registries["forge.tar"])
+        return count, access | ci.summary() | images
 
 
 def verify(checkpoint, e8, source, binary, driver, attempt):
