@@ -468,3 +468,58 @@ of the owner's final replacement request. Require HTTP 200, exit 1 and
 `reclaimed.restart.claim_wiki.replacement.owner` and only
 `claim_wiki.replacement.owner` in `restart_drift`. An incomplete control
 exits 2. The 61 additional W06 observations give no component or CE votes.
+
+## Check push events at the reused URL
+
+Use `--reclaim-events` with `--event-pages --reclaim-path`. Run the two
+history cases and the full access check in separate disposable fixtures.
+
+```sh
+check_push_history() {
+  mode=$1
+  shift
+  code=0
+  python3 -B tests/compat/benchmark/rename_local.py \
+    --scope "$SCOPE" --ce-source "$CE" --binary "$FORGE_BIN" \
+    --binary-sha256 "$DIGEST" --source-sha "$SOURCE" \
+    --disconnect-transfer --event-pages --fork-issues --pending-ci \
+    --git-access --lfs --fork-wiki --reclaim-path --reclaim-lfs \
+    --reclaim-issues --reclaim-wiki --reclaim-events "$@" \
+    --out "$OUT_DIR/claim-events-$mode.json" || code=$?
+  printf '%s exit %s\n' "$mode" "$code"
+}
+check_push_history history
+check_push_history control --fault wrong-reclaimed-event
+check_push_history access --reclaim-event-access
+python3 -B scripts/compat.py run compat.benchmark.test_rename_events --timeout 120
+```
+
+Read ascending single-event pages through the first empty page, before
+and after restarting with all three projects present. The owner reads by
+numeric ID and by encoded path. The Maintainer reads the renamed source
+by path and the Reporter reads the new project at the original URL.
+Expect the two original pushes on the renamed source, none on the fork
+and exactly one new push on the replacement. Check each event against
+the project, author, branch and both ends of the Git commit transition.
+Pin the replacement's distinct event ID on its first valid numeric read.
+The 34 reads must agree across restarts. A matching run exits 0.
+
+The control requests the renamed source's first push instead of the
+replacement's first push on the final owner path read. Both are HTTP 200
+singletons for a new `main` branch by the same owner. Require exit 1,
+`reclaim_events_control_matched=true` and a single `event` difference at
+`reclaimed.restart.claim_events.replacement.path.owner.1`. Only
+`claim_events.replacement.path.owner.1` should appear in `restart_drift`.
+An incomplete control or another event difference in the control exits 2.
+
+`--reclaim-event-access` adds 14 denied path reads across the two phases.
+Require a direct 404 on all three projects for the outsider, on the source
+and fork for the Reporter and on the replacement and fork for the Maintainer.
+The pinned CE `spec/requests/api/project_events_spec.rb:102-107` checks
+the non-member status. The expected `{"message":"404 Project Not Found"}`
+body is inferred from `lib/api/project_events.rb:41` and
+`lib/api/helpers.rb:158-160,186-196,636-641,1341-1353`. Confirm it in a
+paired run. A generic `{"message":"Not found"}` is recorded as
+`denial_shape=generic` and a `hidden` difference, even when stable across
+both phases. The report omits event payloads. All reads reuse W06's
+events route and add no CE or component votes.
