@@ -66,7 +66,7 @@ GitCrab runs on a single node with PostgreSQL. It serves Git over HTTP and SSH, 
 
 ## What works today
 
-GitCrab covers a part of GitLab CE. The middle column has server tests for selected roles and actions. The [compatibility checklist](docs/compatibility.md) links each test and lists every known gap.
+GitCrab supports part of GitLab CE. The middle column covers selected roles and actions tested on GitCrab. The [compatibility checklist](docs/compatibility.md) links to test results and tracks open comparisons.
 
 | Area | Works, with tests | Still open |
 | --- | --- | --- |

@@ -101,7 +101,7 @@ FORGE_BIN="$PWD/target/debug/gitcrab" CHROMIUM=/usr/bin/chromium \
   python3 tests/smoke.py --browser --gitlab-client
 ```
 
-Write new tests in Rust or use [upstream GitLab QA scenarios](tests/compat/README.md). For existing Python tests and scripts, run `ruff check --no-cache tests scripts` with Ruff 0.17.6.
+Write new tests in Rust or use [upstream GitLab QA scenarios](tests/compat/README.md). For existing Python tests and scripts, run `ruff check --no-cache tests scripts qa` with Ruff 0.17.6.
 
 ## Frontend
 

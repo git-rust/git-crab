@@ -33,12 +33,18 @@ curl -fsSLo compose.yaml "https://raw.githubusercontent.com/git-rust/git-crab/$r
 
 In the instance directory, keep `image` set to the selected digest. The
 [published stack](compose/hub.yaml) keeps PostgreSQL internal and binds
-GitCrab to loopback. If port 3030 is taken, add `GITCRAB_HTTP_PORT=3031`
-to `.env` before startup and adjust the URLs. Behind an HTTPS proxy, set
-`GITCRAB_PUBLIC_URL` to your public origin.
+GitCrab to loopback. Create `.env` once. The command refuses to overwrite an
+existing file.
 
 ```bash
 (umask 077; set -C; printf 'GITCRAB_IMAGE=%s\nGITCRAB_DB_PASSWORD=%s\n' "$image" "$(openssl rand -hex 32)" > .env)
+```
+
+Before starting, add any optional settings to the file you just created.
+If port 3030 is taken, add `GITCRAB_HTTP_PORT=3031` and adjust the URLs below.
+Behind an HTTPS proxy, set `GITCRAB_PUBLIC_URL` to your public origin.
+
+```bash
 docker compose up -d --wait
 curl -fsS http://127.0.0.1:3030/health/ready
 docker compose exec -T app gitcrab create-user alice
