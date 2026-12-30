@@ -353,7 +353,7 @@ class Store:
                 iid = (101 if self.side == "a" else 507) + index*2
                 created = self.issue_start + timedelta(milliseconds=index)
                 self.issues.append(dict(body, id=index+1, iid=iid, project_id=pid, author=dict(id=author),
-                                        created_at=created.isoformat(), state="opened"))
+                                        created_at=created.isoformat(), updated_at=created.isoformat(), state="opened"))
                 return 201, self.issues[-1]
             query = parse_qs(route.query)
             size = int(query["per_page"][0])
@@ -868,6 +868,7 @@ class TestPair(unittest.TestCase):
         expected = [row["iid"] for server in self.servers for row in reversed(server.store.issues)]
         self.assertEqual(reads, expected)
         self.assertNotIn("created_at", json.dumps(result))
+        self.assertNotIn("updated_at", json.dumps(result))
         self.assertNotIn("iid", json.dumps(result))
 
     def test_issue_creation_requires_unique_positive_iids(self):
@@ -893,8 +894,9 @@ class TestPair(unittest.TestCase):
         self.servers[1].store.issue_start = NOW + timedelta(seconds=5)
 
         def reformat(row):
-            created = datetime.fromisoformat(row["created_at"])
-            row["created_at"] = created.astimezone(timezone(timedelta(hours=9))).isoformat()
+            for field in ("created_at", "updated_at"):
+                instant = datetime.fromisoformat(row[field])
+                row[field] = instant.astimezone(timezone(timedelta(hours=9))).isoformat()
 
         with self.issue_filter("detail", reformat):
             self.run_pair()
@@ -916,6 +918,26 @@ class TestPair(unittest.TestCase):
             fixtures.provision(self.a, self.b, seed=35, profile="populated", clock=clock)
         self.assertEqual(len(self.servers[0].store.issues), 2)
         self.assertFalse(self.servers[1].store.projects)
+
+    def test_issue_update_must_follow_creation_inside_the_post_window(self):
+        for value in ((NOW - timedelta(microseconds=1)).isoformat(),
+                      (NOW + timedelta(seconds=5, microseconds=1)).isoformat(),
+                      None, "private-invalid", NOW.replace(tzinfo=None).isoformat()):
+            with self.subTest(value=value), self.issue_filter("create", lambda row, v=value: row.update(updated_at=v)):
+                self.reset_stores()
+                with self.assertRaisesRegex(fixtures.FixtureError, "time") as error:
+                    self.run_pair()
+                self.assertNotIn("private-", str(error.exception))
+                self.assertFalse(self.servers[1].store.projects)
+
+    def test_issue_update_can_reach_the_window_end_across_the_new_year(self):
+        def delayed_update(data):
+            for row in data if isinstance(data, list) else [data]:
+                row["updated_at"] = (NOW + timedelta(seconds=5)).isoformat()
+
+        with (self.issue_filter("create", delayed_update), self.issue_filter("list", delayed_update),
+              self.issue_filter("detail", delayed_update)):
+            self.run_pair()
 
     def test_issue_order_permits_equal_timestamps(self):
         def freeze(data):
@@ -949,6 +971,20 @@ class TestPair(unittest.TestCase):
                 self.reset_stores()
                 with self.assertRaisesRegex(fixtures.FixtureError, "issue"):
                     self.run_pair()
+
+    def test_checkpoint_rejects_an_unexpected_issue_update_on_either_route(self):
+        tenants = []
+        self.run_pair(after_access=tenants.extend)
+
+        def changed(data):
+            row = data[0] if isinstance(data, list) else data
+            row["updated_at"] = (NOW + timedelta(microseconds=1)).isoformat()
+
+        for route in ("list", "detail"):
+            with self.subTest(route=route), self.issue_filter(route, changed):
+                for tenant in tenants:
+                    with self.assertRaisesRegex(fixtures.FixtureError, "changed issue in " + route):
+                        tenant.issue_readback()
 
     def test_issue_detail_rejects_a_foreign_or_closed_issue(self):
         for field, value in (("id", True), ("iid", 8), ("project_id", 55), ("author", {"id": 1}),

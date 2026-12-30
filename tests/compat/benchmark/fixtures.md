@@ -25,9 +25,12 @@ Unicode.
 
 For each issue the owner checks the creation response, the paginated list and an
 independent `GET /projects/:id/issues/:issue_iid`. All three must identify the same
-open issue, project, author, title and creation instant. Each project-local IID
-must be a unique positive integer. The client bounds creation by the UTC interval
-of that issue's POST, allowing five seconds of clock skew at each end.
+open issue, project, author and title. Each project-local IID must be a unique
+positive integer. The client bounds creation by the UTC interval of that issue's
+POST, allowing five seconds of clock skew at each end. The initial `updated_at`
+must fall between `created_at` and the upper bound, inclusive. The fixture
+never edits these issues, so both instants must stay unchanged on each read,
+including after a restore. Different UTC offsets can express the same instant.
 
 The default list must run from newest to oldest, including across page boundaries.
 Tied timestamps are allowed. The client checks the final empty page and compares
