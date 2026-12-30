@@ -42,8 +42,15 @@ class Owned(unittest.TestCase):
         self.scope = self.home/"inventory"
         self.scope.mkdir()
         self.inputs, _, _ = test_shards.fixture()
-        run, scope, profile, bindings = self.inputs
+        _, _, profile, bindings = self.inputs
         bindings.pop(profile.pop()["case_id"])
+        self.freeze()
+        self.spool = self.out/"collection"
+        self.resources = {}
+        self.origins = (self.origin("left", 20105), self.origin("right", 20106))
+
+    def freeze(self):
+        run, scope, profile, bindings = self.inputs
         inventory = ledger.encode(dict(kind="fixture", id=1, exclusion=None, scenario_ids=list(bindings),
                                        required_legs=["A", "B"]))
         scope.update(counts={"fixture": 1}, plan_sha256=ledger.digest(inventory))
@@ -52,9 +59,6 @@ class Owned(unittest.TestCase):
         (self.scope/"inventory.jsonl").write_bytes(inventory)
         (self.scope/"scope.lock.json").write_bytes(ledger.encode(scope))
         self.pin = shards.digest(shards.schedule(*self.inputs))
-        self.spool = self.out/"collection"
-        self.resources = {}
-        self.origins = (self.origin("left", 20105), self.origin("right", 20106))
 
     def origin(self, key, port):
         lease = fixtures.Lease(f"http://127.0.0.1:{port}", 1, key, key+"-db", key+"-store")
@@ -207,15 +211,99 @@ class Owned(unittest.TestCase):
 
     def test_budget_rejects_stale_pins_and_capacity(self):
         self.inputs[3]["prepare"]["timeout_s"] += 1
-        for mode in ("--budget-only", "--wave-demand"):
+        for mode in ("--budget-only", "--wave-demand", "--slot-batches"):
             result = self.inspect_budget(mode)
             self.assertEqual((result.returncode, result.stdout), (2, b""))
         self.inputs[2][0]["driver"] = "capacity"
         self.inputs[0]["profile_sha256"] = shards.digest(self.inputs[2])
         self.pin = shards.digest(shards.schedule(*self.inputs))
-        for mode in ("--budget-only", "--wave-demand"):
+        for mode in ("--budget-only", "--wave-demand", "--slot-batches"):
             result = self.inspect_budget(mode)
             self.assertEqual((result.returncode, result.stdout), (2, b""))
+
+    def large_schedule(self):
+        """Eight slots per attempt, with a dependency across the 100,000-slot boundary."""
+        _, _, profile, bindings = self.inputs
+        template = bindings["prepare"]
+        bindings.clear()
+        profile[:] = [dict(profile[0], case_id=f"job-{i:02}") for i in range(35)]
+        for i, case in enumerate(profile):
+            needs = [] if i == 0 else ["job-00" if i <= 24 else "job-24"]
+            attempts = {24: 212, 34: 418}.get(i, 512)
+            bindings[case["case_id"]] = dict(template, needs=needs, attempts=attempts)
+        self.freeze()
+
+    def test_slot_batches_cover_the_original_schedule_once_without_authorizing_work(self):
+        self.large_schedule()
+        result = self.inspect_budget("--slot-batches")
+        self.assertEqual((result.returncode, result.stderr), (1, b""))
+        self.assertEqual(result.stdout, self.inspect_budget("--slot-batches").stdout)
+        self.assertNotIn(b"job-00", result.stdout)
+        self.assertNotIn(self.inputs[0]["run_id"].encode(), result.stdout)
+        report = ledger.decode(result.stdout)
+        batches = report.pop("slot_batches")
+        pin = report.pop("slot_batches_sha256")
+        self.assertEqual(report, ledger.decode(self.inspect_budget().stdout))
+        self.assertEqual(report["excess"], {"slots": 40208})
+        self.assertEqual(pin, shards.digest(dict(schedule_sha256=self.pin, slot_batches=batches)))
+        self.assertEqual([(b["first_wave"], b["last_wave"], b["jobs"], b["slots"]) for b in batches],
+                         [(1, 9, 25, 100000), (10, 13, 10, 40208)])
+        rows = ledger.decode(self.inspect_budget("--wave-demand").stdout)["wave_demand"]
+        for batch in batches:
+            waves = rows[batch["first_wave"]-1:batch["last_wave"]]
+            for field in ("slots", "leg_attempts", "deadline_s", "worker_seconds", "worker_bytes"):
+                self.assertEqual(batch[field], sum(w[field] for w in waves))
+        with patch.object(owned, "launch", side_effect=AssertionError):
+            with self.assertRaisesRegex(ValueError, "exceeds local budget"):
+                self.execute()
+            self.pin = pin
+            with self.assertRaisesRegex(ValueError, "changed schedule"):
+                self.execute()
+        self.assertFalse(self.out.exists())
+
+    def test_slot_batches_move_a_whole_wave_when_one_retry_exceeds_the_cap(self):
+        self.large_schedule()
+        self.inputs[3]["job-24"]["attempts"] += 1
+        self.freeze()
+        report = ledger.decode(self.inspect_budget("--slot-batches").stdout)
+        self.assertEqual(report["excess"], {"slots": 40216})
+        self.assertEqual([(b["first_wave"], b["last_wave"], b["slots"]) for b in report["slot_batches"]],
+                         [(1, 8, 90112), (9, 13, 50104)])
+
+    def test_slot_batches_cannot_waive_the_per_job_or_total_deadline_limits(self):
+        self.large_schedule()
+        for field, change in (("deadline_s", dict(timeout_s=86400)), ("per_job", dict(attempts=513))):
+            with self.subTest(field=field), patch.dict(self.inputs[3]["job-00"], change):
+                self.freeze()
+                result = self.inspect_budget("--slot-batches")
+                self.assertEqual(result.returncode, 1)
+                report = ledger.decode(result.stdout)
+                self.assertEqual(report["excess"].keys(), {field, "slots"})
+                self.assertLess(report["peak_slots"], report["limits"]["slots"])
+                self.assertEqual(report["slot_batches"], [])
+                self.assertIsNone(report["slot_batches_sha256"])
+
+    def test_slot_batches_reject_a_single_wave_above_the_cap(self):
+        self.large_schedule()
+        for binding in self.inputs[3].values():
+            binding["needs"] = []
+        plan = shards.schedule(*self.inputs, parallel=64)
+        report = owned.batch_budget(plan)
+        self.assertEqual(report["peak_slots"], 140208)
+        self.assertEqual(report["excess"], {"slots": 40208})
+        self.assertEqual(report["slot_batches"], [])
+        self.assertIsNone(report["slot_batches_sha256"])
+
+    def test_slot_batches_pin_the_environment_even_if_totals_match(self):
+        initial = self.inspect_budget("--slot-batches")
+        self.assertEqual(initial.returncode, 0)
+        first = ledger.decode(initial.stdout)
+        self.assertEqual(len(first["slot_batches"]), 1)
+        self.inputs[0]["machine_sha256"] = "9"*64
+        self.freeze()
+        second = ledger.decode(self.inspect_budget("--slot-batches").stdout)
+        self.assertEqual(first["slot_batches"], second["slot_batches"])
+        self.assertNotEqual(first["slot_batches_sha256"], second["slot_batches_sha256"])
 
     def test_wave_demand_matches_worker_files_and_independent_deadlines(self):
         self.inputs[3]["git"].update(attempts=10, timeout_s=5)
@@ -297,6 +385,7 @@ class Owned(unittest.TestCase):
         self.assertEqual(owned.budget(plan)["excess"], {})
         plan["waves"].append([job])
         self.assertEqual(owned.budget(plan)["excess"], {"jobs": 1})
+        self.assertEqual(owned.batch_budget(plan)["slot_batches"], [])
         large = job | dict(attempts=2048)
         plan["waves"] = [[large] * 24, [job | dict(attempts=848)]]
         self.assertEqual(owned.budget(plan)["required"]["slots"], 100000)
