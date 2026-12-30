@@ -8,7 +8,7 @@ use std::{
     net::IpAddr,
     path::{Path, PathBuf},
     process::Stdio,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
 use tokio::{io::AsyncReadExt, process::Command, sync::Semaphore, time::Instant};
@@ -69,10 +69,17 @@ impl Fetch {
         })
     }
 
+    fn lock_cache(&self) -> Result<MutexGuard<'_, Cache>> {
+        self.cache
+            .lock()
+            .map_err(|_| anyhow::anyhow!("remote include cache lock poisoned"))
+    }
+
     pub(super) async fn download(&self, source: &Source, deadline: Instant) -> Result<Vec<u8>> {
-        let cached = source
-            .cache
-            .and_then(|policy| self.cache.lock().unwrap().get(policy.key, Instant::now()));
+        let cached = match source.cache {
+            Some(policy) => self.lock_cache()?.get(policy.key, Instant::now()),
+            None => None,
+        };
         let result = if let Some(bytes) = cached {
             ensure!(
                 Instant::now() < deadline,
@@ -88,10 +95,7 @@ impl Fetch {
             .context("remote include exceeded the config fetch deadline")?
             .with_context(|| format!("Remote file `{}` could not be fetched", source.label()))?;
             if let Some(policy) = source.cache {
-                self.cache
-                    .lock()
-                    .unwrap()
-                    .store(policy, bytes, Instant::now())
+                self.lock_cache()?.store(policy, bytes, Instant::now())
             } else {
                 bytes
             }
@@ -764,6 +768,61 @@ impl<'a> Response<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn poison_cache(cache: &Mutex<Cache>) {
+        let result = std::panic::catch_unwind(|| {
+            let Ok(_guard) = cache.lock() else {
+                return;
+            };
+            std::panic::resume_unwind(Box::new("interrupted cache update"));
+        });
+        assert!(result.is_err() && cache.is_poisoned());
+    }
+
+    #[tokio::test]
+    async fn remote_cache_poisoned_before_read_returns_error() -> Result<()> {
+        let fetch = Fetch::new("", None)?;
+        let source = Source::parse("http://127.0.0.1/file.yml", None, Some(REQUEST_TIMEOUT))?;
+        poison_cache(&fetch.cache);
+        let deadline = Instant::now() + REQUEST_TIMEOUT;
+        let Err(error) = fetch.download(&source, deadline).await else {
+            bail!("read succeeded with a poisoned cache");
+        };
+        assert_eq!(error.to_string(), "remote include cache lock poisoned");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn remote_cache_poisoned_before_write_allows_uncached_download() -> Result<()> {
+        use axum::{Router, routing::get};
+
+        const BODY: &str = "job: {script: echo ok}\n";
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let origin = format!("http://{}", listener.local_addr()?);
+        let fetch = Fetch::new(&origin, None)?;
+        let cache = fetch.cache.clone();
+        let router = Router::new().route(
+            "/file.yml",
+            get(move || async move {
+                if !cache.is_poisoned() {
+                    poison_cache(&cache);
+                }
+                BODY
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, router).await });
+        let path = format!("{origin}/file.yml");
+        let cached = Source::parse(&path, None, Some(REQUEST_TIMEOUT))?;
+        let uncached = Source::parse(&path, None, None)?;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let Err(error) = fetch.download(&cached, deadline).await else {
+            bail!("write succeeded with a poisoned cache");
+        };
+        assert_eq!(error.to_string(), "remote include cache lock poisoned");
+        assert_eq!(fetch.download(&uncached, deadline).await?, BODY.as_bytes());
+        server.abort();
+        Ok(())
+    }
 
     #[test]
     fn remote_cache_preserves_the_original_ttl_and_bounds_entries() {
