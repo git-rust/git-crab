@@ -25,6 +25,7 @@ IO.copy_stream(s,STDOUT)
 def bridge(lab, root):
     class Handler(socketserver.BaseRequestHandler):
         def handle(self):
+            lab.check_lease()
             with subprocess.Popen(["docker", "exec", "-i", "-u", "gitlab-psql", lab.cid,
                                    PG+"ruby", "-rsocket", "-e", RELAY],
                                   stdin=self.request, stdout=self.request,
@@ -127,6 +128,7 @@ def copy_rust(lab, root, dsn, env):
     if any(witness[k] != copied[k] for k in witness if k != "postgres"):
         raise RuntimeError("Rust copy mismatch")
     lab.cmd("mv", REPOS, REPOS+".ce-source")
+    lab.check_lease()
     docker("cp", str(root/"repos"), lab.cid+":"+REPOS)
     lab.cmd("chown", "-R", "git:git", REPOS)
     copied.update(check_storage(lab, root/"repos"))
@@ -252,6 +254,7 @@ def restart_ce(lab, request):
     deadline = time.monotonic()+120
     code = 0
     while (remaining := deadline - time.monotonic()) > 0:
+        lab.check_lease()
         timeout = min(5, remaining)
         try:
             with readiness_timer("restart", timeout):

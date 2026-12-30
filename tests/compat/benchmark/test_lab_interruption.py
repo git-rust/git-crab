@@ -28,12 +28,18 @@ def worker(mode, output):
             raise SystemExit(143)
         if mode == "self":
             signal.raise_signal(signal.SIGTERM)
+        if mode == "replaced":
+            creator = Path(output).parent / "journal.jsonl.cid"
+            replacement = Path(output) / "new"
+            replacement.write_bytes(creator.read_bytes())
+            replacement.replace(creator)
+            (Path(output) / "replaced").touch()
         time.sleep(10)
         raise TimeoutError("test supervisor did not cancel")
 
     def evidence(out):
         out.mkdir(mode=0o700)
-        return {}
+        return dict(gitcrab=fixture.REV, ce=lab.PIN, version="19.6.2", runs={"ce": bench.record("seed")})
 
     fake = fixture.Laboratory()
     fake.foreign = fake.interrupt = False
@@ -76,11 +82,17 @@ class Interruption(captures.Captures):
         env = dict(PATH=os.devnull, HOME=str(self.root), TMPDIR=str(self.root))
         with START(command, env=env, cwd=self.root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                    stderr=subprocess.PIPE, start_new_session=True) as proc:
-            if mode in ("SIGINT", "SIGTERM"):
+            if mode in ("SIGINT", "SIGTERM", "replaced"):
                 journal = output / "journal.jsonl"
                 deadline = time.monotonic() + 15
                 while proc.poll() is None and time.monotonic() < deadline:
-                    if journal.exists() and b'"owned"' in journal.read_bytes():
+                    if mode == "replaced":
+                        marker = output / "db_swap" / "replaced"
+                        if marker.exists():
+                            marker.unlink()
+                            proc.send_signal(signal.SIGTERM)
+                            break
+                    elif journal.exists() and b'"owned"' in journal.read_bytes():
                         proc.send_signal(signal.Signals[mode])
                         break
                     time.sleep(0.02)
@@ -94,7 +106,9 @@ class Interruption(captures.Captures):
         expected = ["allocation", "owned"]
         if mode != "exit":
             expected.append("interrupted")
-        self.assertEqual(events, [*expected, "stopped"])
+        if mode != "replaced":
+            expected.append("stopped")
+        self.assertEqual(events, expected)
         index = self.hashes[2]
         self.args_cli[index-1:index+1] = [str(output), captures.receipt(output, interrupted=True)]
         return status
@@ -116,6 +130,15 @@ class Interruption(captures.Captures):
         self.audit()
         self.assertEqual(status["exit"], 2)
         self.assertIn("child_error", status["blockers"])
+
+    def test_sigterm_after_creator_replacement_cannot_confirm_scoped_cleanup(self):
+        status = self.launch("replaced")
+        self.assertEqual(status["exit"], 143)
+        self.assertEqual(status["shutdown"], dict(trigger="SIGTERM", terminate_requested=True, child_exit=2))
+        self.assertEqual(status["container"], "unverified")
+        self.assertIn("container_unverified", status["blockers"])
+        self.assertIn("interruption_unverified", status["blockers"])
+        self.audit()
 
     def test_child_sigterm_alone_is_not_a_supervised_interruption(self):
         status = self.launch("self")

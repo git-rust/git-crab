@@ -302,12 +302,23 @@ GITCRAB_SCHEMA_TEST=1 python3 -B tests/compat/benchmark/test_schema_pg.py
 * `plan.json` and `preflight.json` record the intended workload, client versions, source pins,
   migration tree, measurements of available resources and setup blockers.
 * `journal.jsonl` records the generated label, loopback ports, verified full ID, readiness and stop.
-  `journal.jsonl.cid` contains Docker's original create ID. Stop requires a fresh check of the full
-  ID against that creator file, the pinned image, original label, exact loopback bindings
-  and automatic removal setting. Both inspections are recorded. The stop command
-  must return the same ID. The private workload report carries the origin label.
-  When SIGTERM interrupts an owned run, the child records `interrupted` with
-  the same full ID before teardown. If ownership cannot be established, the
+  `journal.jsonl.cid` contains Docker's original create ID. The child keeps the creator
+  file's device, inode and change time, the open journal and the exact bytes it wrote.
+  It checks those files, the Docker host and context, the journal path,
+  and the original ID, label, ports and URL before each CE
+  startup probe, before recording readiness and before issuing a command via
+  `Lab.cmd`. Both sides of each container inspection must match the allocation,
+  including the checks before fencing writers, copying data and restarting CE.
+  Each PostgreSQL bridge connection, the repository install after moving the
+  old tree and each restart probe also require the original allocation.
+  Closing the journal expires the allocation, including after cancellation.
+  A previous allocation cannot authorize a resume.
+  Stop requires a fresh check of the full ID against that creator file, the
+  pinned image, original label, exact loopback bindings and automatic removal
+  setting. The journal records the initial and final inspections. The stop
+  command must return the same ID. The private workload report carries the origin label.
+  When SIGTERM interrupts an owned run, the child records `interrupted` in the
+  intact journal with the same full ID before teardown. If ownership cannot be established, the
   driver skips stop and leaves the journal for manual review on the isolated host.
 * `status.json` summarizes startup and counts separately for CE, GitCrab, B and C. A missing
   journal or inconsistent ID prevents success. `stopped` records successful completion of the

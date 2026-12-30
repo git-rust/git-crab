@@ -1,5 +1,6 @@
 """One disposable Omnibus, with no host volumes or pre-existing database."""
 import contextlib
+from dataclasses import dataclass
 import http.client
 import json
 import os
@@ -11,6 +12,7 @@ import socket
 import stat
 import subprocess
 import time
+from typing import BinaryIO
 
 PIN = "1d622aeef067af01274e9569ac3760c8c15c7e1d"
 IMAGE = "gitlab/gitlab-ce@sha256:926ff73d53698c1e3724e65a8be5cc980bd18104f87db6d8d461c6f7a84d7bba"
@@ -136,19 +138,42 @@ def defer_interrupts(managed):
         raise KeyboardInterrupt
 
 
-def record(journal, event, **fields):
-    if journal:
-        journal.write(json.dumps(dict(event=event, **fields)) + "\n")
-        journal.flush()
-        os.fsync(journal.fileno())
+@dataclass
+class Journal:
+    stream: BinaryIO
+    prefix: bytes = b""
+
+    def check(self):
+        fd = self.stream.fileno()
+        current = os.lstat(self.stream.name)
+        if (current.st_nlink != 1 or current.st_uid != os.getuid() or
+                not os.path.samestat(current, os.fstat(fd)) or
+                os.pread(fd, len(self.prefix)+1, 0) != self.prefix):
+            raise RuntimeError("changed allocation journal")
+
+    def record(self, event, **fields):
+        self.check()
+        row = (json.dumps(dict(event=event, **fields)) + "\n").encode()
+        self.stream.write(row)
+        self.stream.flush()
+        os.fsync(self.stream.fileno())
+        self.prefix += row
 
 
-def read_cid(path):
+def creator_snapshot(path):
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as file:
         info = os.fstat(file.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid():
             raise ValueError("invalid creator file")
-        return creator_id(file.read(66))
+        cid = creator_id(file.read(66))
+        current = os.lstat(path)
+        if not os.path.samestat(info, current) or info.st_ctime_ns != current.st_ctime_ns:
+            raise ValueError("changed creator file")
+        return cid, (info.st_dev, info.st_ino, info.st_ctime_ns)
+
+
+def read_cid(path):
+    return creator_snapshot(path)[0]
 
 
 def creator_id(raw):
@@ -157,8 +182,25 @@ def creator_id(raw):
     return raw[:64].decode()
 
 
+def allocation_settings():
+    return os.getenv("DOCKER_HOST"), os.getenv("DOCKER_CONTEXT"), os.getenv("SWAP_LAB_JOURNAL")
+
+
+@dataclass(frozen=True)
+class Lease:
+    cid: str
+    label: str
+    http: int
+    ssh: int
+    creator: Path
+    identity: tuple[int, int, int]
+    journal: Journal
+    settings: tuple[str | None, str | None, str | None]
+
+
 class Lab:
     def __init__(self):
+        self._lease = None
         self.label = secrets.token_hex(12)
         self.port = free_port()
         self.ssh = free_port()
@@ -166,8 +208,24 @@ class Lab:
             self.ssh = free_port()
         self.url = f"http://127.0.0.1:{self.port}"
 
-    def verify(self, cidfile=None):
+    def check_lease(self):
+        lease = self._lease
+        if lease is None:
+            return
+        if lease.journal.stream.closed:
+            raise RuntimeError("expired allocation")
+        if (allocation_settings() != lease.settings or self.cid != lease.cid or
+                self.label != lease.label or self.port != lease.http or
+                self.ssh != lease.ssh or self.url != f"http://127.0.0.1:{lease.http}"):
+            raise RuntimeError("changed allocation")
+        if creator_snapshot(lease.creator) != (lease.cid, lease.identity):
+            raise RuntimeError("changed creator file")
+        lease.journal.check()
+
+    def verify(self):
+        self.check_lease()
         items = json.loads(docker("inspect", self.cid))
+        self.check_lease()
         if not isinstance(items, list) or len(items) != 1:
             raise RuntimeError("ambiguous container")
         obj = items[0]
@@ -179,12 +237,11 @@ class Lab:
                     for port, target in [(8080, self.port), (22, self.ssh)]}
         if obj["HostConfig"]["PortBindings"] != bindings:
             raise RuntimeError("wrong port binding")
-        if cidfile is not None and read_cid(cidfile) != self.cid:
-            raise RuntimeError("foreign creator ID")
         return dict(cid=self.cid, label=self.label, http=self.port, ssh=self.ssh,
                     image=obj["Image"], auto_remove=obj["HostConfig"]["AutoRemove"])
 
     def cmd(self, *args, user="root", stdin=None, timeout=360):
+        self.check_lease()
         return docker("exec", "-i", "-u", user, self.cid, *args, input=stdin, timeout=timeout)
 
     def pg(self, sql, db=DB):
@@ -194,6 +251,7 @@ class Lab:
     def wait(self):
         last_error = None
         for _ in range(160):
+            self.check_lease()
             try:
                 check_application(self.url, "ce")
                 break
@@ -221,8 +279,11 @@ puts 'SWAP=' + t.token
 
     @contextlib.contextmanager
     def clean(self):
-        host = os.getenv("DOCKER_HOST", "")
-        if os.getenv("DOCKER_CONTEXT") and host:
+        if self._lease is not None and not self._lease.journal.stream.closed:
+            raise RuntimeError("allocation already active")
+        settings = allocation_settings()
+        host, context, path = settings
+        if context and host:
             raise ValueError("use one local Docker context or DOCKER_HOST")
         if host and not host.startswith("unix:///"):
             raise ValueError("use a local Unix Docker socket")
@@ -243,12 +304,13 @@ gitlab_rails['smtp_enable'] = false
 gitlab_rails['usage_ping_enabled'] = false
 gitlab_rails['gitlab_shell_ssh_port'] = {self.ssh}
 """
-        path = os.getenv("SWAP_LAB_JOURNAL")
-        with open(path, "x", encoding="utf-8") if path else contextlib.nullcontext() as journal:
+        with open(path, "x+b") if path else contextlib.nullcontext() as stream:
+            journal = Journal(stream) if stream else None
             cidfile = Path(path + ".cid") if journal else None
             options = ["--pull", "never", "--cidfile", str(cidfile)] if journal else []
             allocation = dict(label=self.label, http=self.port, ssh=self.ssh)
-            record(journal, "allocation", **allocation)
+            if journal:
+                journal.record("allocation", **allocation)
             cid = None
             try:
                 with defer_interrupts(journal):
@@ -260,24 +322,36 @@ gitlab_rails['gitlab_shell_ssh_port'] = {self.ssh}
                     if not re.fullmatch(r"[a-f0-9]{64}", candidate):
                         raise RuntimeError("unexpected container ID")
                     self.cid = candidate
-                    owner = self.verify(cidfile)
+                    if journal:
+                        creator, identity = creator_snapshot(cidfile)
+                        if creator != candidate:
+                            raise RuntimeError("foreign creator ID")
+                        self._lease = Lease(candidate, **allocation, creator=cidfile, identity=identity,
+                                            journal=journal, settings=settings)
+                    else:
+                        self._lease = None
+                    owner = self.verify()
                     if owner != dict(allocation, cid=candidate, image=DIGEST, auto_remove=True):
                         raise RuntimeError("changed allocation")
                     cid = candidate
-                    record(journal, "owned", **owner)
+                    if journal:
+                        journal.record("owned", **owner)
                 self.wait()
-                record(journal, "ready", cid=cid)
+                self.check_lease()
+                if journal:
+                    journal.record("ready", cid=cid)
                 yield self
             except Terminated:
-                if cid:
-                    record(journal, "interrupted", cid=cid, signal="SIGTERM")
+                if journal and cid:
+                    journal.record("interrupted", cid=cid, signal="SIGTERM")
                 raise
             finally:
                 if cid:
                     with defer_interrupts(journal):
-                        if journal and self.verify(cidfile) != owner:
+                        if journal and self.verify() != owner:
                             raise RuntimeError("changed allocation")
                         stopped = docker("stop", "--timeout", "45", cid, timeout=100)
                         if journal and stopped.strip() != cid.encode():
                             raise RuntimeError("unexpected stop response")
-                        record(journal, "stopped", **owner)
+                        if journal:
+                            journal.record("stopped", **owner)

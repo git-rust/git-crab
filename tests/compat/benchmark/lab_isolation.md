@@ -13,6 +13,7 @@ satisfy this check. Preserve them separately.
 
 ```sh
 python3 -B scripts/compat.py run compat.benchmark.test_lab_driver --timeout 90
+python3 -B scripts/compat.py run compat.benchmark.test_lab_checkpoints --timeout 90
 python3 -B scripts/compat.py run compat.db_swap.test_bench --timeout 90
 python3 -B scripts/compat.py run compat.db_swap.test_runtime_probe --timeout 90
 python3 -B scripts/compat.py run compat.benchmark.test_lab_isolation --timeout 90
@@ -26,12 +27,21 @@ the third journal and creator file fails verification even with a new hash.
 The native controls cover a preexisting repository directory, an unrelated
 SSH host key, a linked key and directory replacement during the workload.
 
+The checkpoint tests replace a private creator file or journal with a copy
+containing identical bytes, change a journal entry in place and vary the
+allocation while simulated Docker agrees with the new bindings. Changing the
+Docker host, context or journal path must block even inspection. Each change
+must block the writer fence before any service or SQL command. The unchanged
+control reaches database creation and scoped stop in the simulation.
+
 The interruption tests start private Python processes for the supervisor
 and workload. They send SIGINT and SIGTERM to the supervisor after the
 child records ownership. Both must leave the two earlier receipts valid.
-A child exiting 143 on its own or signalling itself fails review. These
-tests exercise real signals with simulated allocation and stop. They need
-no Docker daemon, ports, credentials or running services.
+A child exiting 143 on its own or signalling itself fails review. Replacing
+the creator file before SIGTERM must also fail review. The supervisor exits
+143 and records `container_unverified` and `interruption_unverified`. Keep
+the files for manual review. These tests exercise real signals with simulated
+allocation and stop. They need no Docker daemon, ports, credentials or running services.
 
 For runs prepared by the [release builder](lab.md), pass the same
 `--build-receipt` digest to the driver and the isolation verifier. All
