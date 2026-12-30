@@ -103,6 +103,8 @@ compat.benchmark.rspec_ci_settings_local	tests/compat/benchmark/rspec_ci_setting
 compat.benchmark.test_rspec_ci_settings	tests/compat/benchmark/test_rspec_ci_settings.py	pr	13	benchmark-rspec	fixture	python	-	-
 compat.benchmark.rspec_mr_events	tests/compat/benchmark/rspec_mr_events.py	manual	1	benchmark-rspec	temp	local,ce-source,git,python	-	--ce-source <checkout> --scope <inventory-dir> --binary <binary> --source-sha <sha> --binary-sha256 <digest> --out <new-file>
 compat.benchmark.test_rspec_mr_events	tests/compat/benchmark/test_rspec_mr_events.py	pr	16	benchmark-rspec	fixture	python	-	-
+compat.benchmark.rspec_webhooks	tests/compat/benchmark/rspec_webhooks.py	manual	1	benchmark-rspec	temp	local,ce-source,git,python	-	--ce-source <checkout> --scope <inventory-dir> --scope-receipt <digest> --binary <binary> --source-sha <sha> --binary-sha256 <digest> --out <new-file>
+compat.benchmark.test_rspec_webhooks	tests/compat/benchmark/test_rspec_webhooks.py	pr	8	benchmark-rspec	fixture	python	-	-
 compat.benchmark.rspec_inherited_local	tests/compat/benchmark/rspec_inherited_local.py	manual	1	benchmark-rspec	temp	local,git,python	-	--scope <inventory-dir> --binary <binary> --source-sha <sha> --binary-sha256 <digest> --out <new-file>
 compat.benchmark.test_rspec_inherited_local	tests/compat/benchmark/test_rspec_inherited_local.py	pr	12	benchmark-rspec	fixture	python	-	-
 compat.benchmark.selector_inventory	tests/compat/benchmark/selector_inventory.py	manual	1	benchmark-inventory	files	python	-	--scope <lock-directory> --evidence <reports> --source-sha <commit> --binary-sha256 <digest> --out <new-directory>
