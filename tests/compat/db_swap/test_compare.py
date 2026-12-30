@@ -7,6 +7,17 @@ import unittest
 from compare import normalize, report
 
 
+def copy_witness(label):
+    shared = dict(postgres="180007", projects=2, issues=3, merge_requests=1, git_contents_equal=True)
+    if label == "B":
+        return dict(shared, project_id_type="bigint", sqlx_table_before=False, sqlx_table_after=False,
+                    tables=1142, git_head_files=4)
+    if label == "C":
+        return dict(shared, project_id_type="uuid", sqlx_table_before=True, source_postgres="170012",
+                    tables=227, git_head_files=2)
+    raise ValueError(label)
+
+
 def run():
     return {
         "started": True,
@@ -24,6 +35,8 @@ def run():
 class Comparison(unittest.TestCase):
     def setUp(self):
         self.runs = {key: run() for key in ("ce", "rust", "B", "C")}
+        for label in ("B", "C"):
+            self.runs[label]["witness"] = copy_witness(label)
         self.runs["C"]["probes"] = {"read": ["transaction completed"], "write": ["transaction completed"]}
         self.data = {"runs": self.runs, "gitcrab": "sample", "ce": "reference", "version": "19.6.2"}
         directory = tempfile.TemporaryDirectory()
@@ -189,7 +202,7 @@ class Comparison(unittest.TestCase):
         result = self.evaluate()
         self.assertFalse(result["passed"])
         self.assertEqual(result["pairs"]["replay"]["counts"]["failed"], 1)
-        self.runs["B"] = run()
+        self.runs["B"]["cases"]["git"]["ok"] = True
         self.runs["B"]["errors"] = ["interrupted"]
         self.assertFalse(self.evaluate()["passed"])
 
@@ -242,6 +255,77 @@ class Comparison(unittest.TestCase):
     def test_seed_evidence_cannot_substitute_for_replay(self):
         self.runs["C"]["phase"] = "seed"
         self.assertFalse(self.evaluate()["passed"])
+
+    def assert_copy_blocked(self, label, reason):
+        result = self.evaluate()
+        self.assertFalse(result["passed"])
+        self.assertTrue(result["pairs"]["seed"]["passed"])
+        replay = result["pairs"]["replay"]
+        self.assertFalse(replay["ready"])
+        self.assertEqual(replay["counts"]["blocked"], 3)
+        self.assertEqual(replay["counts"]["passed"], 0)
+        self.assertEqual(replay["cases"]["git"][label]["result"], "blocked")
+        other = "C" if label == "B" else "B"
+        self.assertEqual(replay["cases"]["git"][other]["result"], "passed")
+        self.assertEqual(result["runs"][label]["startup"], "started")
+        error, = result["runs"][label]["errors"]
+        self.assertIn(reason, error)
+        self.assertIn(f"- {label} — {error}", self.markdown)
+        self.assertNotIn("Recorded cases passed", self.markdown)
+
+    def test_copy_witness_required_on_each_replay_target(self):
+        for label in ("B", "C"):
+            run = self.runs[label]
+            del run["witness"]
+            self.assert_copy_blocked(label, "witness")
+            for malformed in (None, {}, ["bad"], 1, "invalid"):
+                with self.subTest(label=label, malformed=malformed):
+                    run["witness"] = malformed
+                    self.assert_copy_blocked(label, "witness")
+            run["witness"] = copy_witness(label)
+        self.assertTrue(self.evaluate()["passed"])
+
+    def test_git_copy_requires_true_and_a_positive_head_count(self):
+        for label in ("B", "C"):
+            for key, bad in (("git_contents_equal", (False, 1, "true", None)),
+                             ("git_head_files", (0, -1, True, 1.5, "1", None))):
+                witness = self.runs[label]["witness"] = copy_witness(label)
+                del witness[key]
+                self.assert_copy_blocked(label, key)
+                for value in bad:
+                    with self.subTest(label=label, key=key, value=value):
+                        witness[key] = value
+                        self.assert_copy_blocked(label, key)
+            self.runs[label]["witness"] = copy_witness(label)
+
+    def test_database_copy_requires_typed_counts_versions_and_ledger_state(self):
+        for label in ("B", "C"):
+            bad = dict.fromkeys(("tables", "projects", "issues", "merge_requests"), (0, -1, True, 1.0, "1"))
+            bad["postgres"] = (180007, True, "unknown", "")
+            bad["sqlx_table_before"] = (label == "B", int(label == "C"), "false")
+            if label == "B":
+                bad["sqlx_table_after"] = (0, "false", None)
+            else:
+                bad["source_postgres"] = (170012, "invalid", None)
+            for key, values in bad.items():
+                witness = self.runs[label]["witness"] = copy_witness(label)
+                del witness[key]
+                self.assert_copy_blocked(label, key)
+                for value in values:
+                    with self.subTest(label=label, key=key, value=value):
+                        witness[key] = value
+                        self.assert_copy_blocked(label, key)
+            self.runs[label]["witness"] = copy_witness(label)
+
+    def test_database_copy_rejects_wrong_origin_and_mixed_witnesses(self):
+        for label, other, foreign_key in (("B", "C", "source_postgres"), ("C", "B", "sqlx_table_after")):
+            run = self.runs[label]
+            run["witness"] = copy_witness(other)
+            self.assert_copy_blocked(label, "project_id_type")
+            run["witness"] = copy_witness(label)
+            run["witness"][foreign_key] = copy_witness(other)[foreign_key]
+            self.assert_copy_blocked(label, foreign_key)
+            run["witness"] = copy_witness(label)
 
     def test_matching_workload_requires_both_active_record_probes(self):
         control = self.evaluate()
