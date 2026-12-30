@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Run only on an empty Linux VM. Exercise the same default startup as a clean checkout.
+set +x
 set -Eeuo pipefail
 umask 077
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
@@ -22,7 +23,7 @@ empty git status --porcelain || refuse
 for file in .env compose.override.y{a,}ml docker-compose.override.y{a,}ml; do
     [[ ! -e $file && ! -L $file ]] || refuse
 done
-export DOCKER_HOST=unix:///var/run/docker.sock
+export DOCKER_HOST=unix:///var/run/docker.sock BUILDX_BUILDER=default
 empty docker ps -aq && empty docker volume ls -q && empty docker network ls -q --filter type=custom || refuse
 python3 -B -c 'from playwright.sync_api import sync_playwright'
 
@@ -47,6 +48,7 @@ trap 'echo "Default Compose test failed at ${BASH_SOURCE[0]}:$LINENO" >&2' ERR
 unset FORGE_PUBLIC_URL FORGE_CI_REMOTE_INCLUDE_LOCAL_ORIGINS
 export COMPOSE_PROJECT_NAME FORGE_DB_PASSWORD FORGE_HTTPS_PORT FORGE_SSH_PORT
 COMPOSE_PROJECT_NAME="gitcrab-qa-$(openssl rand -hex 12)"
+empty docker image ls -q "$COMPOSE_PROJECT_NAME-app" || refuse
 FORGE_DB_PASSWORD=$(openssl rand -hex 32)
 ports=$(python3 - <<'PY'
 import socket
@@ -76,6 +78,7 @@ ready() {
             openssl x509 -in "$work/current.crt" -noout 2>/dev/null; then break; fi
         sleep 1
     done
+    openssl x509 -in "$work/current.crt" -noout
     if [[ -f $work/root.crt ]]; then
         cmp "$work/root.crt" "$work/current.crt"
     else

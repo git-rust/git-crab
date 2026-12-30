@@ -3,7 +3,7 @@
 import re
 import sys
 
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import Error, expect, sync_playwright
 
 
 def verify(port, job, pin):
@@ -23,7 +23,11 @@ def verify(port, job, pin):
             login = base + "/users/sign_in"
             page.goto(login)
             page.locator('[name="user[login]"]').fill("owner")
-            page.locator('[name="user[password]"]').fill(sys.stdin.readline().strip())
+            # Playwright's action log can include the value passed to fill().
+            try:
+                page.locator('[name="user[password]"]').fill(sys.stdin.readline().strip())
+            except Error:
+                raise RuntimeError("could not fill the sign-in form") from None
             with page.expect_response(lambda r: r.request.method == "POST" and r.url == login) as signed_in:
                 page.get_by_test_id("sign-in-button").click()
             if signed_in.value.status != 303:
