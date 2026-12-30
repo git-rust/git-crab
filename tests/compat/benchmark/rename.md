@@ -561,3 +561,60 @@ replacement path read. Require the actual pending source job, exit 1,
 `claim_ci.replacement.path.jobs` should drift. A malformed substitute
 or another pending CI difference blocks the control with exit 2.
 These reads reuse W07 and W07R routes and add no component or CE votes.
+
+## Verify repository files after the original path is reclaimed
+
+Use `--reclaim-files` with `--reclaim-path`. Set `OUT_DIR` to an empty
+private directory and use a fresh lab for each run.
+
+```sh
+check_reclaimed_files() {
+  mode=$1
+  shift
+  code=0
+  python3 -B tests/compat/benchmark/rename_local.py \
+    --scope "$SCOPE" --ce-source "$CE" --binary "$FORGE_BIN" \
+    --binary-sha256 "$DIGEST" --source-sha "$SOURCE" \
+    --disconnect-transfer --reclaim-path --reclaim-files "$@" \
+    --out "$OUT_DIR/claim-files-$mode.json" || code=$?
+  printf '%s exit %s\n' "$mode" "$code"
+}
+check_reclaimed_files history
+check_reclaimed_files control --fault wrong-reclaimed-file
+check_reclaimed_files access --reclaim-file-access
+python3 -B scripts/compat.py run compat.benchmark.test_rename_files --timeout 120
+```
+
+Before and after the second restart, read `proof.txt` by numeric
+project ID at the pushed commit and by encoded project path at `main`.
+The owner reads the renamed source, its private fork and the replacement.
+The inherited Maintainer reads the source and the inherited Reporter
+reads the replacement. Require 20 direct JSON responses with HTTP 200
+and exit 0. Check the file metadata, Git blob ID, exact Base64 bytes,
+SHA-256, commit and last change against the fixture and Git pushes.
+The source and fork share a history. All three projects share the same
+file bytes and blob ID. The replacement alone has a different commit.
+The pinned `lib/api/files.rb:51-65,183-199,386-403` binds these fields
+to the requested project and ref.
+
+The control substitutes the renamed source for the owner's final read
+of the replacement path. Require a real HTTP 200 with matching bytes
+and both commit fields identifying the source. Expect exit 1,
+`reclaim_files_control_matched=true`, a single W03 `history` difference
+at `reclaimed.restart.claim_files.replacement.path.owner` and only
+`claim_files.replacement.path.owner` in restart drift. A malformed
+substitute or any other journey difference blocks the control with exit 2.
+
+`--reclaim-file-access` adds 28 denied ID and path reads across both
+phases. The outsider cannot read any of the three projects. The Reporter
+loses access to the renamed source, the Maintainer has no access to the
+replacement and neither inherits the fork. Require direct HTTP 404 and
+`{"message":"404 Project Not Found"}`. The pinned CE spec checks the
+private project response for anonymous users and the inherited Reporter's
+successful read in `spec/requests/api/files_spec.rb:655-659,713-725`.
+The expected response for authenticated nonmembers is inferred from
+`lib/api/helpers.rb:158-160,186-196,636-641,1341-1353` and needs a
+paired run. Record a generic
+`{"message":"Not found"}` as `denial_shape=generic` and a `hidden`
+difference even when stable across restarts. These probes omit file
+payloads and reuse the W03 route without adding component or CE votes.
