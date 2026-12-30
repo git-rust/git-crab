@@ -323,7 +323,7 @@ class Restore(unittest.TestCase):
         guest = dict(id=3, username="visitor", access_level=10, expires_at=None)
         manager = dict(id=4, username="manager", access_level=40, expires_at=None)
         tenant.request.side_effect = [[guest], [manager, guest]]
-        self.assertEqual(restore.memberships(tenant),
+        self.assertEqual(restore.member_lists(tenant, tenant.project),
                          dict(direct={"guest": 10}, effective={"guest": 10, "maintainer": 40}))
         self.assertEqual([call.args for call in tenant.request.call_args_list], [
             ("owner", "GET", "/projects/9/members"), ("owner", "GET", "/projects/9/members/all")])
@@ -331,7 +331,7 @@ class Restore(unittest.TestCase):
                     dict(manager, access_level=True), dict(manager, expires_at="2030-01-01")):
             tenant.request.side_effect = [[guest], [guest, row]]
             with self.subTest(row=row), self.assertRaises(ValueError):
-                restore.memberships(tenant)
+                restore.member_lists(tenant, tenant.project)
 
     def seeded(self, profile="small"):
         graph = fixtures.plan(35, profile)
@@ -339,7 +339,7 @@ class Restore(unittest.TestCase):
         lease = fixtures.Lease("source", 1, "owner", "db", "repos")
         tenant = fixtures.Tenant(fixtures.Origin(lease, lambda: lease, "admin"), "candidate", graph,
                                  fixtures.ProvisionWindow(lambda: clock))
-        tenant.ids["users"]["owner"] = 9
+        tenant.ids["users"] = {role: i for i, role in enumerate(fixtures.USERS, 9)}
         tenant.ids["projects"] = dict(private=10, company=11, open=12, personal=13)
         tenant.ids["groups"] = dict(root=21, empty=22, division=23, team=24)
         tenant.ids["namespaces"] = dict(owner=31)
@@ -386,6 +386,47 @@ class Restore(unittest.TestCase):
         with patch.object(tenant, "request", side_effect=lambda role, method, path, **kw: replies[path]) as read:
             restore.topology(tenant)
         self.assertEqual({call.args for call in read.call_args_list}, {("owner", "GET", path) for path in replies})
+
+    def grants(self, tenant, reporter=True, developer=True):
+        owner = {"owner": 50}
+        team = dict(owner, developer=30) if developer else owner
+        direct = {"guest": 10, "maintainer": 40}
+        if reporter:
+            direct["reporter"] = 20
+        scopes = {"/groups/21": (owner, owner), "/groups/22": (owner, owner), "/groups/23": (owner, owner),
+                  "/groups/24": (team, team), "/projects/10": (direct, direct | team), "/projects/11": ({}, owner),
+                  "/projects/12": ({}, owner), "/projects/13": (owner, owner)}
+        replies = {}
+        for scope, lists in scopes.items():
+            for path, grants in zip(("/members", "/members/all"), lists, strict=True):
+                replies[scope + path] = [dict(id=tenant.ids["users"][role], username=tenant.graph["users"][role],
+                                              access_level=level, expires_at=None) for role, level in grants.items()]
+        return replies
+
+    def test_all_groups_and_projects_keep_their_direct_and_effective_grants(self):
+        tenant, _ = self.seeded()
+        for reporter, developer in ((True, True), (False, True), (False, False)):
+            replies = self.grants(tenant, reporter, developer)
+            with patch.object(tenant, "request", side_effect=lambda role, method, path, **kw: replies[path]) as read:
+                self.assertEqual(restore.memberships(tenant), restore.expected_memberships(reporter, developer))
+            self.assertCountEqual([call.args for call in read.call_args_list],
+                                  [("owner", "GET", path) for path in replies])
+
+    def test_sibling_sample_rejects_additional_grants_even_when_project_reads_still_succeed(self):
+        tenant, _ = self.seeded()
+        outsider = dict(id=tenant.ids["users"]["outsider"], username=tenant.graph["users"]["outsider"],
+                        access_level=30, expires_at=None)
+        for scope in ("/projects/11", "/projects/12", "/groups/22"):
+            replies = self.inventory(tenant) | self.grants(tenant)
+            for suffix in ("/members", "/members/all"):
+                replies[scope + suffix].append(outsider)
+            with (self.subTest(scope=scope), patch.object(restore, "account_check"),
+                  patch.object(restore.repeat, "database", return_value="c"*64),
+                  patch.object(tenant, "readback", return_value=dict(issue_order=[0], git={})),
+                  patch.object(tenant, "project_access", return_value=tenant.graph["roles"]),
+                  patch.object(tenant, "request", side_effect=lambda role, method, path, **kw: replies[path]),
+                  self.assertRaisesRegex(ValueError, "checkpoint grants")):
+                restore.sample(tenant)
 
     def test_inventory_binds_personal_namespace_independently_of_the_user_id(self):
         tenant, _ = self.seeded()
@@ -480,11 +521,13 @@ class Restore(unittest.TestCase):
         self.assertIsNone(tenant.window)
         return tenant, [marker, *reversed(rows)]
 
-    def observe_restart(self, tenant, rows, *, detail=None, inventory=None):
+    def observe_restart(self, tenant, rows, *, detail=None, inventory=None, grants=None):
         lease = fixtures.Lease("restarted", 1, "owner", "db", "repos")
         tenant.origin = fixtures.Origin(lease, lambda: lease, "admin")
         marker = rows[0]
         replies = self.inventory(tenant) if inventory is None else inventory
+        active = marker["title"] == restore.RESTORED
+        replies = replies | (self.grants(tenant, active, active) if grants is None else grants)
 
         def respond(origin, token, method, path, body):
             self.assertEqual((origin, token, method), ("restarted", "owner", "GET"))
@@ -503,7 +546,7 @@ class Restore(unittest.TestCase):
             return 404, {}, dict(message="not found")
 
         with (patch.object(restore, "account_check"), patch.object(restore.repeat, "database"),
-              patch.object(restore, "memberships"), patch.object(restore, "role_access"),
+              patch.object(restore, "role_access"),
               patch.object(fixtures.client, "request", side_effect=respond) as request):
             restore.observe(tenant, marker["iid"], marker["title"])
             return [call.args[3] for call in request.call_args_list]
@@ -530,6 +573,15 @@ class Restore(unittest.TestCase):
             replies["/projects/13"]["forked_from_project"]["id"] = 12
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, "fork parent"):
                 self.observe_restart(tenant, issues, inventory=replies)
+
+    def test_restart_rejects_wrong_team_or_fork_membership_without_a_change_to_private_members(self):
+        original, rows = self.seeded()
+        tenant, issues = self.write(original, rows, restore.RESTORED)
+        for path in ("/groups/24/members", "/groups/24/members/all", "/projects/13/members"):
+            replies = self.grants(tenant)
+            replies[path].pop()
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, "checkpoint grants"):
+                self.observe_restart(tenant, issues, grants=replies)
 
     def test_restart_rejects_changed_seed_or_marker_on_list_and_detail(self):
         original, rows = self.seeded()

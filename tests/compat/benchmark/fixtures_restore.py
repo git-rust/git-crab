@@ -237,6 +237,7 @@ def topology(tenant):
 def sample(tenant):
     account_check(tenant)
     topology(tenant)
+    ledger.require(memberships(tenant) == expected_memberships(True, True), "wrong grants on sampled shard")
     reading = tenant.readback()
     return dict(shard=tenant.graph["shard"], side=tenant.side, plan=fixtures.checksum(tenant.graph),
                 system=repeat.database(tenant.origin), aliases=fixtures.checksum(tenant.ids),
@@ -281,7 +282,7 @@ def compare(before, after, seed_value, profile):
     return differences
 
 
-def memberships(tenant):
+def member_lists(tenant, resource):
     """Resolve both member lists against the original per-installation actor IDs."""
     users = tenant.ids["users"]
     aliases = {uid: role for role, uid in users.items()}
@@ -289,7 +290,7 @@ def memberships(tenant):
                    "ambiguous checkpoint actors")
     views = {}
     for key, path in (("direct", "/members"), ("effective", "/members/all")):
-        rows = tenant.request("owner", "GET", tenant.project + path, shape=list)
+        rows = tenant.request("owner", "GET", resource + path, shape=list)
         levels = {}
         for row in rows:
             ledger.require(isinstance(row, dict) and fixtures.positive(row.get("id")) and row["id"] in aliases,
@@ -301,6 +302,25 @@ def memberships(tenant):
             levels[role] = row["access_level"]
         views[key] = levels
     return views
+
+
+def memberships(tenant):
+    """Check all grant sources before returning the phase-specific private project lists."""
+    private = member_lists(tenant, tenant.project)
+    owner = {"owner": fixtures.LEVELS["owner"]}
+    for alias in ("root", "empty", "division", "team"):
+        group = owner
+        if alias == "team" and "developer" in private["effective"]:
+            group = dict(owner, developer=fixtures.LEVELS["developer"])
+        path = f"/groups/{tenant.ids['groups'][alias]}"
+        ledger.require(member_lists(tenant, path) == dict(direct=group, effective=group),
+                       "wrong group checkpoint grants")
+    for alias in ("open", "company", "personal"):
+        direct = owner if alias == "personal" else {}
+        path = f"/projects/{tenant.ids['projects'][alias]}"
+        ledger.require(member_lists(tenant, path) == dict(direct=direct, effective=owner),
+                       "wrong project checkpoint grants")
+    return private
 
 
 def expected_memberships(reporter, developer):
