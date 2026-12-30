@@ -17,6 +17,7 @@ Export `CE_CHECKOUT` and point `E8_GRAPHQL_MODULE` at the directory containing G
 
 
 Use the [paired workload prerequisites](../e7/README.md) with the pinned amd64 GitLab CE 19.6.2 image. Provide absolute paths in `FORGE_STOCK_ASSETS_DIR`, `GITLAB_RUNNER`, `CHROMIUM`, `E7_REGISTRY_BIN` and `E7_CE_CREDS`. Use the complete [CE browser package](../../docs/ce-assets.md) and four dedicated confirmed users. The owner needs permission to create private projects, groups and project runners. Give each user an API token. Disable outgoing email. Use the same cgroup limits on both sides. Ensure there are no other clients or builds running.
+Check the [isolation manifest](#check-lab-isolation) before starting services.
 
 Install Git LFS, jq, OpenSSL, curl, PostgreSQL 17 tools, Node.js, Playwright and pngjs. Both GitLab CE and Forge must allow the exact test webhook origin `http://127.0.0.1:39623`. On CE, add only this address and port to the outbound allowlist during lab setup. Forge receives that setting from the benchmark. The two receivers bind the same loopback port in separate network namespaces. Keep host loopback ports 18446 through 18459 free. Docker publishes only CE's internal port 8080 on 127.0.0.1:3457.
 
@@ -128,6 +129,43 @@ because a commit ID cannot identify uncommitted changes.
 The restored checkpoint must always pass the full migration checksum and
 data inventory checks. Run `bash tools/e8/test-paired-schema.sh` to exercise
 both startup paths with synthetic migration histories.
+
+## Check lab isolation
+
+Run `bash tools/e8/paired.sh --check-isolation MANIFEST` to validate the
+declarations without starting services. Use a regular file owned by your
+UID with no group or other write access. Export its absolute path as
+`E8_ISOLATION_MANIFEST` to repeat the check on startup and
+`--from-checkpoint`. The `--check-candidate` command ignores this variable.
+
+Replace the example paths and IDs with values verified on the lab host.
+Use absolute paths to existing directories outside the checkout. Each
+directory must have mode 0700 and belong to its declared `uid`. Neither
+directory may contain the other. Use distinct storage IDs, equal limits
+and disabled external mail on both sides.
+
+```json
+{
+  "version": 1,
+  "ce": {
+    "uid": 1000, "directory": "/srv/e8/ce",
+    "recipient": "http://127.0.0.1:39623", "network_namespace": 4026533011,
+    "external_mail": false, "limits": {"cpu_max": 2, "memory_bytes": 8589934592},
+    "storage": {"db": "ce-db", "git": "ce-git", "registry": "ce-registry", "keys": "ce-keys", "recipient": "ce-receiver"}
+  },
+  "forge": {
+    "uid": 1000, "directory": "/srv/e8/forge",
+    "recipient": "http://127.0.0.1:39623", "network_namespace": 4026533012,
+    "external_mail": false, "limits": {"cpu_max": 2, "memory_bytes": 8589934592},
+    "storage": {"db": "forge-db", "git": "forge-git", "registry": "forge-registry", "keys": "forge-keys", "recipient": "forge-receiver"}
+  }
+}
+```
+
+The shared webhook address requires two distinct positive integer
+`network_namespace` values. Use the Linux inode of `/proc/<pid>/ns/net`
+for a process in each receiver's namespace. Before round A, verify actual
+isolation of the stores, mounts, keys and receivers against the manifest.
 
 ## Freeze the scope before round A
 
@@ -440,14 +478,23 @@ For the versioned workload, database and cgroup observations, a rollback
 ledger and an explicit write downtime target, see the
 [single-node capacity profile](capacity.md).
 
-The paired driver measures elapsed time on the same Linux host using `/proc/uptime` at 10 ms resolution. Both intervals start just before stopping the first CI client in A. They include draining, storage copies, direct probes, conversions, restarts and waits. The steady-state measurements exclude this work.
+Keep the private `clock.jsonl` beside round A's original `input.json`.
+The driver records Linux `CLOCK_BOOTTIME` in nanoseconds, the host
+`boot_id`, attempt ID and clock resolution (1 ms or finer). Both intervals
+start just before stopping the first CI client in A. They include draining,
+storage copies, direct probes, conversions, restarts and waits.
+The steady-state measurements exclude this work.
 
 | Report field | End of the interval |
 | --- | --- |
 | `recovery.interval.fence_to_reads_ms` | Both targets passed the inherited reads and preflight. |
 | `recovery.interval.fence_to_writes_ms` | Both targets accepted the issue edit and snippet deletion. The driver read back the changed state on both. |
 
-Use the second interval for the lab's write downtime. The intervals overlap. Adding the individual phase durations misses waits and client setup. A resumed run, missing timestamp or inconsistent phase total leaves the interval null and fails the verdict.
+Use the second interval for the lab's write downtime. The intervals overlap.
+A process restart cannot replace the original start. Missing or inconsistent
+clock records block evaluation. Never resume an older unfinished run without
+its journal. A manual `--from-checkpoint` retry keeps the full elapsed time
+for diagnosis only. It cannot establish a passing recovery interval.
 
 After both transfers and the post-restart checks succeed, `recovery.verified_manifest_sql_sha256` identifies the source dump for each recovered manifest. A checkpoint restart can still establish this recovery point. If either transfer fails verification, the field stays null. These results cover the acknowledged writes in the synthetic manifest. Production RPO and RTO remain unverified.
 
