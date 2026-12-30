@@ -401,6 +401,39 @@ Review all 56 observations against CE 19.6.2
 checks are local isolation expectations. A passing capture gives no CE
 or transfer credit.
 
+## Group hierarchy and shared projects (W02)
+
+Pass `--group-hierarchy` to `rest_local.py` and both `rest_tag_bindings.py`
+commands above. For the offline checks run
+`python3 -B scripts/compat.py run compat.benchmark.test_rest_hierarchy --timeout 90`.
+
+The [fixture](rest_hierarchy_fixture.py) creates two private trees. The
+first has two children and one grandchild. The Owner sees both trees.
+The Developer and Reporter inherit access to the first tree. A Maintainer
+belongs only to the separate group. A fifth account inherits Developer
+and then Reporter access at the grandchild. Check both grants from that
+account and the Owner before revocation. Include the revoked account and
+an anonymous visitor in both read batches.
+
+Five projects reuse the short path `sample` in different namespaces.
+Share two more projects from the separate group with the first tree and
+verify the Developer's effective Reporter cap. Before and after each batch,
+check individual group and project details, effective members and shares.
+
+The [plan](rest_hierarchy.py) compares 203 GETs before and after restart
+across the group list, subgroups, descendants, projects and shared projects.
+Check numeric IDs and encoded paths, filters, every one-item page, an
+exhausted page, absent groups and invalid pagination. Bind only stable
+responses with the expected identities, ordering, navigation and denial
+envelopes. Keep group field differences, missing route IDs in Link queries,
+previous-page differences and validation message differences visible by role.
+
+The CE 19.6.2 expectations use `lib/api/groups.rb`, group and project
+entities, finder and pagination code and request specs. Page zero assumes
+`only_positive_pagination_values`. Raw responses stay in memory. Teardown
+removes both trees with the disposable database. All six paired legs still
+require an isolated CE run.
+
 ## Group and project badges
 
 Use the same private binary, FOSS 19.6.2 and F01 inputs as for group uploads.
