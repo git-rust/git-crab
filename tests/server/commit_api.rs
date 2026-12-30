@@ -709,6 +709,36 @@ fn repository_error_body_identifies_missing_refs_for_reporter() {
     });
 }
 
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn repository_error_body_validates_branch_names_after_project_access() {
+    fixture(|base, scope, _, owner, reader| {
+        let paths = ["/api/v4/projects/owner%2Fhistory", scope]
+            .map(|project| format!("{project}/repository/branches/branch%2A"));
+        for path in &paths {
+            assert_eq!(
+                get_error(base, path, reader, 404),
+                json!({"message":"404 Project Not Found"}),
+                "{path}"
+            );
+        }
+        grant_reporter(base, scope, owner, reader);
+        for path in &paths {
+            assert_eq!(
+                get_error(base, path, reader, 400),
+                json!({"message":"The branch refname is invalid"}),
+                "{path}"
+            );
+        }
+        let nested = "segment%2F".repeat(128) + "x";
+        let path = format!("{scope}/repository/branches/{nested}");
+        assert_eq!(
+            get_error(base, &path, reader, 404),
+            json!({"message":"404 Branch Not Found"})
+        );
+    });
+}
+
 fn assert_page_links(
     headers: &str,
     endpoint: &str,
