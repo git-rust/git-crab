@@ -52,6 +52,8 @@ RULES = {
     "wiki_blob": ("app/controllers/concerns/wiki_actions.rb", 459, "wiki.repository.blob_at(wiki.default_branch"),
     "wiki_alias": ("app/controllers/concerns/routable_actions.rb", 55, "status: :moved_permanently"),
     "pipeline_api": ("lib/api/ci/pipelines.rb", 129, ".execute(:api, ignore_skip_ci: true"),
+    "pipeline_list": ("lib/api/ci/pipelines.rb", 96, "PipelinesFinder.new(user_project, current_user, params)"),
+    "job_list": ("lib/api/ci/jobs.rb", 69, "user_project.builds.order(id: :desc)"),
     "pipeline_lookup": ("lib/api/ci/pipelines.rb", 507, "user_project.all_pipelines.find(params[:pipeline_id])"),
     "pipeline_jobs": ("lib/api/ci/pipelines.rb", 221, "user_project.all_pipelines.find(params[:pipeline_id])"),
     "job_project": ("lib/api/helpers.rb", 422, "user_project.builds.find(id.to_i)"),

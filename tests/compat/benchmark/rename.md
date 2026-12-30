@@ -523,3 +523,41 @@ paired run. A generic `{"message":"Not found"}` is recorded as
 `denial_shape=generic` and a `hidden` difference, even when stable across
 both phases. The report omits event payloads. All reads reuse W06's
 events route and add no CE or component votes.
+
+## Recheck CI collections when the old path belongs to a fresh project
+
+Run `--reclaim-ci` with `--pending-ci --reclaim-path` in an isolated lab
+without Runners. The replacement has Auto DevOps disabled and no CI file.
+Its only commit requests `[skip ci]`. No pipeline or job is submitted by
+these extra reads.
+
+```sh
+for fault in none wrong-reclaimed-jobs; do
+  code=0
+  python3 -B tests/compat/benchmark/rename_local.py \
+    --scope "$SCOPE" --ce-source "$CE" --binary "$FORGE_BIN" \
+    --binary-sha256 "$DIGEST" --source-sha "$SOURCE" \
+    --disconnect-transfer --pending-ci --reclaim-path --reclaim-ci \
+    --fault "$fault" --out "$OUT_DIR/claim-ci-$fault.json" || code=$?
+  printf '%s exit %s\n' "$fault" "$code"
+done
+python3 -B scripts/compat.py run compat.benchmark.test_rename_pending --timeout 120
+```
+
+Before and after the second restart, the owner reads each project's
+pipeline and job lists by numeric ID and encoded path. Require 24 direct
+HTTP 200 responses. The renamed source and fork must each retain their
+own single pending pipeline and job at the original commit. Check both
+URLs, the nested pipeline identity, the actor and the absence of Runner
+activity. Both replacement lists must be empty arrays. A matching run
+exits 0. The CE source scopes the lists to the requested project in
+`lib/api/ci/pipelines.rb:96` and `lib/api/ci/jobs.rb:69`. Confirm the
+empty-project behavior separately on CE.
+
+The control reads the renamed source's job list in place of the final
+replacement path read. Require the actual pending source job, exit 1,
+`reclaim_ci_control_matched=true` and a single `empty` difference at
+`reclaimed.restart.claim_ci.replacement.path.jobs`. Only
+`claim_ci.replacement.path.jobs` should drift. A malformed substitute
+or another pending CI difference blocks the control with exit 2.
+These reads reuse W07 and W07R routes and add no component or CE votes.

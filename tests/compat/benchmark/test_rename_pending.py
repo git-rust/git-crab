@@ -1,5 +1,7 @@
 """Private handoff controls with colocated pending jobs at the same commit."""
+from collections import Counter
 from copy import deepcopy
+from io import StringIO
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
@@ -11,7 +13,7 @@ import rename_local
 import rename_pending as pending
 
 
-def run(fault=False, change=None):
+def run(fault=False, change=None, *, reclaimed=False, wrong_jobs=False):
     j = rename.Journey(Mock(base="http://fixture"), {"owner": 3})
     j.pid, j.copy, j.head = 8, 9, "a"*40
     j.tracked.update(pipeline=28, job=88)
@@ -19,19 +21,29 @@ def run(fault=False, change=None):
     def reply(verb, path, actor, body, media):
         if media or not path.startswith("/api/v4/projects/"):
             raise AssertionError("unexpected pending request")
-        pid = int(path.split("/")[4])
+        key = path.split("/")[4]
+        post = j.prefix in ("reclaimed.initial", "reclaimed.restart")
+        if post:
+            if verb != "GET" or actor != "owner" or body is not None or path.split("/")[5:] not in (["jobs"], ["pipelines"]):
+                raise AssertionError("unexpected post-claim mutation or detail read")
+            pid = {"8": 8, "9": 9, "10": 10, "qa-target%2Frenamed": 8,
+                   "swap-lab%2Fprivate-copy": 9, "qa-source%2Forigin": 10}[key]
+        else:
+            pid = int(key)
         fork = pid == 9
-        if pid not in (8, 9):
+        if pid not in (8, 9) and not (post and pid == 10):
             raise AssertionError("unexpected project")
-        prefix = f"/api/v4/projects/{pid}"
-        project = data.FORK if fork else pending.STAGES[j.prefix]
+        prefix = f"/api/v4/projects/{key}"
+        project = data.FORK if fork else (data.FINAL if post else pending.STAGES[j.prefix])
         url = f"http://fixture/{project}/-/"
         pipeline = dict(id=pid+20, iid=1, project_id=pid, sha=j.head, ref="main", source="api" if fork else "push",
                         status="pending", web_url=f"{url}pipelines/{pid+20}")
         job = dict(id=pid+80, name="pending", stage="test", status="pending", ref="main",
                    web_url=f"{url}jobs/{pid+80}", pipeline=pipeline, commit=dict(id=j.head),
                    runner=None, started_at=None, finished_at=None, user=dict(id=3), artifacts=[])
-        if verb == "POST":
+        if pid == 10:
+            result = dict(status=200, body=[])
+        elif verb == "POST":
             if actor != "owner" or path != "/api/v4/projects/9/pipeline" or body != dict(ref="main"):
                 raise AssertionError("unexpected mutation")
             result = dict(status=201, body=pipeline)
@@ -50,6 +62,7 @@ def run(fault=False, change=None):
                 result = dict(status=200, body=targets[path])
             else:
                 result = dict(status=404, body={"message": "404 Not Found"})
+        result["location"] = None
         if change:
             change(j.prefix, path, actor, result)
         return result
@@ -60,6 +73,10 @@ def run(fault=False, change=None):
         j.record("pipelines", "W07", 200, data.ROUTES["pipelines"], 200)
         j.record("jobs", "W07R", 200, data.ROUTES["jobs"], 200)
         pending.observe(j, fault)
+    if reclaimed:
+        j.tracked["replacement"] = 10
+        for j.prefix in ("reclaimed.initial", "reclaimed.restart"):
+            pending.observe_claim(j, wrong_jobs)
     return j
 
 
@@ -192,3 +209,101 @@ class Pending(TestCase):
                                                git_access=False), "restart.verify", 2)
             j.verify.assert_called_once_with("restart.verify", 2)
             probe.assert_called_once_with(j, True)
+
+
+class ReclaimedCI(TestCase):
+    def test_both_names_and_ids_are_checked_across_the_second_restart(self):
+        j = run(reclaimed=True)
+        self.assertEqual(pending.check(j.rows, False, reclaimed=True), [])
+        self.assertFalse(any(row["differences"] for row in j.rows))
+        self.assertEqual(j.client.request.call_count, 106)
+        self.assertEqual(sum(c.args[0] == "POST" for c in j.client.request.call_args_list), 1)
+        for stage in ("initial", "restart"):
+            rows = [r for r in j.rows if r["selector"].startswith(f"reclaimed.{stage}.")]
+            self.assertEqual(Counter(r["domain"] for r in rows), {"W07": 6, "W07R": 6})
+            self.assertEqual(Counter(r["requested_project"] for r in rows), {"source": 4, "fork": 4, "replacement": 4})
+            self.assertEqual(Counter(r["lookup"] for r in rows), {"id": 6, "path": 6})
+        self.assertNotIn(b"fixture", ledger.encode(j.rows))
+        self.assertNotIn(j.head.encode(), ledger.encode(j.rows))
+
+    def test_control_requires_the_original_job_instead_of_an_empty_response(self):
+        rows = run(reclaimed=True, wrong_jobs=True).rows
+        self.assertEqual(pending.check(rows, False, reclaimed=True, wrong_jobs=True),
+                         ["claim_ci.replacement.path.jobs"])
+        row, = [r for r in rows if r["differences"]]
+        self.assertEqual((row["selector"], row["requested_project"], row["status"], row["differences"]),
+                         ("reclaimed.restart.claim_ci.replacement.path.jobs", "source", 200, ["empty"]))
+        with self.assertRaises(ValueError):
+            pending.check(rows, False, reclaimed=True)
+        with self.assertRaises(ValueError):
+            pending.check(run(reclaimed=True).rows, False, reclaimed=True, wrong_jobs=True)
+
+    def test_missing_duplicate_redirected_or_unrelated_job_invalidates_control(self):
+        for mode in ("empty", "duplicate", "redirect", "wrong_project", "runner", "status"):
+            def wrong(stage, path, actor, reply):
+                if stage == "reclaimed.restart" and path.endswith("qa-target%2Frenamed/jobs"):
+                    if mode == "redirect":
+                        reply["location"] = "/other"
+                    elif mode == "wrong_project":
+                        reply["body"][0]["pipeline"]["project_id"] = 9
+                    elif mode == "runner":
+                        reply["body"][0]["runner"] = dict(id=12)
+                    elif mode == "status":
+                        reply["status"] = 404
+                    else:
+                        reply["body"] *= 0 if mode == "empty" else 2
+
+            with self.subTest(mode=mode), self.assertRaises(ValueError):
+                run(change=wrong, reclaimed=True, wrong_jobs=True)
+
+    def test_replacement_requires_an_empty_array_even_when_both_processes_agree(self):
+        for key in ("10", "qa-source%2Forigin"):
+            for route, result in (("jobs", None), ("jobs", {}), ("pipelines", [{"status": "skipped"}])):
+                def wrong(stage, path, actor, reply):
+                    if path == f"/api/v4/projects/{key}/{route}":
+                        reply["body"] = result
+
+                with self.subTest(key=key, result=result):
+                    rows = run(change=wrong, reclaimed=True).rows
+                    self.assertEqual(pending.check(rows, False, reclaimed=True), [])
+                    self.assertEqual([r["differences"] for r in rows if r["differences"]], [["empty"]] * 2)
+
+    def test_wrong_source_and_fork_lists_fail_even_when_replacement_is_empty(self):
+        for key, field, value in (("8", "source", "api"), ("swap-lab%2Fprivate-copy", "project_id", 8),
+                                  ("9", "id", 28), ("qa-target%2Frenamed", "web_url", "/old")):
+            def wrong(stage, path, actor, reply):
+                if stage == "reclaimed.restart" and path == f"/api/v4/projects/{key}/pipelines":
+                    reply["body"][0][field] = value
+
+            with self.subTest(key=key):
+                rows = run(change=wrong, reclaimed=True).rows
+                self.assertEqual(len(pending.check(rows, False, reclaimed=True)), 1)
+                self.assertEqual([r["differences"] for r in rows if r["differences"]], [["identity"]])
+                with self.assertRaises(ValueError):
+                    pending.check(run(change=wrong, reclaimed=True, wrong_jobs=True).rows, False,
+                                  reclaimed=True, wrong_jobs=True)
+
+    def test_schedule_rejects_missing_duplicate_or_misbound_queries(self):
+        rows = run(reclaimed=True).rows
+        for damaged in (rows[:-1], rows + rows[-1:], rows[:-12], rows[:-2] + rows[-2:][::-1]):
+            with self.assertRaises(ValueError):
+                pending.check(damaged, False, reclaimed=True)
+        for edit in (dict(role="reporter"), dict(domain="W07"), dict(route=None), dict(lookup="id"),
+                     dict(requested_project="source"), dict(status=True), dict(status=404)):
+            with self.subTest(edit=edit), self.assertRaises(ValueError):
+                pending.check(rows[:-1] + [rows[-1] | edit], False, reclaimed=True)
+        with self.assertRaises(ValueError):
+            pending.check(rows, False)
+        with self.assertRaises(ValueError):
+            pending.check(run().rows, False, wrong_jobs=True)
+
+    def test_cli_missing_preconditions_stop_before_startup(self):
+        args = ["rename_local.py", "--source-sha", "rev", "--binary-sha256", "digest",
+                "--binary", "bin", "--scope", "lock", "--ce-source", "ce", "--out", "out"]
+        for options in (["--reclaim-ci", "--pending-ci"], ["--reclaim-ci", "--reclaim-path"],
+                        ["--fault", "wrong-reclaimed-jobs"]):
+            with self.subTest(options=options), patch("sys.argv", args + options), patch("sys.stderr", StringIO()) as err:
+                with self.assertRaises(SystemExit) as result:
+                    rename_local.main()
+                self.assertEqual(result.exception.code, 2)
+                self.assertIn("requires", err.getvalue())
