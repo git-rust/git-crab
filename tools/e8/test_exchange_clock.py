@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import signal
 import stat
 import subprocess
 import tempfile
@@ -26,24 +27,27 @@ class ExchangeClock(unittest.TestCase):
         self.source = self.directory / "input.json"
         self.journal = self.directory / "clock.jsonl"
 
-    def invoke(self, *args, attempt=ATTEMPT):
+    def invoke(self, *args, attempt=ATTEMPT, interrupt=False):
         env = {"PATH": os.defpath, "LC_ALL": "C", "E8_A": str(self.source)}
         if attempt is not None:
             env["E8_PAIR_ID"] = attempt
+        script = 'source tools/e8/exchange.sh && e8_clock_ms "$@"'
+        if interrupt:
+            script += ' && kill -TERM "$$"'
         return subprocess.run(
-            ["bash", "-c", 'source tools/e8/exchange.sh && e8_clock_ms "$@"', "exchange-clock", *args],
+            ["bash", "-c", script, "exchange-clock", *args],
             cwd=Path(__file__).resolve().parents[2], umask=0,
             env=env,
             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10,
         )
 
-    def sample(self, *args, attempt=ATTEMPT):
+    def sample(self, *args, attempt=ATTEMPT, interrupt=False):
         clock = time.CLOCK_BOOTTIME
         prefix = self.journal.read_bytes() if self.journal.exists() else b""
         before = time.clock_gettime_ns(clock)
-        result = self.invoke(*args, attempt=attempt)
+        result = self.invoke(*args, attempt=attempt, interrupt=interrupt)
         after = time.clock_gettime_ns(clock)
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.returncode, -signal.SIGTERM if interrupt else 0, result.stderr)
         self.assertRegex(result.stdout, r"^[0-9]+\n\Z")
         self.assertTrue(self.journal.is_file(), "clock.jsonl missing after successful sample")
         self.assertEqual(stat.S_IMODE(self.journal.stat().st_mode) & 0o077, 0)
@@ -96,6 +100,20 @@ class ExchangeClock(unittest.TestCase):
             with self.subTest(change=change):
                 self.source.write_text(json.dumps({"exchange": {"checkpoint": checkpoint | change}}))
                 self.reject(attempt=None)
+
+    def test_interrupted_measurement_resumes_from_saved_start(self):
+        start = self.sample("start", interrupt=True)
+        self.source.write_text(json.dumps({"exchange": {"checkpoint": {
+            "attempt": ATTEMPT, "fence_start_ms": start["ns"] // MS,
+        }}}))
+        self.reject("start", attempt=None)
+        time.sleep(0.010)
+        resumed = self.sample(attempt=None)
+        self.assertGreaterEqual(resumed["ns"] - start["ns"], 10 * MS)
+
+        _, _, samples = self.journal.read_bytes().partition(b"\n")
+        self.journal.write_bytes(samples)
+        self.reject(attempt=None)
 
     def test_missing_or_inconsistent_start_never_resets_the_window(self):
         self.reject()
