@@ -79,3 +79,39 @@ depend on the separate mandatory-success setting and remain outside
 this profile. Explicit job
 rules and legacy filters require separate cases from the
 [CE processable spec](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/spec/lib/gitlab/ci/config/entry/processable_spec.rb#L289-361).
+
+## Draft the ten F01 bindings
+
+Use the original unapproved scope and the exact report from the local
+run. Record its SHA-256 receipt independently before replay. Supply the
+matching E8 export, review log and F06 profile. The command below writes
+a separate draft directory and then verifies its bytes.
+
+```bash
+b=tests/compat/benchmark
+inputs=(
+  --scope "$SCOPE_DIR" --scope-receipt "$SCOPE_SHA256" --ce-source "$CE_CHECKOUT"
+  --reviews "$REVIEWS" --profile "$PROFILE" --profile-receipt "$PROFILE_SHA256"
+  --e8 "$E8_EXPORT" --source-sha "$SOURCE_SHA" --binary-sha256 "$BINARY_SHA256"
+  --capture "$OUT/mr-events.json" --receipt "$CAPTURE_SHA256" --out "$OUT/mr-draft"
+)
+python3 -B "$b/qa_mr_bindings.py" write "${inputs[@]}"
+python3 -B "$b/qa_mr_bindings.py" verify "${inputs[@]}"
+python3 -B scripts/compat.py run compat.benchmark.test_qa_mr_bindings --timeout 90
+```
+
+The [replay](qa_mr_bindings.py) rebuilds the inventory and the private Git
+history, including the first push and the update of every branch. It
+expects one fresh project with MR numbers starting at one. It checks both
+settings APIs and reconstructs SQL and ordered REST digests from the
+reported pipeline IDs and sources. Each opening must retain the initial
+push when present. Each update must survive restart unchanged. Reused
+pipeline IDs, unrecognized scheduler results, changed commits and
+missing readbacks block the draft.
+
+Exit 0 confirms reproducible bindings. Check the separate list of
+differences, including any missing MR pipeline with an observed YAML
+rejection. Exit 2 indicates invalid or incomplete evidence. The ten
+translations schedule seven steps on each of six legs. Their original
+RSpec definition and inclusion lines are kept separately. This does not
+execute the QA bundle, approve the scope or award behavioral credit.
