@@ -730,6 +730,40 @@ with HTTP 200. Only the local process compares response bytes across
 restart. The review package contains projections. All six paired legs
 remain blocked until both engines and the transfer cases run.
 
+## Manual job and pipeline retries (W07 and W07R)
+
+Use `--job-transitions` with `rest_local.py` and both `rest_tag_bindings.py`
+commands. Run
+`python3 -B scripts/compat.py run compat.benchmark.test_rest_job_transitions --timeout 90`
+for the offline checks. The [plan](rest_job_transitions.py) covers the
+`play`, `cancel` and `retry` POST routes on `/projects/:id/jobs/:job_id`
+and the retry POST on `/projects/:id/pipelines/:pipeline_id`.
+
+The [fixture](rest_attempt_fixture.py) pushes three revisions to a branch
+in a private project. Every pipeline starts with one manual job. No runner
+is registered and no script executes. The owner, Maintainer and Developer
+each cancel an untouched job, retry its pipeline, play the restored manual
+job, cancel it while pending and retry the job directly. Require three
+distinct attempts per pipeline. The two canceled attempts remain readable
+and only the last attempt is pending. Check the job actor separately when
+the pipeline retry clones an unplayed job.
+
+After each of the 64 POSTs, compare the full pipeline history with
+`include_retried=true`, its default latest view and a direct pipeline GET.
+Verify that a denied request, missing ID, repeated play, force cancellation
+on a pending job, retry of a superseded job and repeated pipeline retry
+leave the expected history intact. Compare the original job's identity,
+creation and cancellation times across further attempts.
+
+Read each attempt and pipeline by ID as all seven roles, including
+Reporter, Guest, outsider and anonymous callers. Repeat these 84 GETs
+after restart. Cross-check the project job list and Git refs before
+and after each read phase. Validate pending wait times against successive
+observations before comparing stable responses. Only projected results
+leave the run. A draft binding requires successful actions and matching
+readbacks. Preserve status, error body and actor differences on the
+affected selectors. All six paired legs remain unverified.
+
 ## Project resource groups and waiting jobs (W07 and W07R)
 
 Use `--resource-groups` with `rest_local.py` and both `rest_tag_bindings.py`
