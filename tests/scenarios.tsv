@@ -184,14 +184,14 @@ compat.benchmark.test_mail_effects	tests/compat/benchmark/test_mail_effects.py	p
 compat.benchmark.test_effects	tests/compat/benchmark/test_effects.py	pr	15	benchmark-effects	fixture	python	-	-
 compat.benchmark.contributor_commits	tests/compat/benchmark/contributor_commits.py	helper	0	benchmark-effects	fixture	python	compat.benchmark.contributor_hook	-
 compat.benchmark.test_contributor_commits	tests/compat/benchmark/test_contributor_commits.py	pr	19	benchmark-effects	fixture	python	-	-
-compat.benchmark.test_contributor_release	tests/compat/benchmark/test_contributor_release.py	pr	13	benchmark-effects	fixture	python	-	-
+compat.benchmark.test_contributor_release	tests/compat/benchmark/test_contributor_release.py	pr	17	benchmark-effects	fixture	python	-	-
 compat.benchmark.contributor_graphql	tests/compat/benchmark/contributor_graphql.py	helper	0	benchmark-effects	fixture	python	compat.benchmark.test_contributor_graphql	-
 compat.benchmark.test_contributor_graphql	tests/compat/benchmark/test_contributor_graphql.py	pr	9	benchmark-effects	fixture	python	-	-
 compat.benchmark.contributor_browser	tests/compat/benchmark/contributor_browser.py	helper	0	benchmark-effects	fixture	python	compat.benchmark.test_contributor_browser	-
 compat.benchmark.test_contributor_browser	tests/compat/benchmark/test_contributor_browser.py	pr	12	benchmark-effects	fixture	python	-	-
 compat.benchmark.contributor_access	tests/compat/benchmark/contributor_access.py	helper	0	benchmark-effects	fixture	python	compat.benchmark.contributor_hook	-
 compat.benchmark.contributor_artifacts	tests/compat/benchmark/contributor_artifacts.py	helper	0	benchmark-effects	fixture	python	compat.benchmark.contributor_hook	-
-compat.benchmark.test_contributor_artifacts	tests/compat/benchmark/test_contributor_artifacts.py	pr	15	benchmark-effects	fixture	python	-	-
+compat.benchmark.test_contributor_artifacts	tests/compat/benchmark/test_contributor_artifacts.py	pr	16	benchmark-effects	fixture	python	-	-
 compat.benchmark.contributor_ci	tests/compat/benchmark/contributor_ci.py	helper	0	benchmark-effects	fixture	python	compat.benchmark.contributor_hook	-
 compat.benchmark.contributor_oci	tests/compat/benchmark/contributor_oci.py	helper	0	benchmark-effects	fixture	python	compat.benchmark.contributor_hook	-
 compat.benchmark.test_contributor_ci	tests/compat/benchmark/test_contributor_ci.py	pr	13	benchmark-effects	fixture	python	-	-
@@ -218,7 +218,7 @@ compat.benchmark.reviews_local	tests/compat/benchmark/reviews_local.py	manual	1	
 compat.benchmark.test_reviews	tests/compat/benchmark/test_reviews.py	pr	14	benchmark-reviews	fixture	git,python	-	-
 compat.benchmark.contributor	tests/compat/benchmark/contributor.py	helper	0	benchmark-reviews	fixture	python	compat.benchmark.test_contributor	-
 compat.benchmark.contributor_local	tests/compat/benchmark/contributor_local.py	manual	1	benchmark-reviews	temp	local,ce-source,git,postgres,python	-	--binary <forge-server> --binary-sha256 <digest> --source-sha <commit> --ce-source <checkout> --out <new-file>
-compat.benchmark.test_contributor	tests/compat/benchmark/test_contributor.py	pr	24	benchmark-reviews	fixture	python	-	-
+compat.benchmark.test_contributor	tests/compat/benchmark/test_contributor.py	pr	26	benchmark-reviews	fixture	python	-	-
 compat.benchmark.contributor_publish	tests/compat/benchmark/contributor_publish.py	manual	1	benchmark-reviews	temp	local,ce-source,git,postgres,python	-	--binary <forge-server> --binary-sha256 <digest> --source-sha <commit> --ce-source <checkout> --out <new-file> --lfs
 compat.benchmark.test_ledger	tests/compat/benchmark/test_ledger.py	pr	8	benchmark-evidence	fixture	python	-	-
 compat.benchmark.shards	tests/compat/benchmark/shards.py	helper	0	benchmark-shards	fixture	python	compat.benchmark.test_shards	-

@@ -135,7 +135,8 @@ class Probe:
                 asset = dict(id=publication["link_id"], url=origin+expected, link_type="package")
                 c.fields(ledger.decode(body), asset, owner, "lost_release_asset")
                 if phase == "restarted":
-                    publish.validate_record(publication["merge_sha"], summary=publication, **detail)
+                    publish.validate_record(publication["merge_sha"], summary=publication, owner_id=job.owner_id,
+                                            **detail)
                     c.fields(detail["release"], dict(assets=dict(links=[asset])), owner, "retained_release_link")
                     for record in records:
                         record["merge_sha"] = publication["merge_sha"]

@@ -16,7 +16,7 @@ class Artifacts(unittest.TestCase):
     def setUp(self):
         self.payload = b"reviewed file"
         self.topic = "b"*40
-        self.job = SimpleNamespace(pid=42, job=7, pipeline=8, topic=self.topic, artifact=self.payload)
+        self.job = SimpleNamespace(pid=42, job=7, pipeline=8, topic=self.topic, artifact=self.payload, owner_id=12)
         self.archive = data.archive(self.payload)
         self.file = dict(filename="artifacts.zip", size=len(self.archive))
         self.zip = dict(**self.file, file_type="archive", file_format="zip")
@@ -30,14 +30,16 @@ class Artifacts(unittest.TestCase):
         self.link = dict(id=4, url=self.origin+"/api/v4"+publish.upload_path(42, publish.BINARY), link_type="package")
         self.merge = "d"*40
         self.publication = dict(sha256=ledger.digest(self.payload), link_id=4, environment_id=5,
-                                deployment_id=6, merge_sha=self.merge)
-        last = dict(id=6, ref=publish.TAG, sha=self.merge, status="success", deployable=None)
+                                deployment_id=6, deployment_iid=2, merge_sha=self.merge)
+        last = dict(id=6, iid=2, ref=publish.TAG, sha=self.merge, status="success", deployable=None,
+                    user=dict(id=12, username=c.NAMES[c.OWNER]))
         environment = dict(id=5, name=publish.ENVIRONMENT)
         self.records = {
             "repository/tags/r00": dict(name=publish.TAG, commit=dict(id=self.merge)),
             "releases/r00": dict(name=publish.RELEASE_NAME, tag_name=publish.TAG, commit=dict(id=self.merge),
+                                 author=dict(id=12),
                                  assets=dict(links=[dict(self.link)])),
-            "environments/5": dict(**environment, last_deployment=dict(last)),
+            "environments/5": dict(**environment, tier="testing", state="available", last_deployment=dict(last)),
             "deployments/6": dict(**last, environment=environment),
         }
         self.report = dict(steps=[], checked=[], control="none")
@@ -176,6 +178,14 @@ class Artifacts(unittest.TestCase):
         self.send = unrelated
         with self.assertRaises(ValueError):
             self.phases()
+
+    def test_consistent_actor_substitution_after_restart_still_breaks_ownership(self):
+        self.records["releases/r00"]["author"] = dict(id=13)
+        for row in (self.records["deployments/6"], self.records["environments/5"]["last_deployment"]):
+            row["user"] = dict(id=13, username=c.NAMES[c.OWNER])
+        with self.assertRaisesRegex(c.Handoff, "release_to_tag"):
+            self.phases()
+        self.assertEqual(self.report["checked"], ["member", "revoked"])
 
     def test_matching_bytes_do_not_pin_the_deployment_to_the_merge(self):
         for endpoint, key, field, step in (

@@ -116,10 +116,15 @@ PY
   download target must be one of the two owned URLs. The driver reads the
   fixed local path corresponding to that URL and compares the bytes. It never
   follows a server-provided URL or redirect.
-* W09 creates an environment and a manual deployment record referring to that
-  tag and commit. The environment's last deployment must have the same ID,
-  SHA and ref. The record must have no job. Each later clone must contain the
-  tag at the exact merge commit.
+* W09 creates an available environment in the testing tier. The deployment
+  POST must return a successful manual record for that environment, the
+  tag and the merge SHA. The record must identify the original owner and
+  have no job. Pin the deployment ID and its positive project-local IID.
+  At each checkpoint, including after access removal and restart, compare
+  both the deployment and the environment's last deployment with the write.
+  Substituting the developer on both reads fails even if their IDs, refs
+  and SHAs still agree. Each later clone must contain the tag at the exact
+  merge commit.
 * Immediately after role removal and again after restart the former Developer
   must be denied a package write and release read. The owner then rechecks both
   files and the full release graph. The negative control deliberately links
@@ -128,7 +133,7 @@ PY
 
 The publication extension records 50 additional REST operations in
 `publication.steps`, route keys in `publication.requested_routes` and per-slice
-digests in `publication.linked_sha256`. Two writes and eight detail reads
+digests in `publication.linked_sha256`. Four writes and eight detail reads
 must carry `binding: true`. For the single-attempt release conflict check,
 see the [local callback control](contributor_hook.md#observe-a-release-conflict).
 The base evidence stays separate. The
