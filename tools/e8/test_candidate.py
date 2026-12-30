@@ -138,6 +138,20 @@ class VerifiedAttempts(unittest.TestCase):
             with self.subTest(change=change), patch.dict(self.missing, change, clear=True), self.assertRaises(ValueError):
                 self.select()
 
+    def test_skipped_and_blocked_keep_their_state_and_require_an_explanation(self):
+        event = next(event for event, body in self.rows if body is self.missing)
+        others = [row for row in self.expected if row[0]["state"] != "missing"]
+        for state, field, value in (("skipped", "reason", "not scheduled"),
+                                    ("blocked", "reason", "service unavailable"), ("blocked", "stage", "boot")):
+            with self.subTest(state=state, field=field), patch.dict(event, state=state):
+                with patch.dict(self.missing, {field: value}, clear=True):
+                    expected = deepcopy((event, self.missing))
+                    self.assertCountEqual(self.select(), [*others, expected])
+                    self.assertEqual((event, self.missing), expected)
+                for body in ({"status": 200}, {field: ""}, {field: "  "}):
+                    with self.subTest(body=body), patch.dict(self.missing, body, clear=True), self.assertRaises(ValueError):
+                        self.select()
+
     def test_attempts_must_match_each_case_and_leg_exactly_once(self):
         a, b, issue = self.record["attempts"]
         for targets in ([], [a, b], [a, b, issue, a], [a, b, issue, dict(a, leg="C")],
