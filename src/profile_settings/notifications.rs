@@ -209,13 +209,16 @@ async fn scoped_sections(
     ).bind(actor).bind(i64::from(PER_PAGE)).bind(i64::from(current-1)*i64::from(PER_PAGE))
      .fetch_all(&app.db).await.map_err(internal)?;
     let projects: Vec<ScopedNotification> = sqlx::query_as(
-        "SELECT p.api_id AS id,p.display_name AS name,p.owner||'/'||p.name AS path,s.level,s.notification_email,
+        "SELECT p.api_id AS id,p.display_name AS name,p.owner||'/'||p.name AS path,
+           coalesce(s.level,'global') AS level,s.notification_email,
            (SELECT string_agg(ancestor.name,' / ' ORDER BY k.ordinality)
             FROM unnest(n.traversal_ids) WITH ORDINALITY k(id,ordinality)
             JOIN namespaces ancestor ON ancestor.id=k.id) AS namespace
-         FROM account_scoped_notification_settings s JOIN forge_visible_projects($1) p ON p.id=s.project_id
+         FROM forge_visible_projects($1) p
          JOIN namespaces n ON n.id=p.namespace_id
-         WHERE s.username=$1 ORDER BY lower(p.display_name),p.api_id",
+         LEFT JOIN account_scoped_notification_settings s ON s.username=$1 AND s.project_id=p.id
+         WHERE p.direct_level IS NOT NULL OR s.project_id IS NOT NULL
+         ORDER BY lower(p.display_name),p.api_id",
     ).bind(actor).fetch_all(&app.db).await.map_err(internal)?;
     let links = pagination::render(current, total_pages, |n| {
         format!("{NOTIFICATIONS}?page={n}")
