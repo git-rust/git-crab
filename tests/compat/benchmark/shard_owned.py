@@ -44,6 +44,45 @@ def budget(plan):
                 peak_workers=max(map(len, waves)), peak_slots=max(map(sum, counts)))
 
 
+def worker_bytes(run_id, job):
+    """Logical JSON bytes for one fixed offline worker, including its trailing newline."""
+    legs, steps, attempts = job["legs"], job["steps"], job["attempts"]
+    # Size just one pair with blank labels, one-digit attempts and fixed-width digests.
+    template = dict(job, legs=[""], steps=[""], attempts=1)
+    pin = "0"*64
+    envelope = shard_blocked.blocked(dict(job=template, run_id=run_id, run_sha256=pin,
+                                          schedule_sha256=pin, owner_sha256=pin))
+    pair = envelope["batch"]["records"]
+    envelope["batch"]["records"] = []
+    # Each record's encoded newline accounts for a comma except after the last record.
+    pair_bytes = sum(len(ledger.encode(row)) for row in pair)
+    combinations = len(legs)*len(steps)
+    # The validated leg and step tokens need no JSON escapes.
+    labels = len(steps)*sum(map(len, legs)) + len(legs)*sum(map(len, steps))
+    extra_digits, boundary = 0, 10
+    while boundary <= attempts:
+        extra_digits += attempts - boundary + 1
+        boundary *= 10
+    return (len(ledger.encode(envelope)) - 1 + pair_bytes*combinations*attempts
+            + len(pair)*(labels*attempts + combinations*extra_digits))
+
+
+def wave_demand(plan):
+    """Describe each sequential wave without exposing job identities or expanding trials."""
+    rows = []
+    for i, wave in enumerate(plan["waves"], 1):
+        rows.append(dict(wave=i, workers=len(wave), slots=sum(map(size, wave)),
+                         leg_attempts=sum(len(job["legs"])*job["attempts"] for job in wave),
+                         deadline_s=max(job["timeout_s"] for job in wave),
+                         worker_seconds=sum(job["timeout_s"] for job in wave),
+                         worker_bytes=sum(worker_bytes(plan["run_id"], job) for job in wave)))
+    return dict(wave_demand=rows, leg_attempts=sum(row["leg_attempts"] for row in rows),
+                peak_leg_attempts=max(row["leg_attempts"] for row in rows),
+                worker_seconds=sum(row["worker_seconds"] for row in rows),
+                worker_bytes=sum(row["worker_bytes"] for row in rows),
+                peak_wave_bytes=max(row["worker_bytes"] for row in rows))
+
+
 def launch(root, request, output):
     # No inherited environment, worker-supplied executable, input-derived argv or shell.
     command = [sys.executable, "-I", "-S", "-B", str(Path(shard_blocked.__file__).resolve())]
@@ -191,6 +230,7 @@ def main(argv=None):
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--out", type=Path)
     mode.add_argument("--budget-only", action="store_true", help="check the pinned schedule without starting workers")
+    mode.add_argument("--wave-demand", action="store_true", help="include per-wave demand in the offline estimate")
     parser.add_argument("--parallel", type=int, required=True)
     parser.add_argument("--schedule-sha256", required=True)
     args = parser.parse_args(argv)
@@ -200,9 +240,11 @@ def main(argv=None):
         profile = ingest.read(args.profile)
         scope = ledger.check_inventory(args.scope, profile)
         inputs = ingest.read(args.run), scope, profile, ingest.read(args.bindings)
-        if args.budget_only:
+        if args.budget_only or args.wave_demand:
             plan = watch.full_plan(*inputs, args.parallel, args.schedule_sha256)
             estimate = budget(plan)
+            if args.wave_demand:
+                estimate.update(wave_demand(plan))
             print(ledger.encode(dict(estimate, schedule_sha256=args.schedule_sha256, scope_approved=scope["approved"],
                                      executed=False, paired=False, release=False, behavioral_passes=0)).decode().strip())
             return 1 if estimate["excess"] else 0
