@@ -167,7 +167,7 @@ class Focus(Laboratory):
                 seen = set()
                 retained = []
                 for block in result["replay"]:
-                    self.assertTrue(set(block["requires"]) <= seen)
+                    self.assertSetEqual(set(block["requires"]) - seen, set())
                     seen.add(block["name"])
                     retained.extend(block["cases"])
                 self.assertIn(case, retained)
