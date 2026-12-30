@@ -1,7 +1,8 @@
 use super::{
-    GitAccount, Postgres, checked, header_value, request, request_bytes, request_response,
-    request_with_headers, serve_with_args, wait_for,
+    Api, GitAccount, Postgres, checked, header_value, request, request_bytes, request_response,
+    request_with_headers, serve, serve_with_args, wait_for,
 };
+use anyhow::Context;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -24,6 +25,104 @@ pub(super) fn get(base: &str, path: &str, account: &GitAccount) -> Value {
     let (status, body) = request(base, path, &["--header", &account.private]);
     assert_eq!(status, 200, "{path}: {body}");
     serde_json::from_str(&body).unwrap()
+}
+
+const TREE: &str = "/api/projects/alice/demo/repository/tree";
+const HISTORY: &str = "/api/projects/alice/demo/repository/commits";
+
+fn with_repository(
+    readme: bool,
+    check: impl FnOnce(Api<'_>, &Path) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let db = Postgres::start(root.path());
+    let (_app, base) = serve(db.forge(), root.path());
+    let owner = GitAccount::create(&db, root.path(), &base, "alice");
+    let api = Api::new(&base, &owner);
+    api.post(
+        "/api/v4/projects",
+        json!({"name":"demo","default_branch":"main","initialize_with_readme":readme}),
+    );
+    let repo = fs::read_dir(root.path().join("repos"))?
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<std::io::Result<Vec<_>>>()?
+        .into_iter()
+        .find(|path| path.extension().is_some_and(|ext| ext == "git"))
+        .context("missing bare project repository")?;
+    check(api, &repo)
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn repository_head_is_unborn() -> anyhow::Result<()> {
+    with_repository(false, |api, repo| {
+        let check_empty = || {
+            for suffix in ["", "?ref=HEAD"] {
+                assert_eq!(
+                    api.get(&format!("{TREE}{suffix}")),
+                    json!({"commit":null,"entries":[]})
+                );
+                assert_eq!(api.get(&format!("{HISTORY}{suffix}")), json!([]));
+            }
+        };
+        check_empty();
+        fs::write(
+            repo.join("HEAD"),
+            format!("ref: refs/heads/{}\n", "a".repeat(200)),
+        )?;
+        check_empty();
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn repository_head_resolves_existing_commit() -> anyhow::Result<()> {
+    with_repository(true, |api, repo| {
+        let head = super::transport::revision(api.user, repo, "HEAD");
+        for suffix in ["", "?ref=HEAD", "?ref=refs/heads/main"] {
+            let tree = api.get(&format!("{TREE}{suffix}"));
+            assert_eq!(tree["commit"], head);
+            assert_eq!(tree["entries"][0]["name"], "README.md");
+            assert_eq!(api.get(&format!("{HISTORY}{suffix}"))[0]["id"], head);
+        }
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn repository_head_does_not_replace_an_absent_ref() -> anyhow::Result<()> {
+    with_repository(true, |api, _| {
+        for path in [TREE, HISTORY] {
+            api.expect("GET", &format!("{path}?ref=refs/heads/absent"), None, 404);
+        }
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn repository_head_read_failure_and_retry() -> anyhow::Result<()> {
+    with_repository(true, |api, repo| {
+        let head = super::transport::revision(api.user, repo, "HEAD");
+        let object = repo.join("objects").join(&head[..2]).join(&head[2..]);
+        let saved = repo.join("saved-commit");
+        fs::rename(&object, &saved)?;
+        let failures = ["", "?ref=HEAD"].map(|suffix| {
+            [TREE, HISTORY].map(|path| api.send("GET", &format!("{path}{suffix}"), None))
+        });
+        fs::rename(saved, object)?;
+        for pair in failures {
+            assert_eq!(pair.each_ref().map(|(status, _)| *status), [500, 500]);
+            for (_, body) in pair {
+                assert!(body == "Internal error");
+            }
+        }
+        assert_eq!(api.get(TREE)["commit"], head);
+        assert_eq!(api.get(HISTORY)[0]["id"], head);
+        Ok(())
+    })
 }
 
 #[test]

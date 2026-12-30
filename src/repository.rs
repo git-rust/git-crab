@@ -29,6 +29,17 @@ pub struct Repo {
 mod arguments;
 use arguments::repository_args;
 
+#[derive(Debug)]
+struct HeadReadError(std::process::ExitStatus);
+
+impl std::fmt::Display for HeadReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Git could not resolve HEAD ({})", self.0)
+    }
+}
+
+impl std::error::Error for HeadReadError {}
+
 impl Repo {
     pub(crate) fn for_import(id: Uuid, path: std::path::PathBuf, owner: String) -> Self {
         Self {
@@ -307,13 +318,43 @@ impl Repo {
                 ));
             }
         };
-        let commit = self
-            .output(&["rev-parse", "--verify", "--end-of-options", &rev], 128)
+        let (status, commit) = self
+            .run(
+                git(),
+                &["rev-parse", "--verify", "--quiet", "--end-of-options", &rev],
+                128,
+            )
             .await?;
-        if commit.is_none() && requested.is_some_and(|r| r != "HEAD") {
+        if status.success() {
+            return Ok(Some(String::from_utf8_lossy(&commit).trim().to_owned()));
+        }
+        if requested.is_some_and(|r| r != "HEAD") {
             return Err(missing());
         }
-        Ok(commit.map(|bytes| String::from_utf8_lossy(&bytes).trim().to_owned()))
+        if status.code() == Some(1) && self.unborn_head().await? {
+            return Ok(None);
+        }
+        Err(internal(HeadReadError(status)))
+    }
+
+    async fn unborn_head(&self) -> WebResult<bool> {
+        let Some(target) = self
+            .output(&["symbolic-ref", "--quiet", "HEAD"], 4096)
+            .await?
+        else {
+            return Ok(false);
+        };
+        let branch = std::str::from_utf8(&target)
+            .map_err(internal)?
+            .trim_end_matches('\n');
+        if !branch.starts_with("refs/heads/") {
+            return Ok(false);
+        }
+        // A branch can exist even when its commit object cannot be read.
+        let (status, _) = self
+            .run(git(), &["show-ref", "--exists", branch], 128)
+            .await?;
+        Ok(status.code() == Some(2))
     }
 }
 
