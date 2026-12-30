@@ -503,6 +503,15 @@ post-checkpoint objects as absent. Recheck users, issue pages, direct and
 inherited access, commit history, file bytes and the fork. Only the
 target database identifier may change.
 
+For every shard sample and all six access phases, the owner lists groups and
+projects and opens each by its original ID. Match exactly four groups and
+four projects in each installation, independent of list order. Check names,
+paths, visibility, group parent IDs and project namespaces against the seeded
+graph. Resolve the owner's personal namespace separately from the user ID.
+The personal project must still be a finished fork of the private team
+project, and the source's fork list must contain exactly that project.
+Identical Git contents alone cannot establish these links.
+
 Write a different issue and branch in the restored installation. Restart
 it, then reopen the original separately. Each owner must see only its own
 branch and the expected issue title, even if both databases allocated the
@@ -521,8 +530,10 @@ replay cannot repeat the issue reads or recover individual timestamps.
 The private version 6 report binds six access observations to the two
 cluster identities. Its `source_isolation` record contains the two
 checks of the stopped source. It stores no credentials, account IDs or
-raw responses. Offline replay verifies the record against the source
-identity. It cannot authenticate the worker or prove separate physical disks.
+raw responses. The namespace ID contributes only to the alias digest.
+Offline replay verifies the record against the source identity. It cannot
+repeat the live graph reads, authenticate the worker or prove separate
+physical disks.
 
 Before creating either issue and branch, verify both the private project's
 direct and effective member lists. Read both lists again at every phase,

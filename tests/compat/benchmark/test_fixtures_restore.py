@@ -340,7 +340,13 @@ class Restore(unittest.TestCase):
         tenant = fixtures.Tenant(fixtures.Origin(lease, lambda: lease, "admin"), "candidate", graph,
                                  fixtures.ProvisionWindow(lambda: clock))
         tenant.ids["users"]["owner"] = 9
-        tenant.ids["projects"]["private"] = 10
+        tenant.ids["projects"] = dict(private=10, company=11, open=12, personal=13)
+        tenant.ids["groups"] = dict(root=21, empty=22, division=23, team=24)
+        tenant.ids["namespaces"] = dict(owner=31)
+        root = graph["groups"]["root"]["path"]
+        tenant.paths.update(root=root, empty=root+"/empty", division=root+"/division", team=root+"/division/team")
+        for alias, project in graph["projects"].items():
+            tenant.paths[alias] = tenant.paths[project["namespace"]] + "/" + alias
         tenant.tokens["owner"] = "owner"
         tenant.commits = ["a"*40]
         rows = [dict(id=i+101, iid=i+1, title=title, project_id=10, state="opened", author=dict(id=9),
@@ -350,6 +356,113 @@ class Restore(unittest.TestCase):
             tenant.issues()
         tenant.window = None
         return tenant, rows
+
+    def inventory(self, tenant):
+        paths, owner = tenant.paths, tenant.paths["owner"]
+        user = dict(id=31, name=owner, path=owner, full_path=owner, kind="user", parent_id=None)
+        groups = {}
+        for alias, ident, parent in (("root", 21, None), ("empty", 22, 21), ("division", 23, 21), ("team", 24, 23)):
+            leaf = paths[alias].split("/")[-1]
+            groups[alias] = dict(id=ident, name=leaf, path=leaf, full_path=paths[alias], parent_id=parent,
+                                 kind="group", visibility="public" if parent is None else "private")
+        projects = [
+            dict(id=ident, name=name, path=name, path_with_namespace=paths[name], visibility=level, namespace=namespace)
+            for ident, name, level, namespace in ((10, "private", "private", groups["team"]),
+                                                  (11, "company", "internal", groups["root"]),
+                                                  (12, "open", "public", groups["root"]),
+                                                  (13, "personal", "private", user))]
+        replies = {"/groups?per_page=100": deepcopy(list(reversed(groups.values()))),
+                   "/projects?per_page=100": deepcopy(projects[::-1]),
+                   "/projects/10/forks?per_page=100": [deepcopy(projects[-1])],
+                   "/namespaces/"+owner: user}
+        for kind, rows in (("groups", groups.values()), ("projects", projects)):
+            for row in rows:
+                replies[f"/{kind}/{row['id']}"] = deepcopy(row)
+        replies["/projects/13"].update(import_status="finished", forked_from_project=deepcopy(projects[0]))
+        return replies
+
+    def check_inventory(self, replies):
+        tenant, _ = self.seeded()
+        with patch.object(tenant, "request", side_effect=lambda role, method, path, **kw: replies[path]) as read:
+            restore.topology(tenant)
+        self.assertEqual({call.args for call in read.call_args_list}, {("owner", "GET", path) for path in replies})
+
+    def test_inventory_binds_personal_namespace_independently_of_the_user_id(self):
+        tenant, _ = self.seeded()
+        self.check_inventory(self.inventory(tenant))
+        for field, value in (("id", 9), ("kind", "group"), ("full_path", "other"), ("parent_id", 21)):
+            replies = self.inventory(tenant)
+            replies["/namespaces/"+tenant.paths["owner"]][field] = value
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                self.check_inventory(replies)
+
+    def test_sample_rejects_a_foreign_root_even_when_both_routes_and_ids_agree(self):
+        for seed, shard in ((36, 0), (35, 1)):
+            tenant, _ = self.seeded()
+            replies = self.inventory(tenant)
+            other = fixtures.plan(seed, "small", shard)["groups"]["root"]["path"]
+            for row in (replies["/groups/21"], replies["/groups?per_page=100"][-1]):
+                row.update(name=other, path=other, full_path=other)
+            with (self.subTest(seed=seed, shard=shard), patch.object(restore, "account_check"),
+                  patch.object(tenant, "request", side_effect=lambda role, method, path, **kw: replies[path]),
+                  patch.object(tenant, "readback") as readback, self.assertRaisesRegex(ValueError, "checkpoint group")):
+                restore.sample(tenant)
+            readback.assert_not_called()
+
+    def test_inventory_rejects_duplicate_missing_extra_and_mislabelled_rows(self):
+        tenant, _ = self.seeded()
+        for endpoint in ("/groups?per_page=100", "/projects?per_page=100"):
+            for op in ("duplicate", "missing", "extra", "renamed", "retyped"):
+                replies = self.inventory(tenant)
+                rows = replies[endpoint]
+                if op == "duplicate":
+                    rows[0] = rows[1]
+                elif op == "missing":
+                    rows.pop()
+                elif op == "extra":
+                    rows.append(dict(rows[-1], id=555))
+                elif op == "renamed":
+                    rows[-1]["name"] = "other"
+                else:
+                    rows[0]["id"] = float(rows[0]["id"])
+                with self.subTest(endpoint=endpoint, op=op), self.assertRaises(ValueError):
+                    self.check_inventory(replies)
+
+    def test_inventory_rejects_changed_namespace_edges_with_unchanged_full_paths(self):
+        tenant, _ = self.seeded()
+        for path, updates in (("/groups/24", dict(parent_id=22)), ("/groups/24", dict(parent_id=23.0)),
+                              ("/groups/23", dict(name="other")), ("/projects/11", dict(path="different")),
+                              ("/projects/10", dict(visibility="internal"))):
+            replies = self.inventory(tenant)
+            replies[path].update(updates)
+            with self.subTest(path=path, changes=updates), self.assertRaises(ValueError):
+                self.check_inventory(replies)
+        for changes in (dict(id=22), dict(kind="user"), dict(path="other"), dict(parent_id=21)):
+            replies = self.inventory(tenant)
+            replies["/projects/10"]["namespace"].update(changes)
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                self.check_inventory(replies)
+
+    def test_inventory_requires_exact_fork_in_both_directions(self):
+        tenant, _ = self.seeded()
+        forks = "/projects/10/forks?per_page=100"
+        for op in ("other", "pending", "detached", "extra", "reverse", "cycle"):
+            replies = self.inventory(tenant)
+            fork = replies["/projects/13"]
+            if op == "other":
+                fork["forked_from_project"]["id"] = 12
+            elif op == "pending":
+                fork["import_status"] = "started"
+            elif op == "detached":
+                del fork["forked_from_project"]
+            elif op == "extra":
+                replies[forks] *= 2
+            elif op == "reverse":
+                replies[forks][0]["id"] = 10
+            else:
+                replies["/projects/10"]["forked_from_project"] = fork
+            with self.subTest(op=op), self.assertRaises(ValueError):
+                self.check_inventory(replies)
 
     def write(self, original, rows, name, **edits):
         tenant = copy(original)
@@ -367,13 +480,16 @@ class Restore(unittest.TestCase):
         self.assertIsNone(tenant.window)
         return tenant, [marker, *reversed(rows)]
 
-    def observe_restart(self, tenant, rows, *, detail=None):
+    def observe_restart(self, tenant, rows, *, detail=None, inventory=None):
         lease = fixtures.Lease("restarted", 1, "owner", "db", "repos")
         tenant.origin = fixtures.Origin(lease, lambda: lease, "admin")
         marker = rows[0]
+        replies = self.inventory(tenant) if inventory is None else inventory
 
         def respond(origin, token, method, path, body):
             self.assertEqual((origin, token, method), ("restarted", "owner", "GET"))
+            if path in replies:
+                return 200, {}, replies[path]
             if "/issues?" in path:
                 start = (int(path.split("=")[-1])-1)*fixtures.PAGE
                 return 200, {}, rows[start:start+fixtures.PAGE]
@@ -399,10 +515,21 @@ class Restore(unittest.TestCase):
         restored = self.write(original, rows, restore.RESTORED)
         for tenant, issues in (restored, source):
             paths = self.observe_restart(tenant, issues)
+            for path in self.inventory(tenant):
+                self.assertIn(path, paths)
             self.assertIn(tenant.project+"/issues?per_page=20&page=3", paths)
             for row in issues:
                 self.assertIn(tenant.project+"/issues/"+str(row["iid"]), paths)
         self.assertEqual(before, (original.graph, original.ids, original.issue_records))
+
+    def test_restarts_reject_a_retargeted_fork_even_with_unchanged_issues(self):
+        original, rows = self.seeded()
+        for name in (restore.BRANCH, restore.RESTORED):
+            tenant, issues = self.write(original, rows, name)
+            replies = self.inventory(tenant)
+            replies["/projects/13"]["forked_from_project"]["id"] = 12
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "fork parent"):
+                self.observe_restart(tenant, issues, inventory=replies)
 
     def test_restart_rejects_changed_seed_or_marker_on_list_and_detail(self):
         original, rows = self.seeded()
