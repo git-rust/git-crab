@@ -21,6 +21,9 @@ def example(path, number=1, profile="ordinary", reason="", category="api"):
                 profile=profile, reason=reason, services=["postgresql"], scenario=profile)
 
 
+ACTIONS = {"GITHUB_ACTIONS": "true", "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "2", "GITHUB_SHA": "a" * 40}
+CE = "1d622aeef067af01274e9569ac3760c8c15c7e1d"
+
 ROWS = [
     example("a", 1), example("a", 2), example("b", category="browser"), example("c"),
     example("d", profile="smtp"), example("e", profile="webhooks"),
@@ -70,6 +73,51 @@ class Cli(unittest.TestCase):
 
     def documents(self):
         return [json.loads(path.read_text()) for path in sorted(self.output.glob("result-*.json"))]
+
+    def test_actions_run_and_report_bind_the_same_execution(self):
+        with patch.dict(os.environ, ACTIONS):
+            self.assertEqual(self.execute("--suite", "ordinary"), 0)
+            shard, = self.documents()
+            expected = dict(run_id="123", run_attempt="2", github_sha="a" * 40, reference=CE)
+            self.assertEqual(shard["run"], expected)
+            with patch("deploy.gitlab_e2e.report.report", self.report):
+                cli.main(["--mode", "report", "--output", str(self.root / "report"), "--inputs", str(self.output)])
+            self.assertEqual(self.report.call_args.kwargs["expected_run"], expected)
+
+    def test_actions_requires_valid_identity_and_disallows_local_override(self):
+        for key in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_SHA"):
+            with self.subTest(key=key), patch.dict(os.environ, ACTIONS), redirect_stderr(StringIO()):
+                del os.environ[key]
+                with self.assertRaises(SystemExit):
+                    self.execute("--suite", "ordinary")
+        with patch.dict(os.environ, ACTIONS), redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+            self.execute("--suite", "ordinary", "--local-run-id", "b" * 32)
+        self.assertFalse(self.output.exists())
+
+    def test_manual_shards_can_share_an_explicit_local_run_id(self):
+        self.assertEqual(self.execute("--suite", "ordinary", "--local-run-id", "b" * 32), 0)
+        self.assertEqual(self.documents()[0]["run"], dict(reference=CE, local_id="b" * 32))
+
+    def test_local_prebuilt_binary_has_one_unique_run_per_invocation_without_source_claim(self):
+        runs = []
+
+        def capture(catalog, selected, targets, inputs, output, **options):
+            receipts = [json.loads(p.read_bytes()) for p in inputs.glob("result-*.json")]
+            run = options["expected_run"]
+            self.assertGreater(len(receipts), 1)
+            self.assertTrue(all(r["run"] == run for r in receipts))
+            self.assertEqual(set(run), {"reference", "local_id"})
+            self.assertEqual(run["reference"], CE)
+            self.assertRegex(run["local_id"], r"^[a-f0-9]{32}$")
+            runs.append(run)
+            return 0
+
+        with patch("deploy.gitlab_e2e.report.report", capture), redirect_stdout(StringIO()), \
+                patch.dict(os.environ, ACTIONS | {"FORGE_BIN": "prebuilt"}):
+            for i in range(2):
+                self.assertEqual(cli.main(["--target", "both", "--suite", "ordinary", "--root", str(self.root),
+                                           "--output", str(self.root / f"report{i}")]), 0)
+        self.assertNotEqual(*runs)
 
     def test_matrix_has_separate_profiles_and_no_empty_shards(self):
         out = StringIO()

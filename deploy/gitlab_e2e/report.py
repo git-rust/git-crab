@@ -5,11 +5,14 @@ from html import escape
 import json
 import math
 from pathlib import Path
+import re
 from xml.etree import ElementTree as ET
 
 if __package__:
+    from .refresh_catalog import PIN
     from .runner import REASONS as RSPEC_REASONS
 else:
+    from refresh_catalog import PIN
     from runner import REASONS as RSPEC_REASONS
 
 
@@ -30,6 +33,17 @@ REASONS = {
 FIELDS = ("id", "title", "path", "category", "profile", "services", "scenario", "reason")
 
 
+def valid_run(run):
+    if (type(run) is not dict or run.get("reference") != PIN
+            or not all(isinstance(value, str) for value in run.values())):
+        return False
+    if run.keys() == {"reference", "local_id"}:
+        return bool(re.fullmatch("[0-9a-f]{32}", run["local_id"]))
+    return (run.keys() == {"reference", "run_id", "run_attempt", "github_sha"}
+            and all(re.fullmatch("[1-9][0-9]{0,19}", run[k]) for k in ("run_id", "run_attempt"))
+            and bool(re.fullmatch("[0-9a-f]{40}", run["github_sha"])))
+
+
 def validate_record(record: dict, case: dict, target: str | None = None) -> None:
     if type(record) is not dict or record.keys() != {"id", "status", "started", "duration", "stage", "reason"}:
         raise ValueError("invalid result fields")
@@ -43,6 +57,7 @@ def validate_record(record: dict, case: dict, target: str | None = None) -> None
             or (reason == "browser_session" and (status, stage) != ("setup_error", "browser"))
             or (case["reason"] and status not in ("blocked", "not_run", "setup_error"))
             or (status in ("passed", "failed") and not started)
+            or (status == "failed" and stage not in ("rspec", "example"))
             or (status in ("blocked", "not_run") and started)):
         raise ValueError("invalid result")
     if storage_blocked or reason == "missing_secondary_storage":
@@ -63,7 +78,7 @@ def unique_keys(pairs):
     return result
 
 
-def collect(inputs, cases, selected, targets, seed, browser, retry_failed, problems):
+def collect(inputs, cases, selected, targets, seed, browser, retry_failed, problems, expected_run):
     seen = {}
     for path in sorted(inputs.rglob("result-*.json")):
         try:
@@ -71,7 +86,8 @@ def collect(inputs, cases, selected, targets, seed, browser, retry_failed, probl
                 raise ValueError
             shard = json.loads(path.read_bytes(), object_pairs_hook=unique_keys)
             if (not isinstance(shard, dict)
-                    or shard.keys() - {"problems"} != {"target", "seed", "browser", "attempt", "records"}
+                    or shard.keys() - {"problems"} != {"target", "seed", "browser", "attempt", "records", "run"}
+                    or not valid_run(shard["run"])
                     or shard["target"] not in targets or type(shard["seed"]) is not int or shard["seed"] != seed
                     or shard["browser"] != browser or type(shard["attempt"]) is not int
                     or shard["attempt"] not in ((1, 2) if retry_failed else (1,))
@@ -83,10 +99,15 @@ def collect(inputs, cases, selected, targets, seed, browser, retry_failed, probl
                         or any(code not in ("cleanup_failed", "teardown_timeout") for code in codes)
                         or len(codes) != len(set(codes))):
                     raise ValueError
-                problems.update(codes)
         except (ValueError, RecursionError, OSError):
             problems["invalid_shard"] += 1
             continue
+        if expected_run is None:
+            expected_run = shard["run"]
+        elif shard["run"] != expected_run:
+            problems["run_mismatch"] += 1
+            continue
+        problems.update(shard.get("problems", []))
         for record in shard["records"]:
             key = record.get("id") if isinstance(record, dict) else None
             if not isinstance(key, str) or key not in selected:
@@ -103,7 +124,7 @@ def collect(inputs, cases, selected, targets, seed, browser, retry_failed, probl
             except ValueError:
                 seen[slot] = None
                 problems["invalid_record"] += 1
-    return seen
+    return seen, expected_run
 
 
 def attempts(seen, target, key, selected, targets, retry_failed, problems):
@@ -314,11 +335,19 @@ def junit(data):
             suite.set("tests", str(len(suite)))
             for attr, tag in (("failures", "failure"), ("errors", "error"), ("skipped", "skipped")):
                 suite.set(attr, str(len(suite.findall("testcase/" + tag))))
+    problems = data["problems"]
+    if problems:
+        collection = ET.SubElement(root, "testsuite", name="collection", tests="0", time="0",
+                                   failures="0", skipped="0", errors=str(sum(problems.values())))
+        ET.SubElement(collection, "system-err").text = "\n".join(f"{key} {count}" for key, count in sorted(problems.items()))
+    for attr in ("tests", "errors", "failures", "skipped"):
+        root.set(attr, str(sum(int(suite.get(attr)) for suite in root)))
+    root.set("time", str(math.fsum(float(suite.get("time")) for suite in root)))
     return ET.ElementTree(root)
 
 
 def report(catalog: list[dict], selected: list[str], targets: list[str], inputs: Path, output: Path, *,
-           seed: int, browser: str, retry_failed: bool = False) -> int:
+           seed: int, browser: str, retry_failed: bool = False, expected_run: dict | None = None) -> int:
     """Return 0 for complete success, 1 for real failures, 2 for incomplete or invalid evidence."""
     reference = json.loads(FIXTURE.read_bytes())
     if any(not isinstance(row, dict) or not row.keys() >= set(FIELDS)
@@ -330,7 +359,8 @@ def report(catalog: list[dict], selected: list[str], targets: list[str], inputs:
     digest = hashlib.sha256(("\n".join(sorted(cases)) + "\n").encode()).hexdigest()
     if (len(cases) != len(catalog) or len(cases) != reference["counts"]["declared"]
             or digest != reference["declaration_ids_sha256"] or type(seed) is not int
-            or browser not in ("chrome", "firefox") or type(retry_failed) is not bool):
+            or browser not in ("chrome", "firefox") or type(retry_failed) is not bool
+            or (expected_run is not None and not valid_run(expected_run))):
         return 2
     problems = Counter()
     chosen = set(selected) & cases.keys()
@@ -339,7 +369,7 @@ def report(catalog: list[dict], selected: list[str], targets: list[str], inputs:
     if not targets or len(set(targets)) != len(targets) or not set(targets) <= set(TARGETS):
         problems["invalid_targets"] += 1
         targets = []
-    seen = collect(inputs, cases, chosen, targets, seed, browser, retry_failed, problems)
+    seen, run = collect(inputs, cases, chosen, targets, seed, browser, retry_failed, problems, expected_run)
     rows = []
     for key, row in cases.items():
         row["selected"] = key in chosen
@@ -359,7 +389,7 @@ def report(catalog: list[dict], selected: list[str], targets: list[str], inputs:
     comparisons = Counter(r["comparison"] for r in selected_rows)
     statuses = {record["status"] for r in selected_rows for target in targets for record in r[target]}
     code = 2 if problems or statuses - {"passed", "failed"} else int("failed" in statuses)
-    data = dict(seed=seed, browser=browser, targets=targets, selected=len(chosen), cases=rows, totals=totals,
+    data = dict(run=run, seed=seed, browser=browser, targets=targets, selected=len(chosen), cases=rows, totals=totals,
                 comparisons=comparisons, flaky=sum(bool(r["flaky"]) for r in rows), problems=problems, exit=code)
     write_reports(output, data)
     return code

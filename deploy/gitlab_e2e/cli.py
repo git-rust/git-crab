@@ -9,8 +9,10 @@ import subprocess
 import sys
 import tempfile
 import traceback
+from uuid import uuid4
 
-from .report import validate_record
+from .refresh_catalog import PIN
+from .report import valid_run, validate_record
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -166,6 +168,22 @@ def pull_images(target, profile, cases, browser, pulled):
     return True
 
 
+def run_identity(parser, args):
+    actions = os.getenv("GITHUB_ACTIONS") == "true"
+    if args.local_run_id is not None and (actions or args.mode != "run"):
+        parser.error("--local-run-id is only available for manual shards outside GitHub Actions")
+    if actions and args.mode != "local":
+        run = dict(reference=PIN, run_id=os.getenv("GITHUB_RUN_ID"),
+                   run_attempt=os.getenv("GITHUB_RUN_ATTEMPT"), github_sha=os.getenv("GITHUB_SHA"))
+    elif args.mode == "report":
+        return None  # Offline replay must derive one consistent identity from the receipts.
+    else:
+        run = dict(reference=PIN, local_id=uuid4().hex if args.local_run_id is None else args.local_run_id)
+    if not valid_run(run):
+        parser.error("invalid or missing run identity")
+    return run
+
+
 def run_shard(args, root, output, target, number, profile, cases, pulled):
     code = 0
     if needs_lab(target, profile) and root and root.is_dir():
@@ -174,7 +192,7 @@ def run_shard(args, root, output, target, number, profile, cases, pulled):
     for index in range(1, 3 if args.retry_failed else 2):
         problems = []
         records = attempt(root, target, profile, cases, args, problems)
-        shard = dict(target=target, seed=args.seed, browser=args.browser, attempt=index, records=records)
+        shard = dict(run=args.run, target=target, seed=args.seed, browser=args.browser, attempt=index, records=records)
         if problems:
             shard["problems"] = sorted(set(problems))
         with (output / f"result-{target}-{number}-{index}.json").open("x") as handle:
@@ -211,6 +229,7 @@ def main(argv=None):
     parser.add_argument("--timeout", type=int, default=3600, help="seconds per scenario attempt")
     parser.add_argument("--shard-count", type=int, default=1, help="ordinary shards, from 1 to 96")
     parser.add_argument("--shard", type=int)
+    parser.add_argument("--local-run-id", help="shared 32-character lowercase hex ID for manual --mode run shards")
     parser.add_argument("--retry-failed", action="store_true")
     parser.add_argument("--setup-failed", action="store_true")
     parser.add_argument("--root", type=Path, help="prepared private QA directory")
@@ -230,6 +249,8 @@ def main(argv=None):
     targets = ["gitcrab", "gitlab"] if args.target == "both" else [args.target]
     shards = partition(chosen, args.shard_count)
     if args.mode == "plan":
+        if args.local_run_id is not None:
+            parser.error("--local-run-id requires --mode run")
         jobs = [dict(target=target, shard=i, profile=profile, services=",".join(services(cases)))
                 for i, (profile, cases) in enumerate(shards, 1) for target in targets]
         priority = {"smtp": 0, "webhooks": 1, "ordinary": 2, "blocked": 4}
@@ -247,6 +268,7 @@ def main(argv=None):
         parser.error("--output is required")
     if args.mode == "report" and not args.inputs:
         parser.error("--inputs is required")
+    args.run = run_identity(parser, args)
     output = args.output or Path(tempfile.mkdtemp(prefix="gitlab-e2e-report-"))
     if args.inputs and args.inputs.resolve() == output.resolve():
         parser.error("keep report inputs and outputs separate")
@@ -261,7 +283,7 @@ def main(argv=None):
         return run_shard(args, None if args.setup_failed else root, output, args.target,
                          args.shard, *shards[args.shard - 1], pulled)
     selected = [r["id"] for r in chosen]
-    options = dict(seed=args.seed, browser=args.browser, retry_failed=args.retry_failed)
+    options = dict(seed=args.seed, browser=args.browser, retry_failed=args.retry_failed, expected_run=args.run)
     if args.mode == "report":
         return report(rows, selected, targets, args.inputs, output, **options)
 

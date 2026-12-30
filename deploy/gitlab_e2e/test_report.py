@@ -13,6 +13,9 @@ else:
 
 PIN = Path(__file__).resolve().parents[2] / "tests/fixtures/ce-19.6.2/ce-19.6.2-contract-ids.json"
 IDS = json.loads(PIN.read_bytes())["qa"]
+CE = "1d622aeef067af01274e9569ac3760c8c15c7e1d"
+CI_RUN = dict(reference=CE, run_id="123", run_attempt="2", github_sha="a" * 40)
+LOCAL_RUN = dict(reference=CE, local_id="b" * 32)
 
 
 def result(key, status="passed", **override):
@@ -35,18 +38,78 @@ class Report(unittest.TestCase):
         file = self.inputs / name / "result-1.json"
         file.parent.mkdir()
         file.write_text(json.dumps(dict(target="gitcrab", browser="chrome", seed=20261,
-                                        attempt=1, records=records) | change))
+                                        attempt=1, run=CI_RUN, records=records) | change))
         return file
 
-    def render(self, code, selected=IDS, targets=("gitcrab",), retry=False):
+    def render(self, code, selected=IDS, targets=("gitcrab",), retry=False, **options):
         self.out = self.root / f"report-{len(list(self.root.iterdir()))}"
         self.assertEqual(report(self.catalog, selected, list(targets), self.inputs, self.out,
-                                seed=20261, browser="chrome", retry_failed=retry), code)
+                                seed=20261, browser="chrome", retry_failed=retry, **options), code)
         self.assertEqual({p.name for p in self.out.iterdir()},
                          {"report.md", "summary.md", "report.json", "report.html", "junit.xml"})
         data = json.loads((self.out / "report.json").read_bytes())
         self.assertEqual([r["id"] for r in data["cases"]], IDS)
         return data
+
+    def test_replay_requires_a_single_run_and_reference(self):
+        self.shard("a", [result(IDS[0])], run=CI_RUN)
+        for i, run in enumerate((CI_RUN, CI_RUN | {"run_id": "124"}, CI_RUN | {"run_attempt": "3"},
+                                 CI_RUN | {"github_sha": "b" * 40}, LOCAL_RUN)):
+            with self.subTest(run=run):
+                other = self.shard(str(i + 1), [result(IDS[0])], target="gitlab", run=run)
+                data = self.render(0 if run == CI_RUN else 2, IDS[:1], ("gitlab", "gitcrab"))
+                if run == CI_RUN:
+                    self.assertEqual(data["run"], CI_RUN)
+                    self.assertEqual(data["comparisons"], {"both_passed": 1})
+                else:
+                    self.assertEqual(data["problems"]["run_mismatch"], 1)
+                    self.assertEqual(data["comparisons"], {"infrastructure": 1})
+                other.unlink()
+        data = self.render(2, IDS[:1], expected_run=CI_RUN | {"run_attempt": "1"})
+        self.assertEqual(data["totals"]["gitcrab"]["first"]["started"], 0)
+
+    def test_local_retries_must_match_first_attempt(self):
+        self.shard("first", [result(IDS[0], "failed")], run=LOCAL_RUN)
+        self.shard("retry", [result(IDS[0])], run=LOCAL_RUN | {"local_id": "c" * 32}, attempt=2)
+        data = self.render(2, IDS[:1], retry=True, expected_run=LOCAL_RUN)
+        self.assertEqual(data["flaky"], 0)
+        self.assertEqual(data["problems"], {"run_mismatch": 1, "missing_retry": 1})
+
+    def test_missing_and_invalid_run_are_rejected_without_echoing_input(self):
+        bad = (None, {}, LOCAL_RUN | {"local_id": "sensitive"}, CI_RUN | {"run_id": 123},
+               CI_RUN | {"reference": "a" * 40}, CI_RUN | {"run_attempt": "0"},
+               CI_RUN | {"github_sha": "ABC"}, CI_RUN | {"extra": "sensitive"})
+        for i, run in enumerate(bad):
+            with self.subTest(run=run):
+                file = self.shard(str(i), [result(IDS[0])], run=run)
+                if run is None:
+                    shard = json.loads(file.read_bytes())
+                    del shard["run"]
+                    file.write_text(json.dumps(shard))
+                data = self.render(2, IDS[:1])
+                self.assertEqual(data["totals"]["gitcrab"]["first"]["started"], 0)
+                self.assertNotIn("sensitive", json.dumps(data))
+                file.unlink()
+
+    def test_stage_prevents_attributing_setup_to_a_server(self):
+        for stage in ("setup", "dependencies", "runner", "plan", "scenario", "browser", "teardown", "collect"):
+            with self.subTest(stage=stage), self.assertRaises(ValueError):
+                validate_record(result(IDS[0], "failed", reason="exception", stage=stage), self.catalog[0])
+        self.shard("ce", [result(IDS[0])], target="gitlab")
+        self.shard("gc", [result(IDS[0], "failed", stage="example", reason="network_error")])
+        data = self.render(1, IDS[:1], ("gitlab", "gitcrab"))
+        self.assertEqual(data["comparisons"], {"gitcrab_failed": 1})
+
+    def test_junit_collection_errors_do_not_create_extra_examples(self):
+        self.shard("ok", [result(IDS[0])], problems=["cleanup_failed", "teardown_timeout"])
+        self.render(2, IDS[:1])
+        root = ET.parse(self.out / "junit.xml").getroot()
+        self.assertEqual((root.get("tests"), root.get("errors"), root.get("failures")), ("1", "2", "0"))
+        self.assertEqual(len(root.findall(".//testcase")), 1)
+        suite = root.find("./testsuite[@name='collection']")
+        self.assertEqual((suite.get("tests"), suite.get("errors")), ("0", "2"))
+        self.assertIn("cleanup_failed", suite.findtext("system-err"))
+        self.assertIn("teardown_timeout", suite.findtext("system-err"))
 
     def test_preflight_codes_belong_only_to_setup_errors(self):
         for stage, reason in (("dependencies", "bundle_unavailable"),
