@@ -45,8 +45,6 @@ class Forward:
         self.ci = self.out/"ci"
         for name in ("files", "metadata", "queues"):
             (self.ci/name).mkdir(parents=True)
-        for name in ("ready", "names", "retry", "retry.raw", "schedule", "schedule.raw"):
-            (self.ci/"queues"/name).write_bytes(b"")
         self.rows, traces, files = pipelines()
         state = self.raw["rounds"]["A"]["state"]["ce"]
         self.manifest = {k: state[k] for k in ("origin", "projects", "pipelines", "marker", "work_item", "events")}
@@ -90,25 +88,64 @@ class Forward:
                                  pipelines=22, new_pipelines=22, jobs=44, artifacts=66, skipped_metadata=22,
                                  archived_traces=22, unarchived_traces=22)),
                              target=target)
-        self.receipts["queue.json"] = dict(unarchived=22, scheduled=22, classes=dict(archive_trace=22))
+        self.ready, self.retries = [], []
+        self.classes = dict(archive_trace=22)
         self.schedule = [{"class": "Ci::ArchiveTraceWorker", "args": [j["id"]], "jid": f"worker{j['id']}"}
                          for j in jobs if j["pending"]]
         self.queue()
         self.source(lines(self.rows))
         self.write()
 
-    def queue(self):
-        raw = b"".join(ledger.encode(job) + b"1900000000.125\n" for job in self.schedule)
+    def queue(self, retry_scores=None):
         q = self.ci/"queues"
-        (q/"schedule.raw").write_bytes(raw)
-        (q/"schedule").write_bytes(lines(dict(job=j, due=1900000000.125) for j in self.schedule))
-        (q/"retry.raw").write_bytes(b"\n")
-        fence = ("ready 0\npending_authz_events 0\nretry 0\n" + ledger.digest(bytes([10])) + "  -\n"
-                 + f"schedule {len(self.schedule)}\n{ledger.digest(raw)}  -\n").encode()
+        (q/"names").write_bytes(b"default\nmailers\n")
+        (q/"ready").write_bytes(lines(self.ready))
+        counts = dict(ready=len(self.ready), pending_authz_events=0, retry=len(self.retries), schedule=len(self.schedule))
+        fence = f"ready {len(self.ready)}\n"
+        if self.ready:
+            counts["idle_authz_poller"] = len(self.ready)
+            fence += f"idle_authz_poller {len(self.ready)}\n"
+        fence += "pending_authz_events 0\n"
+        for key, jobs in (("retry", self.retries), ("schedule", self.schedule)):
+            scores = retry_scores if key == "retry" and retry_scores else [1900000000.125+i for i in range(len(jobs))]
+            records = [dict(job=job, due=due) for job, due in zip(jobs, scores, strict=True)]
+            raw = b"".join(ledger.encode(item["job"]) + ledger.encode(item["due"]) for item in records) or b"\n"
+            (q/(key+".raw")).write_bytes(raw)
+            (q/key).write_bytes(lines(records))
+            fence += f"{key} {len(jobs)}\n{ledger.digest(raw)}  -\n"
+        fence = fence.encode()
         (self.checkpoint/"fence/queues").write_bytes(fence)
         pin = self.raw["exchange"]["checkpoint"]
-        pin["ce"] = dict(ready=0, pending_authz_events=0, retry=0, schedule=len(self.schedule))
+        pin["ce"] = counts
         pin["sha256"]["fence/queues"] = ledger.digest(fence)
+        self.receipts["queue.json"] = dict(ready=len(self.ready), mail_retries_held=len(self.retries),
+                                           scheduled=len(self.schedule), classes=self.classes.copy(), unarchived=22,
+                                           unique_ids=len(self.ready)+len(self.retries)+len(self.schedule))
+
+    def mixed(self):
+        self.raw["rounds"]["A"]["state"]["ce"]["git"] = dict(main="d"*40)
+        self.ready = [{"queue": "default", "class": "Authz::ProjectAuthorizations::RefreshWorker",
+                       "jid": f"poll-{i}", "args": [1]} for i in range(2)]
+        self.retries = [{"class": "ActiveJob::QueueAdapters::SidekiqAdapter::JobWrapper", "jid": f"mail-{i}",
+                         "args": [dict(job_class="ActionMailer::MailDeliveryJob", arguments=["private-fixture"])]}
+                        for i in range(2)]
+        for kind, args in (
+            ("Ci::StuckBuilds::DropScheduledWorker", []),
+            ("UpdateHighestRoleWorker", [2]),
+            ("TodosDestroyer::EntityLeaveWorker", [2, 11, "Project"]),
+            ("ReactiveCaching::LowUrgencyWorker", ["Ci::ListConfigVariablesService", "11-2", "d"*40, "refs/heads/main"]),
+            ("ReactiveCaching::LowUrgencyWorker", ["Ci::PipelineCreation::FindPipelineInputsService",
+                                                   "5|1|web|main", self.rows[0]["sha"]]),
+        ):
+            self.schedule.append({"queue": "default", "class": kind, "jid": f"other-{len(self.schedule)}",
+                                  "args": args})
+        self.classes.update(ce_maintenance=1, check_grants=1, ce_todo_cleanup=1, ci_preview_cache=2)
+        self.reseal()
+
+    def reseal(self, retry_scores=None):
+        self.queue(retry_scores)
+        self.source(lines(self.rows))
+        self.write()
 
     def source(self, data):
         (self.ci/"pipelines").write_bytes(data)
@@ -164,6 +201,173 @@ class Links(unittest.TestCase):
         self.assertIs(result["release"], False)
         self.assertNotIn("private-", str(result))
         self.assertNotIn("a"*40, str(result))
+
+    def test_ready_retries_and_all_schedule_classes_without_dispatch(self):
+        self.f.mixed()
+        code, result = self.f.run()
+        self.assertEqual(code, 0)
+        self.assertEqual(result["ci_queues"], dict(
+            ready=2, mail_retries_held=2, scheduled=27, unarchived=22, unique_ids=31, execution_verified=False,
+            classes=dict(archive_trace=22, ce_maintenance=1, check_grants=1, ce_todo_cleanup=1, ci_preview_cache=2)))
+        self.assertEqual(result["behavioral_passes"], 0)
+        self.assertIs(result["conversion_verified"], False)
+        for value in ("private-fixture", "poll-0", "mail-0", "11-2", "5|1|web|main", "d"*40):
+            self.assertNotIn(value, str(result))
+
+    def test_queue_identities_are_unique_across_ready_retry_and_schedule(self):
+        self.f.mixed()
+        for jid in ("", True, self.f.ready[0]["jid"], self.f.schedule[0]["jid"], self.f.retries[1]["jid"]):
+            self.f.retries[0]["jid"] = jid
+            self.f.reseal()
+            self.reject()
+
+    def test_only_two_idle_default_pollers_can_remain_ready(self):
+        self.f.mixed()
+        job = self.f.ready[0]
+        for key, value in (("args", [True]), ("queue", "other"), ("class", "UpdateHighestRoleWorker")):
+            original, job[key] = job[key], value
+            self.f.reseal()
+            self.reject()
+            job[key] = original
+        self.f.ready.append(dict(job, jid="third"))
+        self.f.reseal()
+        self.reject()
+
+    def test_only_held_mail_deliveries_can_retry(self):
+        self.f.mixed()
+        job = self.f.retries[0]
+        for key, value in (("class", "OtherWorker"), ("args", []), ("args", [dict(job_class="OtherJob")]),
+                           ("args", job["args"] + [None])):
+            original, job[key] = job[key], value
+            self.f.reseal()
+            self.reject()
+            job[key] = original
+
+    def test_retry_payload_and_timestamp_must_match_the_raw_fenced_queue(self):
+        self.f.mixed()
+        for key in ("retry.raw", "retry"):
+            path = self.f.ci/"queues"/key
+            data = path.read_bytes()
+            for old, new in ((b"mail-1", b"other"), (b".125", b".25"), (b"private-fixture", b"changed")):
+                path.write_bytes(data.replace(old, new))
+                self.f.seal()
+                self.reject()
+            path.write_bytes(data)
+
+    def test_rehashing_raw_and_normalized_retries_cannot_replace_the_fence(self):
+        self.f.mixed()
+        for key in ("retry.raw", "retry"):
+            path = self.f.ci/"queues"/key
+            path.write_bytes(path.read_bytes().replace(b"mail-1", b"other"))
+        self.f.seal()
+        self.reject()
+
+    def test_queue_names_are_sorted_unique_and_include_the_ready_queue(self):
+        self.f.mixed()
+        for data in (b"mailers\n", b"default\ndefault\n", b"mailers\ndefault\n", b"default\nother queue\n", b""):
+            (self.f.ci/"queues/names").write_bytes(data)
+            self.f.seal()
+            self.reject()
+
+    def test_all_fence_counts_and_all_reported_classes_are_recomputed(self):
+        self.f.mixed()
+        summary = self.f.receipts["queue.json"]
+        counts = self.f.raw["exchange"]["checkpoint"]["ce"]
+        for group in (counts, summary, summary["classes"]):
+            for key in group.keys() - {"classes"}:
+                group[key] += 1
+                self.f.e8.write_bytes(ledger.encode(self.f.raw))
+                self.f.write()
+                self.reject()
+                group[key] -= 1
+
+    def test_type_confusion_and_unknown_workers_do_not_inherit_an_existing_disposition(self):
+        self.f.mixed()
+        for key, value in (("args", [405, 406]), ("args", [405.0]), ("class", "AnotherWorker")):
+            job = self.f.schedule[0]
+            original, job[key] = job[key], value
+            self.f.reseal()
+            self.reject()
+            job[key] = original
+
+    def test_preview_cache_must_match_the_project_actor_revision_and_ref_together(self):
+        self.f.mixed()
+        for index, pos, value in ((-1, 1, "5|2|web|main"), (-1, 2, "d"*40), (-2, 1, "11-3"),
+                                  (-2, 2, self.f.rows[0]["sha"]), (-2, 3, "other")):
+            args = self.f.schedule[index]["args"]
+            original, args[pos] = args[pos], value
+            self.f.reseal()
+            self.reject()
+            args[pos] = original
+        self.f.schedule[-1]["queue"] = "other"
+        self.f.reseal()
+        self.reject()
+
+    def test_git_preview_requires_the_frozen_main_revision(self):
+        self.f.mixed()
+        del self.f.raw["rounds"]["A"]["state"]["ce"]["git"]
+        self.f.reseal()
+        self.reject()
+
+    def test_queued_grant_refresh_must_name_one_exported_user(self):
+        self.f.mixed()
+        grant = self.f.schedule[-4]
+        grant["class"] = "AuthorizedProjectUpdate::UserRefreshFromReplicaWorker"
+        grant["args"] = [4]
+        self.f.reseal()
+        self.assertEqual(self.f.run()[0], 0)
+        for args in ([999], [True], [1, 2], []):
+            grant["args"] = args
+            self.f.reseal()
+            self.reject()
+
+    def test_dropped_ci_references_do_not_count_as_maintenance(self):
+        self.f.mixed()
+        maintenance = self.f.schedule[-5]
+        for worker, args, other in (
+            ("Ci::DailyBuildGroupReportResultsWorker", [self.f.rows[-1]["id"]], [405]),
+            ("Ci::JobToken::LogAuthorizationWorker", [11, 5, []], [11, 99, []]),
+        ):
+            maintenance.update({"class": worker, "args": args})
+            self.f.reseal()
+            self.assertEqual(self.f.run()[0], 0)
+            maintenance["args"] = other
+            self.f.reseal()
+            self.reject()
+
+    def test_idle_cleanup_cannot_be_assumed_for_a_retried_or_manual_job(self):
+        self.f.mixed()
+        for key, value in (("retried", True), ("when", "manual")):
+            job = self.f.rows[-1]["jobs"][-1]
+            original = job[key]
+            job[key] = self.f.imports[-1]["jobs"][-1][key] = value
+            self.f.reseal()
+            self.reject()
+            job[key] = self.f.imports[-1]["jobs"][-1][key] = original
+        self.f.schedule[-5]["args"] = [405]
+        self.f.reseal()
+        self.reject()
+
+    def test_redis_score_order_and_lexical_tie_break_survive_renormalization(self):
+        self.f.mixed()
+        due = 1900000000.125
+        self.f.reseal([due, due])
+        self.assertEqual(self.f.run()[0], 0)
+        self.f.reseal([due + 1, due])
+        self.reject()
+        self.f.retries.reverse()
+        self.f.reseal([due, due])
+        self.reject()
+
+    def test_every_queue_file_must_be_accounted_for(self):
+        q = self.f.ci/"queues"
+        (q/"extra").write_bytes(b"private-fixture")
+        self.f.seal()
+        self.reject()
+        (q/"extra").rename(self.f.home/"other")
+        (q/"retry.raw").write_bytes(b"")
+        self.f.seal()
+        self.reject()
 
     def test_sql_readback_must_preserve_project_job_pairs_even_when_all_ids_survive(self):
         target = self.f.receipts["target"]
