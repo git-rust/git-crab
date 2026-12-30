@@ -69,6 +69,101 @@ def access_evidence(bound):
     return evidence
 
 
+class VerifiedAttempts(unittest.TestCase):
+    def setUp(self):
+        def digest(value):
+            raw = json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+            return hashlib.sha256((raw + "\n").encode("ascii")).hexdigest()
+
+        scope = dict(format_version=1, ce_version="19.6.2", ce_sha=candidate.CE, gitcrab_sha="1" * 40,
+                     plan_sha256="2" * 64, approved=True, blockers={}, behavioral_passes=0)
+        case = dict(case_id="move.project", role="owner", data_state="populated", config="private",
+                    domain="W02", driver="contract", client="rest-v4", legs=["A", "B"],
+                    steps=[dict(id="move", kind="write"), dict(id="reload", kind="readback")])
+        profile = [case, dict(case, case_id="read.issue", legs=["A"], steps=[dict(id="get", kind="read")])]
+        self.run = dict(version=1, run_id="run-1", ce_sha=scope["ce_sha"], gitcrab_sha=scope["gitcrab_sha"],
+                        source_dirty=False, driver_sha="3" * 40, runtime="python3", clock="monotonic_ns",
+                        fixture_seed="seed-42", plan_sha256=scope["plan_sha256"], scope_sha256=digest(scope),
+                        profile_sha256=digest(profile), binary_sha256="4" * 64, machine_sha256="5" * 64,
+                        config_sha256="6" * 64, fixture_sha256="7" * 64,
+                        image_sha256="926ff73d53698c1e3724e65a8be5cc980bd18104f87db6d8d461c6f7a84d7bba")
+        previous, current = [], []
+        for item in profile:
+            for leg, step, side in product(item["legs"], item["steps"], ("reference", "candidate")):
+                event = dict(run_id=self.run["run_id"], case_id=item["case_id"], leg=leg,
+                             step=step["id"], side=side, attempt=1, state="observed")
+                if item["case_id"] == "move.project" and leg == "A":
+                    previous.append((event, {"status": 200}))
+                    event = dict(event, attempt=2)
+                    if side == "candidate" and step["id"] == "reload":
+                        self.missing = {"reason": "no readback"}
+                        current.append((dict(event, state="missing"), self.missing))
+                        continue
+                current.append((event, {"status": 200}))
+        self.rows = previous + current
+        self.expected = deepcopy(current)
+        self.record = dict(receipt="8" * 64, run_sha256=digest(self.run), expires=101, attempts=[
+            dict(case_id="move.project", leg="A", attempt=2),
+            dict(case_id="move.project", leg="B", attempt=1),
+            dict(case_id="read.issue", leg="A", attempt=1),
+        ])
+        self.ledger = Mock(spec=["verify"])
+        self.ledger.verify.return_value = (self.run, scope, profile, self.rows)
+        self.directory = Path("bundle")
+
+    def select(self, **changes):
+        record = self.record | changes if changes else self.record
+        return candidate.verified_attempts(self.ledger, self.directory, record, 100)
+
+    def test_latest_attempt_preserves_missing_readback_and_other_targets_in_any_order(self):
+        for reverse in (False, True):
+            with self.subTest(reverse=reverse):
+                if reverse:
+                    self.rows.reverse()
+                before = deepcopy((self.record, self.ledger.verify.return_value))
+                selected = self.select()
+                self.ledger.verify.assert_called_once_with(self.directory, self.record["receipt"])
+                self.ledger.verify.reset_mock()
+                self.assertIsInstance(selected, list)
+                self.assertCountEqual(selected, self.expected)
+                self.assertEqual((self.record, self.ledger.verify.return_value), before)
+
+    def test_absent_declared_retry_cannot_fall_back_to_success(self):
+        self.rows[:] = [row for row in self.rows if row[0]["attempt"] == 1]
+        with self.assertRaises(ValueError):
+            self.select()
+
+    def test_missing_requires_a_reason(self):
+        for change in ({"stage": "reload"}, {"reason": ""}, {"reason": "  "}, {"reason": 1}):
+            with self.subTest(change=change), patch.dict(self.missing, change, clear=True), self.assertRaises(ValueError):
+                self.select()
+
+    def test_attempts_must_match_each_case_and_leg_exactly_once(self):
+        a, b, issue = self.record["attempts"]
+        for targets in ([], [a, b], [a, b, issue, a], [a, b, issue, dict(a, leg="C")],
+                        [a, b, dict(issue, case_id="other")], [dict(a, attempt=1), b, issue],
+                        [a, dict(b, leg="invalid"), issue], [a, b, dict(issue, extra=True)]):
+            with self.subTest(targets=targets), self.assertRaises(ValueError):
+                self.select(attempts=targets)
+        for number in (True, 1.0, "1", 0, -1, None, 2):
+            with self.subTest(number=number), self.assertRaises(ValueError):
+                self.select(attempts=[a, dict(b, attempt=number), issue])
+
+    def test_record_binds_the_complete_run_and_expires(self):
+        for field in ("run_id", "binary_sha256", "profile_sha256", "scope_sha256", "fixture_sha256"):
+            with self.subTest(field=field), patch.dict(self.run, {field: "f" * 64}), self.assertRaises(ValueError):
+                self.select()
+        for change in ({"expires": 100}, {"expires": 99}, {"expires": 101.0}, {"extra": True}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.select(**change)
+
+    def test_failed_receipt_verification_stops_selection(self):
+        self.ledger.verify.side_effect = ValueError("unexpected receipt")
+        with self.assertRaises(ValueError):
+            self.select()
+        self.ledger.verify.assert_called_once_with(self.directory, self.record["receipt"])
+
+
 class Evidence(unittest.TestCase):
     def setUp(self):
         def state(ce, forge):
