@@ -807,6 +807,40 @@ Both modes keep credentials, archives and response bodies out of the capture.
 The CE and transfer runs remain outstanding, as do NuGet CLI execution,
 Workhorse authorization and individual debug symbol retrieval.
 
+## PyPI simple indexes and wheels (W08)
+
+Use `--pypi` with `rest_local.py` and both `rest_tag_bindings.py` commands.
+Run `python3 -B scripts/compat.py run compat.benchmark.test_rest_pypi --timeout 90`
+for the offline controls. The [project plan](rest_pypi.py) covers one
+upload and three read routes. Each has an owner, Maintainer, Developer,
+Reporter, authenticated nonmember and anonymous case. Keep the project
+and group private. Use HTTP Basic for authenticated requests.
+
+Upload five deterministic wheels with recorded sizes and hashes. Publish
+`Quartz._Tools` as two stable releases and one prerelease. Give two builds
+of `1.10.0` different interpreter requirements. Add `Atlas-Client` with
+no Python constraint. Retry the same file, try replacing its bytes, send
+a malformed digest and attempt uploads from three denied roles. After
+each POST a Reporter checks the package listing and downloads the expected
+file or verifies its absence. These reads count towards the originating
+write. Repeat the 49 planned reads after restarting GitCrab.
+
+Compare PEP 503 HTML and PEP 691 JSON against the pinned CE presenters.
+The HTML index has a link per release with the last upload's constraint.
+The JSON index lists unique normalized names in sorted order. Both package
+views retain each wheel's own constraint, filename, SHA-256 and download
+link with a matching digest fragment. Check Accept negotiation, Vary,
+case folding, the optional trailing slash, exact bytes, a suffix range,
+conditional retrieval and two incorrect name and hash combinations.
+
+Run `rest_local.py --pypi-groups` separately. The [group probe](rest_pypi_groups.py)
+requires five successful project publications and readbacks before issuing
+49 group requests per phase. It adds no bindings. A 404 alone cannot confirm
+group dispatch. Both modes target a verified loopback listener and ignore
+response URLs for navigation. Captures omit credentials, bodies and wheel
+contents. The CE and transfer runs, Workhorse authorization and end-to-end
+package manager runs against the registry remain outstanding.
+
 ## Terraform module archives and namespace discovery (W08)
 
 Use `--terraform` with `rest_local.py` and both `rest_tag_bindings.py`
