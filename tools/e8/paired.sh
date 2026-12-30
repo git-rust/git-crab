@@ -3,6 +3,13 @@
 # All outputs are private. The source stays fenced even on a failed transfer.
 set -euo pipefail
 umask 077
+if [[ ${1:-} == --check-isolation ]]; then
+    shift
+    exec python3 -I -B -S tools/e8/lab_preflight.py "$@"
+fi
+if [[ ${1:-} != --check-candidate && ${E8_ISOLATION_MANIFEST+x} ]]; then
+    python3 -I -B -S tools/e8/lab_preflight.py "$E8_ISOLATION_MANIFEST"
+fi
 source tools/e8/exchange.sh
 source tools/e8/reverse/schema.sh
 # A rebuild can replace the server between the initial check and either run.
@@ -101,6 +108,7 @@ export E7_LABEL
 e8_verify_checkpoint "$CHECKPOINT" "$E8_A"
 export PGHOST=$FBASE PGPORT=18559 PGUSER=bench PGDATABASE=postgres
 export CE_REVERSE_CREDS=$FBASE/creds.json E8_SLOT=b
+started=$(e8_clock_ms)
 mkdir -m700 "$FBASE"
 
 convert_ce() (
@@ -130,7 +138,6 @@ reverse_target() {
     bash tools/e8/reverse/driver.sh rehearse > "$E8_LAB/reverse.log"
     pg_ctl -D "$FBASE/db" -m fast -w stop
 }
-started=$(e8_clock_ms)
 forward_target > "$E8_LAB/forward.log" 2>&1 &
 left=$!
 reverse_target > "$E8_LAB/ce.log" 2>&1 &

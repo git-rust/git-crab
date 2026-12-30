@@ -46,15 +46,21 @@ class Isolation(unittest.TestCase):
             }
         self.ce, self.forge = self.manifest["ce"], self.manifest["forge"]
 
-    def check_cli(self, expected):
+    def check_cli(self, expected, *, normal_run=False, manifest_mode=0o600):
         path = self.home / "manifest.json"
         path.write_text(json.dumps(self.manifest))
+        path.chmod(manifest_mode)
         bash = shutil.which("bash")
         self.assertIsNotNone(bash)
+        env = {"PATH": str(self.bin), "HOME": str(self.home), "TMPDIR": str(self.home),
+               "PYTHONDONTWRITEBYTECODE": "1", "LC_ALL": "C"}
+        command = ["bash", PAIRED]
+        if normal_run:
+            env["E8_ISOLATION_MANIFEST"] = str(path)
+        else:
+            command.extend(["--check-isolation", str(path)])
         result = subprocess.run(
-            ["bash", PAIRED, "--check-isolation", str(path)], executable=bash, cwd=ROOT,
-            env={"PATH": str(self.bin), "HOME": str(self.home), "TMPDIR": str(self.home),
-                 "PYTHONDONTWRITEBYTECODE": "1", "LC_ALL": "C"},
+            command, executable=bash, cwd=ROOT, env=env,
             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10,
         )
         self.assertEqual(self.attempts.read_text().splitlines(), [])
@@ -64,6 +70,9 @@ class Isolation(unittest.TestCase):
 
     def test_independent_origins(self):
         self.check_cli(0)
+
+    def test_group_writable_manifest(self):
+        self.check_cli(1, manifest_mode=0o664)
 
     def test_reused_storage(self):
         for kind in STORES:
@@ -79,6 +88,22 @@ class Isolation(unittest.TestCase):
     def test_shared_recipient(self):
         self.forge["recipient"] = self.ce["recipient"]
         self.check_cli(1)
+
+    def test_same_webhook_origin_requires_distinct_network_namespaces(self):
+        self.ce["recipient"] = self.forge["recipient"] = "http://127.0.0.1:39623"
+        self.ce["network_namespace"] = 4026532001
+        self.forge["network_namespace"] = 4026532002
+        self.check_cli(0)
+        for invalid in (self.ce["network_namespace"], 0, -1, True, "4026532002", None):
+            with self.subTest(network_namespace=invalid):
+                self.forge["network_namespace"] = invalid
+                self.check_cli(1)
+        del self.forge["network_namespace"]
+        self.check_cli(1)
+
+    def test_normal_run_rejects_shared_storage_before_provisioning(self):
+        self.forge["storage"]["git"] = self.ce["storage"]["git"]
+        self.check_cli(1, normal_run=True)
 
     def test_external_mail(self):
         self.ce["external_mail"] = True
