@@ -14,10 +14,8 @@ from unittest.mock import patch
 
 if __package__:
     from . import runner
-    from .runner import REASONS, run
 else:
     import runner
-    from runner import REASONS, run
 
 
 A = "./qa/specs/features/api/foo_spec.rb[1:1]"
@@ -63,8 +61,8 @@ sys.exit(int(os.environ["EXIT"]))
                    QA_RUNTIME_SCENARIO_ATTRIBUTES="{}", TEST_ENV_NUMBER="1", CI_NODE_TOTAL="4",
                    CI_PROJECT_NAME="ci", CI_JOB_NAME="job", QA_RUN_TYPE="ci",
                    GITLAB_PASSWORD="sentinel-password", PATH=os.environ["PATH"])
-        return run(self.root, URL, env, [dict(id=key, scenario=scenario) for key in ids],
-                   seed=20261, timeout=2 if hang else 10, problems=problems)
+        return runner.run(self.root, URL, env, [dict(id=key, scenario=scenario) for key in ids],
+                          seed=20261, timeout=2 if hang else 10, problems=problems)
 
     def test_exact_native_ids_seed_and_clean_environment(self):
         rows = self.invoke([B, C], [["suite", 20261, 2, False], *completed(C), *completed(B),
@@ -306,7 +304,7 @@ end
                                    "feature_flag_404", "feature_flag_rejected", "feature_flag_rejected",
                                    "exception", "exception", "element_not_found",
                                    "browser_session", "network_error", "application_settings_422"])
-        self.assertLessEqual(set(reasons), REASONS["failed"])
+        self.assertLessEqual(set(reasons), runner.REASONS["failed"])
 
     def test_timeout_between_examples_preserves_finished_example(self):
         rows = self.invoke([A, B], [["suite", 20261, 2, False], *completed(A)], hang=True)
