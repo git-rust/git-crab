@@ -124,6 +124,33 @@ Require `collector_verified=true` for this path. Without either flag, a
 standalone delivery uses the version 1 index and makes no collection claim.
 A single flag is invalid. A version 2 index cannot be verified as version 1.
 
+For an [owned offline rehearsal](shards.md#verify-the-original-worker-outputs),
+keep the entire worker tree in place. Set
+`INCOMING="$NEW_PRIVATE_DIR/collection/incoming"` and choose `RETAINED`
+outside `NEW_PRIVATE_DIR`. Save `owner_receipt`, `status_sha256` and
+`ledger_sha256` from the original successful controller invocation.
+Use them together in every mode. Add these entries to `common` below.
+
+```bash
+  --collector-status-sha256 "$STATUS_SHA256" --collector-ledger-sha256 "$LEDGER_SHA256"
+  --owner-receipt "$OWNER_SHA256"
+```
+
+For an F03 supervisor-bound exercise, also supply
+`--lease-sha256 "$LEASE_SHA256"` from the original independent allocation.
+The private version 3 index binds the owner and lease pins to the
+collection. Each mode reopens the original handoffs and verifies both
+worker links before and after reconstruction. A missing worker original,
+a copied file with identical bytes or a stale ownership receipt exits 2.
+Copying `offline_rehearsal` observations into a standalone delivery
+cannot remove this requirement. Keep older rehearsals lacking handoff
+digests with their original verifier for historical analysis.
+
+A complete offline replay reports `owner_verified=true`,
+`collector_verified=true`, `compatible=false`, `paired=false` and
+`behavioral_passes=0`. Expect exit 1 even for an intact archive because
+every observation is blocked. Keep all ownership records private.
+
 Keep standalone envelopes in their own directory. The parent must contain
 no `status.json` or `wave-*.json` collector markers. A stopped collector
 can have every file present after a timeout. It must remain a failed
@@ -155,6 +182,7 @@ Reuse the original inputs and destination during replay.
 ```bash
 python3 -B "$tool" verify "${common[@]}" --index-sha256 "$INDEX_SHA256"
 python3 -B scripts/compat.py run compat.benchmark.test_shard_retention --timeout 90
+python3 -B scripts/compat.py run compat.benchmark.test_shard_owned_retention --timeout 120
 ```
 
 * `index.json` binds each envelope's exact bytes, the full schedule, the
@@ -321,6 +349,8 @@ Keep shard writers and cleanup stopped throughout verification. After the
 last GET and before the final clock check, the verifier checks the delivery
 set and hashes each remaining shard again. For watched deliveries it also
 checks the wave tickets, status and ledger receipt against their pins.
+With an owner receipt and a complete delivery, it repeats the full
+read-only check of the rehearsal, including the original worker files.
 This pass does not rebuild the ledger or ZIP. Each file is checked at the
 time it is read. A missing shard yields exit 1 with `missing` while the
 window is valid. Changed or extra deliveries and expiry yield exit 2.
