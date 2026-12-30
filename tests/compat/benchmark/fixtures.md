@@ -535,14 +535,23 @@ Offline replay verifies the record against the source identity. It cannot
 repeat the live graph reads, authenticate the worker or prove separate
 physical disks.
 
-Before creating either issue and branch, verify both the private project's
-direct and effective member lists. Read both lists again at every phase,
-including the two restarts, before any optional Git write. Match the numeric
-ID and username of each member to its original local actor. A repeated,
-unknown or expiring grant blocks the check. The report retains role aliases
-and access levels. Guest (10) and Maintainer (40) must remain direct members,
-Owner (50) must remain effective, and the revoked outsider must stay absent.
-Reporter (20) and Developer (30) follow the transitions below.
+For every shard sample, before creating either marker and at all six
+phases, the owner reads direct and effective member lists for all four
+groups and all four projects. This includes both restarts and precedes
+each optional Git write. Match each member's numeric ID and username to
+the original local actor. A repeated, unknown or expiring grant blocks
+the check. For the private team project the report retains role aliases
+and access levels. Guest (10) and Maintainer (40) must remain direct
+members, Owner (50) must remain effective, and the revoked outsider must
+stay absent. Reporter (20) and Developer (30) follow the transitions below.
+
+On these GitCrab fixtures each group and the personal fork have a direct
+Owner. Only the team also has a Developer while the inherited grant is
+active. The public and internal projects have no direct members and
+inherit only the Owner. For example, granting the outsider Developer on
+the public project would leave its GET status at 200. The membership
+check must still block the run on any shard. The extra lists are checked
+live and stay out of the offline report.
 
 The Maintainer also reads each issue and branch using its own credential.
 The branch must advertise push access. For example, downgrading Maintainer
