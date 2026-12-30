@@ -92,7 +92,8 @@ class LaunchTests(Prepared):
 
     def test_pin_never_overrides_new_capacity_or_engine_failures(self):
         self.args.extend(["--expect-launch", self.pin()])
-        for failure in ("scratch_space", "docker_space", "memory", "docker_image_probe"):
+        for failure in ("scratch_space", "docker_space", "memory", "docker_image_probe",
+                        "docker_image_missing", "docker_image_timeout"):
             probe = "check_engine" if failure.startswith("docker") else "check_capacity"
             with patch.object(driver, probe, return_value=failure):
                 self.blocked(failure, self.root / failure)

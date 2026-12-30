@@ -340,7 +340,12 @@ port probe. A missing measurement is unknown. A zero shortfall means only
 that the checked minimum was available at that instant.
 
 `image_id` is set only when the local image matches the pinned ID.
-`docker_image_probe` and `docker_info_probe` identify failed Docker commands.
+`docker_image_missing` means local inspection returned the daemon's exact
+missing-image message for the pinned reference, exit 1 and no image data.
+`docker_image_timeout` means inspection exceeded 30 seconds. Other failures,
+including ambiguous replies, give `docker_image_probe`. All three block
+launch before the Docker storage probe. Preflight never pulls images.
+`docker_info_probe` means the Docker metadata query failed.
 `docker_storage_permission` means the runner cannot obtain space statistics
 for the Docker data root. `docker_storage_unavailable` means the location
 could not otherwise be measured. Neither permits startup. These results omit
