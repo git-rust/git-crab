@@ -369,7 +369,8 @@ class Archive(TestCase):
             self.assertEqual(req["expected"], 403 if role == "guest" else 404)
             with patch.object(feed, "exchange", return_value=(304, {"etag": TAG}, b"")):
                 row, _ = feed.observe(None, {role: "local"}, 47, req, self.trees, {})
-            self.assertTrue({"status", "body", "condition", "etag"} <= set(row["differences"]))
+            for field in ("status", "body", "condition", "etag"):
+                self.assertIn(field, row["differences"])
 
     def test_lfs_upload_verify_and_recheck(self):
         with patch.object(feed, "exchange", side_effect=[(200, {}, b""), (200, {}, b"{}"), (200, {}, git.OBJECT)]) as wire:
