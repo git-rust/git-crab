@@ -29,9 +29,14 @@ can rent an instance.
 
 ## Run
 
-Select **Actions → Vultr CE benchmark → Run workflow**, choose `main`,
-pick a mode and tick `confirm_cost`. Start with `smoke` and confirm that
-the VM and firewall disappear afterwards. GitHub serializes paid jobs.
+Select **Actions → Vultr CE benchmark → Run workflow** and choose `main`.
+Start with `firewall` and leave `confirm_cost` unchecked. This creates
+one temporary firewall group and SSH rule, checks both through the CLI,
+then verifies cleanup. It generates no SSH keys, rents no VM and produces
+no benchmark results. Check the final absence confirmation in the job log.
+
+For `smoke` and the other VM workloads, tick `confirm_cost` and confirm that
+the VM and firewall disappear afterwards. GitHub serializes lab jobs.
 A previous instance tagged `gitcrab-e8` also blocks a new rental.
 
 | Mode | Checks on the VM |
@@ -54,7 +59,10 @@ firewall group, SSH rule and VM. The runner checks the public hourly price,
 regional availability and existing labs, then applies a firewall-only
 plan. The official Vultr CLI reads back the complete rule list. Only a
 single TCP port 22 rule for the runner's IPv4 /32 permits the second
-plan to create the VM. The runner rejects unexpected replacements,
+plan to create the VM. The [provider](https://github.com/vultr/terraform-provider-vultr/pull/726)
+can report the same /32 in the computed `source` field. Both checks accept
+that exact value or an empty source while requiring the runner subnet.
+The runner rejects unexpected replacements,
 deletions or a different plan, region or firewall. It never retries a
 failed apply.
 

@@ -8,11 +8,11 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: Workload on one Vultr VM in Frankfurt (8 vCPUs, 32 GB)
+        description: Check only the firewall or run a workload on one Frankfurt VM (8 vCPUs, 32 GB)
         type: choice
         required: true
         default: smoke
-        options: [smoke, compatibility, performance, full]
+        options: [firewall, smoke, compatibility, performance, full]
       use_schema_387:
         description: Use the pinned 053c3b6e server for E8 only (performance and full)
         type: boolean
@@ -45,16 +45,15 @@ jobs:
           MODE: ${{ inputs.mode }}
           CONFIRMED: ${{ inputs.confirm_cost }}
         run: |
-          case "$MODE" in smoke|compatibility|performance|full) ;; *) exit 2 ;; esac
-          if [[ "$CONFIRMED" != true ]]; then
-            echo "No instance requested. Select confirm_cost to authorize provisioning."
-            exit 1
-          fi
+          case "$MODE/$CONFIRMED" in
+            firewall/false|smoke/true|compatibility/true|performance/true|full/true) ;;
+            *) echo "Select confirm_cost only for modes that rent a VM."; exit 1 ;;
+          esac
 
   benchmark:
     needs: checks
     if: >-
-      github.event_name == 'workflow_dispatch' && inputs.confirm_cost &&
+      github.event_name == 'workflow_dispatch' && (inputs.mode == 'firewall' || inputs.confirm_cost) &&
       github.repository == 'git-rust/git-crab' && github.ref == 'refs/heads/main' && github.ref_protected
     environment: benchmark
     concurrency:
@@ -92,7 +91,7 @@ jobs:
           cargo test --locked --release --example e7 --example e8 --example e8_ci
           (cd "$server" && cargo build --locked --release --bin forge-server)
           sha256sum target/release/forge-server | tee "$RUNNER_TEMP/candidate.sha256"
-      - name: Initialize Terraform and prepare one-use SSH keys
+      - name: Initialize Terraform and prepare the requested mode
         run: bash tools/vultr/terraform.sh prepare
       - name: Verify price and apply the Vultr lab with Terraform
         id: provision
@@ -102,6 +101,7 @@ jobs:
           CONFIRMED: ${{ inputs.confirm_cost }}
         run: python3 -B tools/vultr/lab.py
       - name: Run isolated checks and collect numeric results
+        if: inputs.mode != 'firewall'
         timeout-minutes: 235
         run: bash tools/vultr/remote.sh
       - name: Destroy the lab with Terraform and verify absence by run and attempt
@@ -111,7 +111,7 @@ jobs:
           VULTR_API_KEY: ${{ secrets.VULTR_API_KEY }}
         run: python3 -B tools/vultr/cleanup.py --run "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT"
       - name: Upload the filtered report
-        if: always() && !cancelled() && steps.provision.outcome == 'success'
+        if: always() && !cancelled() && inputs.mode != 'firewall' && steps.provision.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: benchmark-${{ github.run_id }}-${{ github.run_attempt }}

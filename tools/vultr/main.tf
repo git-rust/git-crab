@@ -27,6 +27,13 @@ variable "firewall_only" {
   nullable    = false
 }
 
+variable "check_firewall" {
+  description = "Authorize only a standalone firewall check without permission to rent a VM."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
 variable "run_id" {
   type     = string
   nullable = false
@@ -100,8 +107,8 @@ resource "vultr_firewall_group" "bench" {
 
   lifecycle {
     precondition {
-      condition     = var.confirmed
-      error_message = "Explicit cost confirmation is required to provision the lab."
+      condition     = var.check_firewall ? (var.firewall_only && !var.confirmed) : var.confirmed
+      error_message = "Select a standalone firewall check or explicitly confirm the VM cost."
     }
   }
 }
@@ -113,7 +120,8 @@ resource "vultr_firewall_rule" "ssh" {
   subnet            = var.runner_ip
   subnet_size       = 32
   port              = "22"
-  source            = ""
+  # Vultr can populate the computed source with the requested host CIDR.
+  # Setting source to "" forces replacement during the subsequent VM plan.
 
   lifecycle {
     postcondition {
@@ -121,7 +129,7 @@ resource "vultr_firewall_rule" "ssh" {
         self.firewall_group_id == vultr_firewall_group.bench.id &&
         self.ip_type == "v4" && self.protocol == "tcp" && self.port == "22" &&
         self.subnet == var.runner_ip && self.subnet_size == 32 &&
-        (self.source == null || self.source == "")
+        (self.source == null || self.source == "" || self.source == "${var.runner_ip}/32")
       )
       error_message = "Vultr must report a single-host SSH rule for the runner before VM creation."
     }

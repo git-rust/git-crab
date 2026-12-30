@@ -39,9 +39,17 @@ def invoke(tool, *args, cwd, stage):
         status = re.search(r'(?:HTTP(?:/\d\.\d)?\s+|["\x27]?status["\x27]?\s*[:=]\s*)([45]\d\d)\b', raw)
         detail = f"HTTP {status[1]}" if status else f"exit {process.returncode}"
         for address in (GROUP, RULE, VM):
-            if f"with {address}," in raw:
+            kind, name = address.removesuffix("[0]").split(".")
+            if (f"with {address}," in raw or f"When applying changes to {address}," in raw
+                    or f'in resource "{kind}" "{name}"' in raw):
                 detail += f" on {address}"
                 break
+        if "Error: Resource postcondition failed" in raw:
+            detail += ", postcondition failed"
+        elif "Error: Provider produced inconsistent result after apply" in raw:
+            detail += ", inconsistent provider result"
+            if "Root object was present, but now absent" in " ".join(raw.split()):
+                detail += ", object absent on read-back"
         raise LabError(f"{stage} failed ({detail})")
     return process.stdout
 
@@ -137,7 +145,27 @@ def apply(work, expected, *args, group_id=None):
     terraform(work, "apply", "-input=false", "-no-color", "lab.tfplan")
 
 
-def provision(name):
+def verify_firewall(name, address):
+    groups = [g for g in inventory("firewall_groups") if g["description"] == name]
+    if len(groups) != 1 or groups[0]["instance_count"] != 0:
+        raise LabError("Cannot verify a unique detached firewall")
+    group_id = groups[0]["id"]
+    rules = inventory("firewall_rules", group_id)
+    if len(rules) != 1:
+        raise LabError("Expected exactly one SSH rule")
+    rule = rules[0]
+    expected = {"ip_type": "v4", "action": "accept", "protocol": "tcp",
+                "subnet": address, "subnet_size": 32, "port": "22"}
+    mismatches = [key for key, value in expected.items() if rule.get(key) != value]
+    if rule.get("source") not in ("", f"{address}/32"):
+        mismatches.append("source")
+    if mismatches:
+        raise LabError("SSH rule mismatch in " + ", ".join(mismatches))
+    print(f"{name} — firewall verified, source " + ("runner /32" if rule["source"] else "empty"), flush=True)
+    return group_id
+
+
+def provision(name, *, firewall_only):
     path = base()
     address = public_ip((path / "runner-ip").read_text().strip())
     check_plan()
@@ -145,22 +173,25 @@ def provision(name):
         raise LabError("Previous lab still present")
     if any(group["description"] == name for group in inventory("firewall_groups")):
         raise LabError("Firewall already exists for this attempt")
-    work = workspace(name, runner_ip=address, confirmed=True,
-                     client_public=(path / "client.pub").read_text().strip(),
-                     host_public=(path / "host.pub").read_text().strip(),
-                     host_private=(path / "host").read_text())
+    keys = {} if firewall_only else {
+        "client_public": (path / "client.pub").read_text().strip(),
+        "host_public": (path / "host.pub").read_text().strip(),
+        "host_private": (path / "host").read_text(),
+    }
+    work = workspace(name, runner_ip=address, confirmed=not firewall_only,
+                     check_firewall=firewall_only, firewall_only=firewall_only, **keys)
     print(f"{name} — provisioning SSH firewall", flush=True)
-    apply(work, {GROUP, RULE}, "-var=firewall_only=true")
-    groups = [g for g in inventory("firewall_groups") if g["description"] == name]
-    if len(groups) != 1 or groups[0]["instance_count"] != 0:
-        raise LabError("Cannot verify a unique detached firewall")
-    group_id = groups[0]["id"]
-    rules = inventory("firewall_rules", group_id)
-    expected = {"ip_type": "v4", "action": "accept", "protocol": "tcp",
-                "subnet": address, "subnet_size": 32, "port": "22", "source": ""}
-    if len(rules) != 1 or not expected.items() <= rules[0].items():
-        raise LabError("Expected one SSH rule for the runner IPv4")
-    print(f"{name} — firewall verified, provisioning VM", flush=True)
+    try:
+        apply(work, {GROUP, RULE}, "-var=firewall_only=true")
+    except LabError as error:
+        # Report only fixed field names. A good read-back never overrides a failed apply.
+        print(error, file=sys.stderr)
+        verify_firewall(name, address)
+        raise LabError("Stopped after failed firewall setup") from None
+    group_id = verify_firewall(name, address)
+    if firewall_only:
+        return
+    print(f"{name} — provisioning VM", flush=True)
     apply(work, {VM}, group_id=group_id)
     ip = public_ip(terraform(work, "output", "-raw", "ipv4").strip())
     instances = [vm for vm in inventory("instances") if vm["label"] == name]
@@ -173,15 +204,19 @@ def provision(name):
 
 def main():
     os.umask(0o077)
+    mode = os.environ.get("MODE")
+    firewall_only = mode == "firewall"
     if (os.environ.get("GITHUB_EVENT_NAME") != "workflow_dispatch"
             or os.environ.get("GITHUB_REPOSITORY") != "git-rust/git-crab"
             or os.environ.get("GITHUB_REF") != "refs/heads/main"
             or os.environ.get("GITHUB_REF_PROTECTED") != "true"
-            or os.environ.get("CONFIRMED") != "true" or not os.environ.get("VULTR_API_KEY", "").strip()):
-        print("Expected a confirmed dispatch on protected main and VULTR_API_KEY.", file=sys.stderr)
+            or mode not in ("firewall", "smoke", "compatibility", "performance", "full")
+            or os.environ.get("CONFIRMED") != ("false" if firewall_only else "true")
+            or not os.environ.get("VULTR_API_KEY", "").strip()):
+        print("Check protected main dispatch, mode, cost confirmation and VULTR_API_KEY.", file=sys.stderr)
         return 2
     try:
-        provision(run_name(os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"]))
+        provision(run_name(os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"]), firewall_only=firewall_only)
     except LabError as error:
         print(error, file=sys.stderr)
         return 1
