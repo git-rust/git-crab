@@ -195,7 +195,30 @@ def inventory(tenant, family):
         yield alias, index[ident], tenant.request("owner", "GET", f"/{family}/{ident}")
 
 
-def topology(tenant):
+def repository(tenant, alias, detail, marker, history):
+    """Bind project metadata to all owner-visible heads, including the two untouched stores."""
+    seeded = alias in ("private", "personal")
+    ledger.require(detail.get("empty_repo") is (not seeded) and detail.get("default_branch") == "main",
+                   "wrong checkpoint repository state")
+    root = f"/projects/{tenant.ids['projects'][alias]}/repository"
+    tags = tenant.request("owner", "GET", root+"/tags?per_page=100", shape=list)
+    ledger.require(tags == [], "unexpected checkpoint tags")
+    expected = {}
+    if seeded:
+        expected = {name: tenant.commits[index] for name, index in tenant.graph["git"]["tips"].items()}
+        if alias == "private" and marker is not None:
+            expected = cycle.private_heads(expected, marker, history or {})
+    heads = tenant.request("owner", "GET", root+"/branches?per_page=100", shape=list)
+    ledger.require(len(heads) == len(expected) < 100, "unexpected checkpoint branches")
+    for row in heads:
+        ledger.require(isinstance(row, dict) and isinstance(row.get("name"), str)
+                       and row["name"] in expected and row.get("default") is (row["name"] == "main")
+                       and isinstance(row.get("commit"), dict) and row["commit"].get("id") == expected[row["name"]],
+                       "wrong checkpoint branches")
+        del expected[row["name"]]
+
+
+def topology(tenant, *, marker=None, history=None):
     """Read the namespace and fork edges independently of the repository contents."""
     def check(row, expected, label):
         ledger.require(isinstance(row, dict) and all(key in row and ledger.encode(row[key]) == ledger.encode(value)
@@ -232,6 +255,7 @@ def topology(tenant):
         for row in views:
             check(row, dict(project(alias), visibility=plan["visibility"]), "changed checkpoint project")
             check(row.get("namespace"), namespaces[plan["namespace"]], "wrong checkpoint project namespace")
+        repository(tenant, alias, detail, marker, history)
 
 
 def sample(tenant):
@@ -397,9 +421,9 @@ def role_access(tenant, role, iid, name):
     return dict(result, issue=issue_code, branch=branch_code, can_push=push)
 
 
-def observe(tenant, iid, name):
+def observe(tenant, iid, name, *, history=None):
     account_check(tenant)
-    topology(tenant)
+    topology(tenant, marker=name, history=history)
     index = len(tenant.graph["issues"])-1
     ledger.require(tenant.graph["issues"][index] == name and tenant.issue_records[index][0] == iid,
                    "wrong marker issue")
@@ -440,7 +464,7 @@ def exercise(binary, seed_value, profile, binary_sha256, *, git_cycle=False):
     histories = {BRANCH: {}, RESTORED: {}}
 
     def record(phase, tenant, iid, marker):
-        observations[phase] = observe(tenant, iid, marker)
+        observations[phase] = observe(tenant, iid, marker, history=histories[marker])
         expected = transitions(before[TARGET]["system"], restored_system)[phase]
         ledger.require(ledger.encode(observations[phase]) == ledger.encode(expected),
                        "unexpected checkpoint access before Git cycle")

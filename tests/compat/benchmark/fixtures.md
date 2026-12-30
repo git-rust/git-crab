@@ -512,6 +512,22 @@ The personal project must still be a finished fork of the private team
 project, and the source's fork list must contain exactly that project.
 Identical Git contents alone cannot establish these links.
 
+At the same checkpoints, the owner reads each project's default branch,
+`empty_repo`, branch list and tag list. The public and internal repositories
+must stay empty. The private project and its personal fork must keep all
+seeded tips with only `main` marked as the default branch. No project may
+have tags. Check each branch name and commit ID once, regardless of list
+order. A full 100-row page would leave completeness uncertain and blocks
+the run. The largest current profile needs at most 35 branches per project.
+
+Only the private project may add its own checkpoint marker and the exact
+Developer branches already accepted on that copy during `--git-cycle`.
+These REST checks run even without the optional Git writes. They catch a
+new commit in an empty sibling project and a changed fork default even
+when the marker and both original branch tips are still readable.
+Branch IDs and raw lists remain private. Offline verification cannot repeat
+these reads or establish that an older capture performed them.
+
 Write a different issue and branch in the restored installation. Restart
 it, then reopen the original separately. Each owner must see only its own
 branch and the expected issue title, even if both databases allocated the
