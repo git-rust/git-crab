@@ -161,6 +161,9 @@ def finish(tag, sha, notes, files):
         not published["draft"] and published["prerelease"],
         "Expected published prerelease",
     )
+    if output := os.environ.get("GITHUB_OUTPUT"):
+        with open(output, "a", encoding="utf-8") as stream:
+            print(f"published_attempt={os.environ['GITHUB_RUN_ATTEMPT']}", file=stream)
     print(published["html_url"])
 
 

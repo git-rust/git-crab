@@ -1,0 +1,21 @@
+name: Clean up release benchmark
+
+on:
+  workflow_run:
+    workflows: [Docker Hub]
+    types: [completed]
+    branches: [main]
+
+jobs:
+  cleanup:
+    if: >-
+      github.repository == 'git-rust/git-crab' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.event == 'workflow_dispatch' &&
+      github.event.workflow_run.conclusion != 'success'
+    permissions:
+      actions: read
+      contents: read
+    uses: git-rust/git-crab-compat/.github/workflows/benchmark-cleanup.yml@e852a0cf164fae53fba7cfb19044faa3f1088dbf
