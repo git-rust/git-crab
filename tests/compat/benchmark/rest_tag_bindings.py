@@ -11,6 +11,7 @@ import coverage_audit
 import inventory
 import ledger
 import rest
+import rest_trigger_jobs as triggers
 import rest_badges as badges
 import rest_labels as labels
 import rest_milestones as milestones
@@ -101,11 +102,12 @@ SCHEDULES = "d5de072ede127fa517c3de9c22ec9f8d7c1e1de6ce6ac2284e7b9962581a1324"
 BOARDS = "2c0fe6902f09b38dbb68d6167ea9cc879b4947c0b342a774840822de0ac79ebf"
 MILESTONES = "70f241181803d297a03db99ef32c3485d48945d1a61a5ef687ace0f0d5b32dbf"
 LABELS = "13f1ef5d990367a24132ec52c685d1540e95823f47fbf3a14afd5fdeae7ebb29"
+TRIGGERS = "41b029e4703e8c512113d78c4466fa69ba594af0ee1c6f2e3a99259b50ae3440"
 BADGES = "e1fd2d91c63bc176578a5a0fdae9c4e6ad0a346335a083361e38f439ed84f79d"
 GROUP_UPLOADS = "745995f73ccd74909546dc893aea6134cae0db290fd7a5da5f35bf3e678ef454"
 UPLOADS = "8e43902ddd90a82285979fa46a0f26f913f55e3dbc738e42c98f2869107654b5"
 FIXTURE = "private-five-tags"
-SLUGS = {rest_tags.ROUTE: "tags", statuses.ROUTE: "statuses",
+SLUGS = {**triggers.ROUTES, rest_tags.ROUTE: "tags", statuses.ROUTE: "statuses",
          **{k: "signature." + v for k, v in refs.ROUTES.items()},
          **{k: "metadata." + v for k, v in heads.ROUTES.items()}}
 ROLES = ("reporter", "outsider", "anonymous")
@@ -173,11 +175,12 @@ def resource_cases(data, mode, routes, domain, fixture, state, schedule, project
 
 
 def replay(data, source, binary, driver, *, unsigned=False, file_head=False, commit_statuses=False,
-           markdown_uploads=False, group_uploads=False, badge_scope=False, label_scope=False,
+           markdown_uploads=False, group_uploads=False, trigger_scope=False, badge_scope=False, label_scope=False,
            milestone_scope=False, board_scope=False, schedule_scope=False, integration_scope=False,
            variable_scope=False, snippet_scope=False, note_scope=False, template_scope=False, work_scope=False, validation_scope=False,
            rule_scope=False, audience_scope=False, time_scope=False, delivery_scope=False, award_scope=False, thread_scope=False, protection_scope=False, subscription_scope=False, nuget_scope=False, terraform_scope=False, pypi_scope=False, helm_scope=False, composer_scope=False, conan_scope=False, maven_scope=False, archive_scope=False, artifact_scope=False, report_scope=False, queue_scope=False, attempt_scope=False, cleanup_scope=False, npm_scope=False, approval_scope=False, write_scope=False, action_scope=False, draft_scope=False, index_scope=False):
     ledger.require(sum((unsigned, file_head, commit_statuses, markdown_uploads, group_uploads, badge_scope,
+                        trigger_scope,
                         label_scope, milestone_scope, board_scope, schedule_scope, integration_scope, variable_scope, snippet_scope,
                         note_scope, template_scope, work_scope, validation_scope, rule_scope, audience_scope, time_scope, delivery_scope, award_scope, thread_scope, protection_scope, subscription_scope, nuget_scope, terraform_scope, pypi_scope, helm_scope, composer_scope, conan_scope, maven_scope, archive_scope, artifact_scope, report_scope, queue_scope, attempt_scope, cleanup_scope, npm_scope, approval_scope, write_scope, action_scope, draft_scope, index_scope)) <= 1,
                    "mixed T02 plans")
@@ -374,6 +377,12 @@ def replay(data, source, binary, driver, *, unsigned=False, file_head=False, com
         return resource_cases(data, module.MODE, module.ROUTES, domains, module.FIXTURE,
                               module.STATE, module.requests, lambda req, r: module.project(
                                   req, r["status"], r["media_ok"], r["headers"], r["body_ok"], r["schema_ok"]))
+    if trigger_scope:
+        ledger.require(data["request_plan_sha256"] == triggers.digest() == TRIGGERS, "wrong trigger job plan")
+        return resource_cases(data, triggers.MODE, triggers.ROUTES, "W07R", triggers.FIXTURE,
+                              triggers.STATE, triggers.requests, lambda req, r: triggers.project(
+                                  req, r["status"], r["media_ok"], r["headers"], r["body_ok"],
+                                  r["schema_ok"], r["selection_ok"], r["fields_ok"], r["navigation_ok"], r["error_ok"]))
     if badge_scope or label_scope:
         resource, pin, domain = (badges, BADGES, "W02") if badge_scope else (labels, LABELS, "W04")
         ledger.require(data["request_plan_sha256"] == resource.digest() == pin, "wrong resource plan")
@@ -448,8 +457,12 @@ def bind(row, cases, route=rest_tags.ROUTE):
     resource = route in uploads.ALIASES or any(route in m.ROUTES for m in (badges, labels, milestones, boards, schedules, integrations, variables, snippets, conversations, templates, items, validation, rules, audiences, times, delivery, reactions, threads, protections, subscriptions, nuget, modules, pypi, helm, composer, conan, maven, archive, artifacts, reports, queues, attempts, cleanup, npm, approvals, drafts, indexes, actions, writes))
     ledger.require(route in SLUGS or resource, "unknown route")
     domain, roles = "W03", list(ROLES)
-    if resource:
-        if route in delivery.ROUTES:
+    if resource or route in triggers.ROUTES:
+        if route in triggers.ROUTES:
+            fixture, state, domain = triggers.FIXTURE, triggers.STATE, "W07R"
+            plan = triggers.requests(False)
+            slug = triggers.ROUTES[route]
+        elif route in delivery.ROUTES:
             fixture, state, domain = delivery.FIXTURE, delivery.STATE, delivery.DOMAINS[route]
             plan = delivery.requests(False)
             slug = delivery.ROUTES[route]
@@ -623,7 +636,7 @@ def bind(row, cases, route=rest_tags.ROUTE):
         fixture, state = heads.FIXTURE, heads.STATE
     else:
         fixture, state = FIXTURE, refs.STATE if route in refs.ROUTES else "lightweight-tags"
-    if route in SLUGS and route != rest_tags.ROUTE:
+    if route in (*refs.ROUTES, *heads.ROUTES, statuses.ROUTE):
         expected = {f"t02.{SLUGS[route]}.{address}.{role}" for role in ROLES for address in ("id", "path")}
         ledger.require(len(cases) == len(expected) and {c["case_id"] for c in cases} == expected
                        and all(c["config"] == fixture and c["data_state"] == state for c in cases),
@@ -730,6 +743,8 @@ def run(args):
         milestones.check_ce(args.ce_source)
     elif args.labels:
         labels.check_ce(args.ce_source)
+    elif args.trigger_jobs:
+        triggers.check_ce(args.ce_source)
     elif args.badges:
         badges.check_ce(args.ce_source)
     elif args.markdown_uploads or args.group_uploads:
@@ -748,7 +763,7 @@ def run(args):
     data = coverage_audit.pinned(args.capture.parent, args.capture.name, args.receipt)
     cases, links = replay(data, args.source_sha, args.binary_sha256, args.driver_sha,
                           unsigned=args.unsigned_refs, file_head=args.file_head, commit_statuses=args.commit_statuses,
-                          markdown_uploads=args.markdown_uploads, group_uploads=args.group_uploads, badge_scope=args.badges,
+                          markdown_uploads=args.markdown_uploads, group_uploads=args.group_uploads, trigger_scope=args.trigger_jobs, badge_scope=args.badges,
                           label_scope=args.labels, milestone_scope=args.milestones, board_scope=args.boards,
                           schedule_scope=args.schedules, integration_scope=args.task_integrations,
                           variable_scope=args.ci_variables, snippet_scope=args.snippet_files, note_scope=args.snippet_notes,
@@ -766,6 +781,8 @@ def run(args):
         reports.require_reports(data)
     if args.job_artifacts:
         artifacts.require_downloads(data)
+    if args.trigger_jobs:
+        triggers.require_jobs(data)
     if args.archive:
         archive.require_downloads(data)
     routes = data["routes"]
@@ -889,6 +906,8 @@ def run(args):
     if (args.deployment_windows or args.protections or args.nuget or args.terraform or args.pypi or args.helm or args.composer or args.conan or args.maven or args.archive or args.job_artifacts or args.pipeline_reports or args.resource_groups or args.job_transitions or args.artifact_cleanup or args.npm or args.approvals or args.commit_actions or args.merge_actions or args.drafts or args.group_issues or args.subscriptions or args.discussions or args.issuable_awards or args.issuable_time or args.feature_audiences or args.registry_rules or args.integration_validation or args.work_items or args.template_catalog or args.snippet_notes or args.snippet_files or args.ci_variables or args.task_integrations or args.schedules or args.boards or args.milestones or args.labels or args.badges or args.unsigned_refs or args.file_head or args.commit_statuses
             or args.markdown_uploads or args.group_uploads):
         summary["routes"] = routes
+    elif args.trigger_jobs:
+        summary.update(routes=routes, route_gaps=route_gaps(observed), observed_steps=len(observed))
     else:
         summary["route"] = rest_tags.ROUTE
     if args.deployment_windows or args.protections or args.nuget or args.terraform or args.pypi or args.helm or args.composer or args.conan or args.maven or args.archive or args.job_artifacts or args.pipeline_reports or args.resource_groups or args.job_transitions or args.artifact_cleanup or args.npm or args.approvals or args.commit_actions or args.merge_actions or args.drafts or args.group_issues or args.subscriptions or args.discussions or args.issuable_awards or args.issuable_time or args.feature_audiences or args.registry_rules or args.integration_validation or args.work_items or args.template_catalog or args.snippet_notes or args.snippet_files or args.ci_variables or args.task_integrations or args.schedules:
@@ -947,6 +966,7 @@ def main():
     plan.add_argument("--boards", action="store_true")
     plan.add_argument("--milestones", action="store_true")
     plan.add_argument("--labels", action="store_true")
+    plan.add_argument("--trigger-jobs", action="store_true")
     plan.add_argument("--badges", action="store_true")
     plan.add_argument("--group-uploads", action="store_true")
     plan.add_argument("--markdown-uploads", action="store_true")
