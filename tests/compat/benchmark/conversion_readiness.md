@@ -170,6 +170,27 @@ require both native commands to refuse it, then restore and check again.
 
 Exit 0 adds aggregate `project_lfs` evidence. Exit 2 rejects inconsistent
 inputs, unsupported layouts or a failed rehearsal. This checks both source
-histories and the local forward importer. Live CE, reverse import, LFS
-network transfers, authorization through a client and converted round B
-still need separate evidence. Behavioral credit remains zero.
+histories and the local forward importer. Behavioral credit remains zero.
+
+### Read the imported LFS object before and after restart
+
+Append `--lfs-api` to the `--project-lfs` command above with Git LFS
+installed. This uses the same verified private clone and the same local
+PG17 target. A repository can pass the file audit with its memberships
+intact while repository access is disabled. The extra check starts
+GitCrab twice and requires fresh downloads in both processes.
+
+The probe issues new local tokens once for the four mapped accounts.
+On each start, match each reader to its imported ID and username. Owner,
+Developer and Reporter each read the private project and its download
+action, clone `main` without checkout, verify the commit and pointer,
+then fetch `payload.bin` into a new empty LFS store. Require exactly the
+original 65,536 bytes in each store. The outsider must receive HTTP 404
+and the anonymous client HTTP 401 on both the batch and direct object
+endpoints. After shutdown, recheck the grants, repository and stored object.
+
+A successful `project_lfs.api` entry reports two starts, six cold fetches
+and eight denied reads across five roles. Run the offline controls with
+`python3 -B scripts/compat.py run compat.benchmark.test_conversion_lfs_api --timeout 90`.
+The local reads cover the forward target. Live CE, reverse import and
+converted round B still require separate evidence.
