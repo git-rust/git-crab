@@ -114,3 +114,33 @@ and six W03 steps expand to 54 planned steps over six legs. Control failures
 do not add cases. The file case ends with deletion acceptance. Neither its
 eventual completion nor a paired run is established. Keep the original
 inputs and receipts private. These checks do not attest the capture host.
+
+## Draft three project webhook cases
+
+Run the [local webhook diagnostic](rspec.md#three-translated-project-webhook-checks)
+twice from fresh data with the same build, PostgreSQL version and draft
+scope. Save the SHA-256 of each private report independently. The journal
+digests should differ across projects and fresh runs and remain identical
+after each restart. Preserve any differences, including timestamp precision.
+
+```bash
+args=(
+  --ce-source "$CE_SOURCE" --scope "$SCOPE" --scope-receipt "$RECEIPT"
+  --e8 "$E8" --reviews "$REVIEWS" --profile "$PROFILE"
+  --profile-receipt "$PROFILE_SHA256" --source-sha "$SOURCE_SHA"
+  --binary-sha256 "$BINARY_SHA256" --capture "$FIRST" "$SECOND"
+  --receipt "$FIRST_SHA256" "$SECOND_SHA256" --out "$NEW_DIR"
+)
+for mode in write verify; do
+  python3 -B tests/compat/benchmark/qa_hook_bindings.py "$mode" "${args[@]}" || exit 1
+done
+```
+
+The compiler rebuilds F01, verifies the current driver and receiver,
+then checks both retained summaries against the three pinned W10 QA
+anchors. It rejects a copied journal, incomplete delivery counts, changes
+after restart, inconsistent or unknown differences, score claims and
+already assigned QA IDs. Only the live diagnostic can compare delivery
+bodies with private journals. The offline step cannot establish provenance
+if the original receipts are lost. The draft adds three cases and 126
+planned steps over six legs and contributes zero behavioral passes.
