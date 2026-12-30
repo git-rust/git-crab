@@ -9,7 +9,6 @@ import unittest
 from unittest.mock import patch
 
 import lab
-from lab import GROUP, RULE, VM, LabError
 
 
 def page(kind, items, cursor="", total=None):
@@ -62,9 +61,9 @@ class Provision(unittest.TestCase):
             return ""
         if command == "show":
             if self.actions:
-                changes = [{"address": VM, "change": {"actions": self.vm_action, "after": self.vm}}]
+                changes = [{"address": lab.VM, "change": {"actions": self.vm_action, "after": self.vm}}]
             else:
-                changes = [{"address": addr, "change": {"actions": ["create"]}} for addr in [GROUP, RULE]]
+                changes = [{"address": addr, "change": {"actions": ["create"]}} for addr in [lab.GROUP, lab.RULE]]
             return json.dumps({"resource_changes": changes})
         if command == "output":
             self.assertEqual(args, ("-raw", "ipv4"))
@@ -72,10 +71,10 @@ class Provision(unittest.TestCase):
         self.assertEqual(command, "apply")
         self.assertEqual(args[-1], "lab.tfplan")
         if self.actions:
-            self.actions.append(VM)
+            self.actions.append(lab.VM)
             self.instances.append(self.vm)
         else:
-            self.actions.append(GROUP)
+            self.actions.append(lab.GROUP)
             self.groups.append(self.group)
         return ""
 
@@ -89,7 +88,7 @@ class Provision(unittest.TestCase):
 
     def test_two_saved_plans_and_pinned_ssh(self):
         self.check(0)
-        self.assertEqual(self.actions, [GROUP, VM])
+        self.assertEqual(self.actions, [lab.GROUP, lab.VM])
         self.assertEqual((self.base / "ip").read_text(), "1.1.1.1\n")
         self.assertEqual((self.base / "known_hosts").read_text(), "1.1.1.1 synthetic-host.pub\n")
         variables = json.loads((self.base / self.name / "lab.auto.tfvars.json").read_text())
@@ -127,33 +126,33 @@ class Provision(unittest.TestCase):
         for change in (dict(subnet_size=0), dict(source="cloudflare"), dict(port="80"), dict(action="drop")):
             with self.subTest(change=change), patch.dict(self.rules[0], change):
                 self.assertIn("SSH rule", self.check(1))
-                self.assertEqual(self.actions, [GROUP])
+                self.assertEqual(self.actions, [lab.GROUP])
                 self.actions.clear()
                 self.groups.clear()
         self.rules = []
         self.check(1)
-        self.assertEqual(self.actions, [GROUP])
+        self.assertEqual(self.actions, [lab.GROUP])
 
     def test_replacement_and_wrong_plan_refused(self):
         self.vm_action = ["delete", "create"]
         self.check(1)
-        self.assertEqual(self.actions, [GROUP])
+        self.assertEqual(self.actions, [lab.GROUP])
         self.groups.clear()
         self.actions.clear()
         self.vm_action = ["create"]
         self.vm["plan"] = "other"
         self.check(1)
-        self.assertEqual(self.actions, [GROUP])
+        self.assertEqual(self.actions, [lab.GROUP])
 
     def test_never_retry_uncertain_vm_apply(self):
         def uncertain(work, command, *args):
             result = self.terraform(work, command, *args)
-            if self.actions == [GROUP, VM]:
-                raise LabError("Terraform apply failed")
+            if self.actions == [lab.GROUP, lab.VM]:
+                raise lab.LabError("Terraform apply failed")
             return result
         self.tf.side_effect = uncertain
         self.assertIn("Terraform apply failed", self.check(1))
-        self.assertEqual(self.actions, [GROUP, VM])
+        self.assertEqual(self.actions, [lab.GROUP, lab.VM])
         self.assertFalse((self.base / "ip").exists())
 
     def test_wrong_firewall_prevents_ssh(self):
@@ -173,7 +172,7 @@ class Inventory(unittest.TestCase):
         for count in (0, 1):
             with patch("lab.cli", return_value={"instances": None, "meta": {"total": count, "links": None}}):
                 if count:
-                    with self.assertRaises(LabError):
+                    with self.assertRaises(lab.LabError):
                         lab.inventory("instances")
                 else:
                     self.assertEqual(lab.inventory("instances"), [])
@@ -181,7 +180,7 @@ class Inventory(unittest.TestCase):
     def test_refuse_partial_and_duplicate_pages(self):
         for data in (page("instances", [], "again"), page("instances", [], total=1),
                      page("instances", [{"id": 1}, {"id": 1}])):
-            with self.subTest(data=data), patch("lab.cli", return_value=data), self.assertRaises(LabError):
+            with self.subTest(data=data), patch("lab.cli", return_value=data), self.assertRaises(lab.LabError):
                 lab.inventory("instances")
 
     def test_safe_diagnostics_without_guessing_http_status(self):
@@ -189,10 +188,10 @@ class Inventory(unittest.TestCase):
             run.return_value.returncode = 1
             run.return_value.stderr = "with vultr_instance.bench[0],\nsecret"
             run.return_value.stdout = "sensitive"
-            with self.assertRaises(LabError) as error:
+            with self.assertRaises(lab.LabError) as error:
                 lab.invoke("terraform", "apply", cwd=Path("."), stage="Terraform apply")
             self.assertEqual(str(error.exception), "Terraform apply failed (exit 1 on vultr_instance.bench[0])")
             run.return_value.stderr = r'last error: "{\"status\": 429, \"error\": \"sensitive\"}"'
-            with self.assertRaises(LabError) as error:
+            with self.assertRaises(lab.LabError) as error:
                 lab.invoke("vultr-cli", cwd=Path("."), stage="Vultr inventory")
             self.assertEqual(str(error.exception), "Vultr inventory failed (HTTP 429)")
