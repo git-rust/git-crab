@@ -615,6 +615,8 @@ compat.benchmark.conversion_ci	tests/compat/benchmark/conversion_ci.py	helper	0	
 compat.benchmark.test_conversion_ci	tests/compat/benchmark/test_conversion_ci.py	pr	13	database-exchange	fixture	python	-	-
 compat.benchmark.conversion_issues	tests/compat/benchmark/conversion_issues.py	helper	0	database-exchange	fixture	python	compat.benchmark.conversion_copies	-
 compat.benchmark.test_conversion_issues	tests/compat/benchmark/test_conversion_issues.py	pr	15	database-exchange	fixture	python	-	-
+compat.benchmark.conversion_issue_history	tests/compat/benchmark/conversion_issue_history.py	helper	0	database-exchange	fixture	python	compat.benchmark.test_conversion_issue_history	-
+compat.benchmark.test_conversion_issue_history	tests/compat/benchmark/test_conversion_issue_history.py	pr	18	database-exchange	fixture	python	-	-
 compat.benchmark.conversion_grants	tests/compat/benchmark/conversion_grants.py	helper	0	database-exchange	fixture	python	compat.benchmark.test_conversion_grants	-
 compat.benchmark.test_conversion_grants	tests/compat/benchmark/test_conversion_grants.py	pr	20	database-exchange	fixture	python	-	-
 compat.benchmark.conversion_readers	tests/compat/benchmark/conversion_readers.py	helper	0	database-exchange	fixture	python	compat.benchmark.test_conversion_upload_api	-

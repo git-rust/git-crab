@@ -336,3 +336,44 @@ The original Git history, repository path remapping, web access, queued
 work, reverse conversion and converted replay still require separate
 checks. Run the offline controls with
 `python3 -B scripts/compat.py run compat.benchmark.test_conversion_grants --timeout 90`.
+
+### Import and edit the round A UI work item
+
+Use the private pins and generated project setup above. Run this separately
+from `--upload-api` so each rehearsal issues local credentials once.
+
+```bash
+python3 -B tests/compat/benchmark/conversion_keys.py "${pins[@]}" \
+  --checkpoint "$FENCED_CAPTURE" --executable "$FORGE_BIN" \
+  --project-grants --project-issues
+python3 -B scripts/compat.py run compat.benchmark.test_conversion_issue_history --timeout 120
+```
+
+The probe imports the two verified rows from `ce/issues` twice, following
+[the E8 forward driver](../../../tools/e8/forward-core.sh). The first
+import must create both issues and 44 state events. The retry must create
+nothing. Reject any skipped records. Compare the target project and issue
+mappings, authors, IIDs, titles, null or empty descriptions, timestamps
+and the ordered events against the export. Target IDs can differ from CE
+IDs but must remain stable across retries.
+
+A flat list of event IDs, authors, states and times cannot distinguish the
+work item from the marker. Inside a transaction on the private target,
+the control moves the first event to the marker. Check that only its
+parent changed, require rejection and verify the original rows after
+rollback. A matching run reports `project_issues.wrong_parent_rejected=true`.
+
+The owner reads both issues and their timelines through the local API.
+Match every event to its target ID, work item and mapped user. The marker
+must have an empty timeline. Confirm the deleted IID returns 404. The other
+three imported users and an anonymous reader cannot see the work item's
+events. Only then does the owner close it with one PUT. Verify one new
+local event without a CE ID, retry the original import, restart GitCrab
+and repeat the independent reads. All 44 imported events must survive,
+followed by the new closure.
+
+Exit 0 confirms this native subset on generated repositories. A missing
+read, overwritten edit or accepted control exits 2. The check observes
+the deleted IID but does not allocate a new issue or verify the original
+high-water mark from `internal_ids`. It leaves the full forward conversion,
+reverse conversion and paired replay open and awards no behavioral passes.
