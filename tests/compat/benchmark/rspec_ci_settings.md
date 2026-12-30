@@ -57,3 +57,21 @@ Only fixed classifications and known field names from errors are retained.
 Exit 0 means `local_match`, 1 means `difference` and 2 means `blocked` for
 the server diagnostic. This probe cannot verify an actual MR pipeline,
 the CE server, a transfer or performance.
+
+## Mandatory pipeline success for three QA examples
+
+Add `--require-success` to the local command and use a fresh output file.
+Three [MR examples](rspec_mr_pipelines.md) at lines 77, 141 and 188
+require both CI settings. The pinned QA project helper at
+`qa/qa/resource/project.rb:379` sends a project PUT with
+`only_allow_merge_if_pipeline_succeeds` and checks for HTTP 200.
+
+With the skip setting enabled, the probe reads the default, requests
+mandatory success, reads again, restarts the server and checks persistence.
+It then disables mandatory success and verifies restoration before turning
+off the skip setting. Each read compares the owner’s REST project with
+GraphQL `onlyAllowMergeIfPipelineSucceeds` and the current skip setting.
+A missing Boolean, rejected update or lost value produces a difference
+even if the original skip probe succeeds. An unavailable fixture blocks
+the diagnostic. The `success` section lists the three affected QA IDs.
+The probe opens no MR and gives these examples no execution credit.

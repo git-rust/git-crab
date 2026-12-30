@@ -97,8 +97,8 @@ compat.benchmark.test_rspec_inherited	tests/compat/benchmark/test_rspec_inherite
 compat.benchmark.rspec_mr_pipelines	tests/compat/benchmark/rspec_mr_pipelines.py	manual	1	benchmark-rspec	temp	ce-source,git,python,ruby	-	--ce-source <checkout> --scope <inventory-dir> --out <new-file>
 compat.benchmark.test_rspec_mr_pipelines	tests/compat/benchmark/test_rspec_mr_pipelines.py	pr	7	benchmark-rspec	fixture	python	-	-
 compat.benchmark.rspec_ci_settings	tests/compat/benchmark/rspec_ci_settings.py	manual	1	benchmark-rspec	temp	ce-source,git,python,ruby	-	--ce-source <checkout> --scope <inventory-dir> --out <new-file>
-compat.benchmark.rspec_ci_settings_local	tests/compat/benchmark/rspec_ci_settings_local.py	manual	1	benchmark-rspec	temp	local,ce-source,git,python	-	--ce-source <checkout> --scope <inventory-dir> --binary <binary> --source-sha <sha> --binary-sha256 <digest> --out <new-file>
-compat.benchmark.test_rspec_ci_settings	tests/compat/benchmark/test_rspec_ci_settings.py	pr	8	benchmark-rspec	fixture	python	-	-
+compat.benchmark.rspec_ci_settings_local	tests/compat/benchmark/rspec_ci_settings_local.py	manual	1	benchmark-rspec	temp	local,ce-source,git,python	-	--ce-source <checkout> --scope <inventory-dir> --binary <binary> --source-sha <sha> --binary-sha256 <digest> --out <new-file> [--require-success]
+compat.benchmark.test_rspec_ci_settings	tests/compat/benchmark/test_rspec_ci_settings.py	pr	13	benchmark-rspec	fixture	python	-	-
 compat.benchmark.rspec_mr_events	tests/compat/benchmark/rspec_mr_events.py	manual	1	benchmark-rspec	temp	local,ce-source,git,python	-	--ce-source <checkout> --scope <inventory-dir> --binary <binary> --source-sha <sha> --binary-sha256 <digest> --out <new-file>
 compat.benchmark.test_rspec_mr_events	tests/compat/benchmark/test_rspec_mr_events.py	pr	16	benchmark-rspec	fixture	python	-	-
 compat.benchmark.rspec_inherited_local	tests/compat/benchmark/rspec_inherited_local.py	manual	1	benchmark-rspec	temp	local,git,python	-	--scope <inventory-dir> --binary <binary> --source-sha <sha> --binary-sha256 <digest> --out <new-file>
