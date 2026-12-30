@@ -317,6 +317,15 @@ With the optional step receipt below, the live step must also match.
 No logs or artifact contents are fetched. The verifier retains no API
 responses and never retries a failed check.
 
+Keep shard writers and cleanup stopped throughout verification. After the
+last GET and before the final clock check, the verifier checks the delivery
+set and hashes each remaining shard again. For watched deliveries it also
+checks the wave tickets, status and ledger receipt against their pins.
+This pass does not rebuild the ledger or ZIP. Each file is checked at the
+time it is read. A missing shard yields exit 1 with `missing` while the
+window is valid. Changed or extra deliveries and expiry yield exit 2.
+Redelivering identical bytes never extends the window.
+
 Require `actions_refreshed=true` and check `checked_at` (Unix seconds) in
 addition to the offline evidence. The result describes metadata observed
 during that check. GitHub does not provide an atomic snapshot, and a

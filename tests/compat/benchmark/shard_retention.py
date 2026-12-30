@@ -28,6 +28,29 @@ def standalone(incoming, expected=None):
             ledger.require(ledger.digest(ledger.read_file(incoming, name)) == digest, "changed delivery")
 
 
+def recheck_deliveries(args, plan, hashes):
+    """Check the pinned spool again after the four Actions reads, without replaying F02."""
+    incoming = args.incoming
+    ledger.require(incoming.is_dir() and not incoming.is_symlink(), "changed delivery directory")
+    names = {path.name for path in incoming.iterdir()}
+    ledger.require(names <= hashes.keys(), "extra delivery")
+    present = {name: hashes[name] for name in names}
+    if args.collector_status_sha256 is None:
+        standalone(incoming, present)
+    else:
+        spool = incoming.parent
+        issued = {f"wave-{i}.json": shards.digest(shard_watch.ticket(args.schedule_sha256, i, wave))
+                  for i, wave in enumerate(plan["waves"], 1)}
+        shard_watch.confirm_spool(spool, issued, present, issued.keys() | {"incoming", "status.json", "ledger"})
+        ledger.require(ledger.digest(ledger.read_file(spool, "status.json")) == args.collector_status_sha256,
+                       "changed collector status")
+        directory = spool/"ledger"
+        ledger.require(not directory.is_symlink()
+                       and ledger.digest(ledger.read_file(directory, "receipt.json")) == args.collector_ledger_sha256,
+                       "changed collector receipt")
+    return hashes.keys() - names
+
+
 def instant(value):
     moment = datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
     ledger.require(moment.strftime("%Y-%m-%dT%H:%M:%SZ") == value, "invalid UTC timestamp")
@@ -225,9 +248,13 @@ def process(args):
                        "separate private collector and retention roots required")
     else:
         standalone(args.incoming)
+
+    def incomplete(cases):
+        return dict(current=False, release=False, store_verified=False, missing=shard_watch.diagnostics(plan, bindings, cases))
+
     missing, batches, hashes = shard_watch.deliveries(args.incoming, plan, args.schedule_sha256)
     if missing:
-        return dict(current=False, release=False, store_verified=False, missing=shard_watch.diagnostics(plan, bindings, missing))
+        return incomplete(missing)
 
     def confirm_collection():
         status = shard_watch.verify(spool, run, scope, profile, bindings, parallel=args.parallel,
@@ -251,12 +278,16 @@ def process(args):
             result.update(collector_verified=True, collector_status_sha256=args.collector_status_sha256)
         else:
             standalone(args.incoming, hashes)
+        removed = set()
         if refresh:
             current = refresh_actions(args, run["gitcrab_sha"], started, args.archive.stat().st_size)
             ledger.require(current == pinned, "upload timestamps changed")
+            removed = recheck_deliveries(args, plan, hashes)
         completed = retention.now()
         check_window(args, completed)
         ledger.require(completed >= started, "clock moved backwards")
+        if removed:
+            return incomplete({key for key in bindings if publication.alias(key)+".json" in removed})
         if refresh:
             result.update(actions_refreshed=True, checked_at=completed)
         return result

@@ -84,8 +84,9 @@ class ShardRetention(unittest.TestCase):
             options[name] = path.rename(args["out"].parent / path.name)
         return dict(args, **options, store_issued_at=1000, store_expires_at=2000)
 
-    def uploader(self, status="match"):
-        args = dict(self.prepare(["match", status]), issued_at=850, expires_at=2500)
+    def uploader(self, status="match", *, watched=False):
+        create = self.collect if watched else self.prepare
+        args = dict(create(["match", status]), issued_at=850, expires_at=2500)
         receipt = self.execute(args, 0 if status == "match" else 1)["index_sha256"]
         store = self.store(args)
         revision = ledger.decode(store["metadata"].read_bytes())["workflow_run"]["head_sha"]
@@ -100,8 +101,8 @@ class ShardRetention(unittest.TestCase):
         return dict(store, uploader=path, uploader_sha256=ledger.digest(path.read_bytes()), workflow_id=98,
                     run_attempt=2, job_id=56), receipt, data
 
-    def upload(self, outcome="match"):
-        args, index, info = self.uploader(outcome)
+    def upload(self, outcome="match", *, watched=False):
+        args, index, info = self.uploader(outcome, watched=watched)
         upload = dict(number=8, name="canary upload", status="completed", conclusion="success",
                       started_at="1970-01-01T00:16:40Z", completed_at="1970-01-01T00:16:40Z")
         info["job"]["steps"] = [dict(upload, number=3, name="prepare"), upload]
@@ -182,14 +183,104 @@ class ShardRetention(unittest.TestCase):
         self.assertNotIn("upload_step_verified", result)
         self.assertNotIn("upload_receipt_sha256", result)
 
-    def fresh(self, status="match"):
-        args, index, info, _ = self.upload(status)
+    def fresh(self, status="match", *, watched=False):
+        args, index, info, _ = self.upload(status, watched=watched)
         artifact = ledger.decode(args["metadata"].read_bytes())
         return (
             dict(args, refresh_actions=True),
             index,
             [info["run"], info["job"], artifact, info["run"]],
         )
+
+    def change_during_refresh(self, args, index, reads, change, *, expected=2, now=1500):
+        sequence = iter(reads)
+
+        def read(*_):
+            item = next(sequence)
+            if get.call_count == 4:
+                change()
+            return item
+
+        with patch.object(tool, "actions_record", side_effect=read) as get:
+            result = self.execute(args, expected, receipt=index, now=now)
+        self.assertEqual(get.call_count, 4)
+        self.assertFalse(result["current"])
+        for key in ("collector_verified", "actions_refreshed", "compatible", "checked_at", "index_sha256"):
+            self.assertNotIn(key, result)
+        return result
+
+    def test_removed_deliveries_during_the_last_refresh_keep_the_missing_plan(self):
+        for watched in (False, True):
+            with self.subTest(watched=watched):
+                args, index, reads = self.fresh(watched=watched)
+                paths = list(args["incoming"].iterdir())
+                self.assertEqual([len(ingest.read(path)["batch"]["records"]) for path in paths], [2, 2])
+
+                def remove():
+                    for path in paths:
+                        path.unlink()
+
+                result = self.change_during_refresh(args, index, reads, remove, expected=1)
+                first, second = map(publication.alias, ("canary-0", "canary-1"))
+                self.assertEqual(result["missing"], [
+                    dict(wave=1, case=first, expected_observations=2, missing_prerequisites=[]),
+                    dict(wave=2, case=second, expected_observations=2, missing_prerequisites=[first]),
+                ])
+
+    def test_changed_bytes_or_an_extra_delivery_during_refresh_revoke_store_credit(self):
+        for watched in (False, True):
+            with self.subTest(watched=watched):
+                args, index, reads = self.fresh(watched=watched)
+                path = next(args["incoming"].iterdir())
+                raw = path.read_bytes()
+                self.change_during_refresh(args, index, reads, lambda: path.write_bytes(raw+b" "))
+                path.write_bytes(raw)
+                extra = args["incoming"]/"extra"
+                self.change_during_refresh(args, index, reads, lambda: extra.write_bytes(raw))
+
+    def test_collector_markers_still_bind_the_delivery_after_refresh(self):
+        args, index, reads = self.fresh(watched=True)
+        spool = args["incoming"].parent
+        for name in ("status.json", "wave-1.json", "ledger/receipt.json"):
+            with self.subTest(name=name):
+                path = spool/name
+                original = path.read_bytes()
+                try:
+                    self.change_during_refresh(args, index, reads, lambda: path.write_bytes(original+b" "))
+                finally:
+                    path.write_bytes(original)
+        with patch.object(tool, "actions_record", side_effect=reads):
+            result = self.execute(args, receipt=index, now=1500, stored=True)
+        self.assertTrue(result["collector_verified"])
+
+    def test_standalone_cannot_become_a_stopped_collector_during_refresh(self):
+        args, index, reads = self.fresh()
+        marker = args["incoming"].parent/"status.json"
+        self.change_during_refresh(args, index, reads, lambda: marker.write_bytes(b"{}"))
+
+    def test_redelivery_of_identical_bytes_cannot_extend_store_lifetime(self):
+        args, index, reads = self.fresh(watched=True)
+        path = next(args["incoming"].iterdir())
+
+        def replace():
+            data = path.read_bytes()
+            path.unlink()
+            path.write_bytes(data)
+
+        self.change_during_refresh(args, index, reads, replace, now=[1500, 1500, 1500, 2000])
+
+    def test_missing_shard_before_refresh_prevents_all_requests(self):
+        args, index, _ = self.fresh(watched=True)
+        original = tool.retain
+
+        def remove(*a, **kw):
+            result = original(*a, **kw)
+            next(args["incoming"].iterdir()).unlink()
+            return result
+
+        with patch.object(tool, "retain", side_effect=remove), patch.object(tool, "actions_record") as get:
+            self.execute(args, 2, receipt=index, now=1500)
+        get.assert_not_called()
 
     def test_action_reads_need_a_pinned_uploader(self):
         args, index, _ = self.fresh()
