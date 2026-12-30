@@ -38,9 +38,9 @@ jobs:
           set -euo pipefail
           [[ $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
           python3 -B tests/compat/test_qa_report.py
-          python3 -B deploy/test-ce-native-qa.py
-          python3 -B deploy/test-ce-design-qa.py
-          node --check deploy/ce_design_documents.cjs
+          python3 -B qa/test-ce-native-qa.py
+          python3 -B qa/test-ce-design-qa.py
+          node --check qa/ce_design_documents.cjs
       - uses: ./.github/actions/server-cache
       - name: Build this checkout's candidate
         run: cargo build --locked --package forge-server --bin forge-server
@@ -49,8 +49,8 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends libyaml-dev libssl-dev libffi-dev libgmp-dev libpq-dev libcurl4-openssl-dev zlib1g-dev
-          bash deploy/prepare-ce-qa.sh "$PROFILE"
-          docker pull "$(python3 -B -c 'from deploy.ce_lab import PIN; print(PIN)')"
+          bash qa/prepare-ce-qa.sh "$PROFILE"
+          docker pull "$(python3 -B -c 'from qa.ce_lab import PIN; print(PIN)')"
           echo "$RUNNER_TEMP/paired-$PROFILE/ruby/bin" >> "$GITHUB_PATH"
           echo "/usr/lib/postgresql/16/bin" >> "$GITHUB_PATH"
       - name: Record public design inputs before creating disposable accounts
@@ -76,15 +76,15 @@ jobs:
         if: >-
           success() && steps.prepare_qa.outcome == 'success' &&
           (matrix.profile == 'native' || steps.design_inputs.outcome == 'success')
-        run: bash deploy/check-ce-qa-browser.sh "$PROFILE"
+        run: bash qa/check-ce-qa-browser.sh "$PROFILE"
       # Keep a failed reset red while still collecting the independent QA and API results.
       - name: Run stock RSpec and REST validation against both private targets
         if: >-
           !cancelled() && matrix.profile == 'native' &&
           (steps.browser_reset.outcome == 'success' || steps.browser_reset.outcome == 'failure')
-        run: python3 -B deploy/ce_native_qa.py
+        run: python3 -B qa/ce_native_qa.py
       - name: Verify the original design annotation example and paired upload reads
         if: >-
           !cancelled() && matrix.profile == 'design' &&
           (steps.browser_reset.outcome == 'success' || steps.browser_reset.outcome == 'failure')
-        run: python3 -B deploy/ce_design_qa.py
+        run: python3 -B qa/ce_design_qa.py

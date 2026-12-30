@@ -1,5 +1,0 @@
-services:
-  gitcrab-web:
-    extends:
-      file: compose.ce-assets.yaml
-      service: app

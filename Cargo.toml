@@ -1,7 +1,5 @@
 [workspace]
-members = ["interop/ce-web"]
-default-members = [".", "interop/ce-web"]
-exclude = ["interop/gitaly", "interop/ce-work-items"]
+exclude = ["interop/ce-web", "interop/gitaly", "interop/ce-work-items"]
 resolver = "3"
 
 [workspace.lints.clippy]

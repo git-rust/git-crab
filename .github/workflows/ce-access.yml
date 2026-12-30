@@ -21,11 +21,11 @@ jobs:
           persist-credentials: false
       - name: Check all 92 access cases offline
         run: |
-          python3 -B deploy/test-ce-access.py
-          python3 -B deploy/test-ce-ci-history.py
+          python3 -B qa/test-ce-access.py
+          python3 -B qa/test-ce-ci-history.py
           git lfs version
-          test -s deploy/ce_lab.py
-          test -s deploy/ce_import.py
+          test -s qa/ce_lab.py
+          test -s qa/ce_import.py
       - uses: ./.github/actions/server-cache
       - name: Build the locked candidate and native access regressions
         run: cargo test --locked --package forge-server --test server --no-run
@@ -34,11 +34,11 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/access"
           "$RUNNER_TEMP/access/bin/python" -m pip install playwright==1.56.0
           "$RUNNER_TEMP/access/bin/python" -m playwright install --with-deps chromium
-          "$RUNNER_TEMP/access/bin/python" -B deploy/test-ce-access-browser.py
+          "$RUNNER_TEMP/access/bin/python" -B qa/test-ce-access-browser.py
           echo "$RUNNER_TEMP/access/bin" >> "$GITHUB_PATH"
       - name: Compare one private project on CE, after conversion and after restore
         env:
           LAB_ENVIRONMENT: ${{ runner.environment }}
         run: |
           export PATH="/usr/lib/postgresql/16/bin:$PATH"
-          python3 -B deploy/ce_access.py
+          python3 -B qa/ce_access.py

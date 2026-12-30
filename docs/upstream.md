@@ -4,7 +4,7 @@ GitCrab uses GitLab FOSS CE 19.6.2 as its compatibility reference. The REST sche
 
 ## Components and templates
 
-- The [frontend guide](../frontend/README.md) shows how to check out the matching Vue and Haml sources. The [GraphQL fixtures](../frontend/vendor/gitlab/) used by tests and the compatibility probe retain the [GitLab license](../frontend/vendor/gitlab/LICENSE). The embedded browser archive contains the upstream distribution notices under `licenses/`.
+- The [frontend guide](../tools/frontend/README.md) shows how to check out the matching Vue and Haml sources. The [GraphQL fixtures](../tools/frontend/vendor/gitlab/) used by tests and the compatibility probe retain the [GitLab license](../tools/frontend/vendor/gitlab/LICENSE). The embedded browser archive contains the upstream distribution notices under `licenses/`.
 - The [CI template archive](../src/ci/ce-ci-templates.zip) contains templates from `lib/gitlab/ci/templates` and the upstream license. To rebuild it, run [`scripts/generate-ce-ci-templates.sh /path/to/gitlab-foss`](../scripts/generate-ce-ci-templates.sh) from the repository root. You need Bash, Git, tar, Info-ZIP (`zip`), GNU Findutils and GNU Coreutils.
 - See the [project API template sources](../src/v4/templates/SOURCES.md) for the origin and separate license notices of the built-in templates.
 - The [browser route inventory](../tests/fixtures/ce-19.6.2/ce-web-routes.tsv) records upstream controllers, routes and JavaScript entry points for browser tests.

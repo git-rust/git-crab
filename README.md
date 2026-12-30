@@ -13,8 +13,6 @@
 
 [Try it](#try-gitcrab) · [What works](#what-works-today) · [Contribute](#make-your-first-contribution) · [Roadmap](https://github.com/git-rust/git-crab/issues/22) · [Quality checks](https://github.com/git-rust/git-crab/actions/workflows/quality.yml) · [Get help](SUPPORT.md) · [Report a vulnerability](SECURITY.md)
 
-**English** · [Русский](README.ru.md)
-
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/project-dark.webp">
   <img src="docs/screenshots/project-light.webp" alt="Project page with files, the last commit and its pipeline status" width="860">
@@ -86,11 +84,34 @@ High availability across several nodes and GitLab Enterprise Edition features ar
 
 | You have | Start here |
 | --- | --- |
+| A checkout, Docker Compose and OpenSSL | [Build with Compose](#build-with-compose) |
 | Docker with Compose, amd64 or arm64 | [Run from Docker Hub](#run-from-docker-hub) |
 | Debian 13 | [Linux archive](docs/linux.md) from [GitHub Releases](https://github.com/git-rust/git-crab/releases) |
 | A Rust toolchain | [Build from source](#run-locally-on-linux-with-bash) |
 
 **[0.1.0-alpha.4](CHANGELOG.md)** adds optional Git over SSH, design discussions and checks for imported history. Upgrading from alpha.3 applies 39 database migrations. [Back up first](docs/operations.md#backup-and-restore). Check the [release and build results](https://github.com/git-rust/git-crab/releases/tag/v0.1.0-alpha.4) and [verify the archives and signed images](docs/releasing.md#verify-a-download). The Docker Hub `latest` tag can point to an older build.
+
+### Build with Compose
+
+From the root of a fresh checkout, generate a database password once. If
+`.env` already exists, keep the original `FORGE_DB_PASSWORD`. For an existing
+installation, [check the Compose paths and volume names](docs/operations.md#keep-existing-compose-volumes)
+before upgrading.
+
+```sh
+(umask 077; set -C; printf 'FORGE_DB_PASSWORD=%s\n' "$(openssl rand -hex 32)" > .env)
+```
+
+Start GitCrab, PostgreSQL and Caddy with one command.
+
+```sh
+docker compose up --build -d --wait
+```
+
+[Check readiness and create the first user](docs/operations.md#build-a-local-instance)
+before [signing in](https://localhost:3443/users/sign_in). HTTPS on port 3443
+and Git SSH on port 2222 listen on loopback. The [default stack](compose.yaml)
+uses its own local certificate authority.
 
 ### Run from Docker Hub
 
@@ -133,7 +154,12 @@ The [contributing guide](CONTRIBUTING.md) walks you through a first PR, includin
 
 ## Deployment and compatibility
 
-The default build embeds the [GitLab CE 19.6.2 frontend](docs/ce-assets.md). GitCrab serves the assets, navigation and supported CE pages from the same origin. See the [frontend guide](frontend/README.md) to open the pinned Vue sources and trace a browser request through the Rust handlers. The [reference environment](docs/ce-web.md) runs a separate GitLab CE server for comparison.
+The [Rust server](src/main.rs) embeds the [GitLab CE 19.6.2 frontend](docs/ce-assets.md)
+from [web/](web/). The [frontend guide](tools/frontend/README.md) traces a
+browser request from the pinned Vue sources to the Rust handlers. The
+[deployment tools](deploy/README.md) install GitCrab. The [QA tools](qa/)
+include [original GitLab E2E tests](qa/gitlab_e2e/README.md) and a separate
+[CE reference environment](docs/ce-web.md) for comparison.
 
 The [GitLab CE Compatibility and Performance Benchmark](https://github.com/git-rust/git-crab-compat/tree/main/benchmark) compares GitCrab with GitLab FOSS CE 19.6.2 on disposable instances. To run it, use `git submodule update --init tools/ce` from the repository root and follow `tools/ce/benchmark/README.md`. GitCrab builds and runs without this submodule.
 

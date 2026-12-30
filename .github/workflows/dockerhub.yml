@@ -16,9 +16,18 @@ on:
       - scripts/package-ce.py
       - scripts/ce-19.6.2-*-assets.json
       - tests/fixtures/ce-19.6.2/ce-web-routes.tsv
-      - compose.hub*.yaml
-      - compose.host-ssh.yaml
+      - tools/frontend/vendor/gitlab/LICENSE
+      - compose.yaml
       - deploy/**
+      - qa/image_ssh.py
+      - qa/test-archive.sh
+      - qa/test-host.sh
+      - qa/test-image.sh
+      - qa/test-install.sh
+      - qa/test-release.sh
+      - qa/test-upgrade.sh
+      - qa/test_release.py
+      - qa/upgrade-*.sh
       - docs/linux.md
       - docs/releasing.md
       - CHANGELOG.md
@@ -75,9 +84,9 @@ jobs:
         run: python3 deploy/release.py gate
       - run: |
           gh attestation verify --help | grep -F -- --source-digest
-          bash deploy/test-release.sh
-          bash deploy/test-host.sh
-          bash deploy/test-install.sh
+          bash qa/test-release.sh
+          bash qa/test-host.sh
+          bash qa/test-install.sh
 
   image:
     needs: checks
@@ -118,15 +127,15 @@ jobs:
       - name: Verify HTTP, SSH, replacement and restore on the image and standalone archive
         run: |
           # Each suite creates its own Compose projects, ports and volumes.
-          bash deploy/test-image.sh &
+          bash qa/test-image.sh &
           image_pid=$!
           status=0
-          bash deploy/test-archive.sh "assets/gitcrab-v$VERSION-linux-$ARCH.tar.gz" "$VERSION" "$ARCH" || status=$?
+          bash qa/test-archive.sh "assets/gitcrab-v$VERSION-linux-$ARCH.tar.gz" "$VERSION" "$ARCH" || status=$?
           wait "$image_pid" || status=$?
           exit "$status"
       - name: Rehearse upgrade from alpha.1 and recovery on independent volumes
         timeout-minutes: 10
-        run: bash deploy/test-upgrade.sh
+        run: bash qa/test-upgrade.sh
       - name: Inventory the image and archive
         run: bash deploy/sbom.sh "$GITCRAB_IMAGE" "$VERSION" "$ARCH" assets
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

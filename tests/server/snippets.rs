@@ -66,7 +66,7 @@ fn snippet_content(
 ) -> Value {
     // Replay the original GitLab FOSS query unchanged, including its type names and directives.
     let query = include_str!(
-        "../../frontend/vendor/gitlab/app/graphql/queries/snippet/snippet_blob_content.query.graphql"
+        "../../tools/frontend/vendor/gitlab/app/graphql/queries/snippet/snippet_blob_content.query.graphql"
     );
     snippet_query(
         base,
@@ -1417,7 +1417,7 @@ fn snippet_http_push_publishes_files_and_keeps_read_only_clients_out() {
         &gid,
         None,
         include_str!(
-            "../../frontend/vendor/gitlab/app/graphql/queries/snippet/snippet.query.graphql"
+            "../../tools/frontend/vendor/gitlab/app/graphql/queries/snippet/snippet.query.graphql"
         ),
         json!({}),
     );

@@ -5,8 +5,8 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 
 check_clippy() {
     local flags=(-D warnings)
-    if [[ $manifest == Cargo.toml ]]; then
-        # Keep the five workspace audit lints visible without promoting them to errors.
+    if [[ $package == forge-server || $package == forge-ce-web ]]; then
+        # Keep the five audit lints visible without promoting them to errors.
         flags+=(--force-warn=clippy::{unwrap_used,expect_used,panic,todo,unimplemented})
     fi
     if [[ ${GITHUB_ACTIONS:-} != true ]]; then
@@ -34,7 +34,8 @@ fi
 
 for package in "$@"; do
     case "$package" in
-        forge-server|forge-ce-web) manifest=Cargo.toml ;;
+        forge-server) manifest=Cargo.toml ;;
+        forge-ce-web) manifest=interop/ce-web/Cargo.toml ;;
         forge-gitaly) manifest=interop/gitaly/Cargo.toml ;;
         forge-ce-work-items) manifest=interop/ce-work-items/Cargo.toml ;;
         *)

@@ -21,8 +21,8 @@ jobs:
           persist-credentials: false
       - name: Check Runner isolation controls offline
         run: |
-          python3 -B deploy/test-ce-ci-history.py
-          python3 -B deploy/test-ce-runner.py
+          python3 -B qa/test-ce-ci-history.py
+          python3 -B qa/test-ce-runner.py
           test -s tests/server/run_migration/stores/push.rs
       - uses: ./.github/actions/server-cache
       - name: Build the locked candidate and native coordinator regression
@@ -32,4 +32,4 @@ jobs:
           LAB_ENVIRONMENT: ${{ runner.environment }}
         run: |
           export PATH="/usr/lib/postgresql/16/bin:$PATH"
-          python3 -B deploy/ce_runner.py
+          python3 -B qa/ce_runner.py

@@ -5,8 +5,13 @@ edition = "2024"
 publish = false
 default-run = "forge-ce-web"
 
-[lints]
-workspace = true
+[lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+todo = "warn"
+unimplemented = "warn"
+dbg_macro = "deny"
 
 [features]
 profile-store = ["dep:sqlx"]

@@ -14,8 +14,8 @@ The comparison target is [GitLab FOSS CE 19.6.2](upstream.md). A checked box cov
 
 ## 1. Installation and storage
 
-- [x] **[v0.1.0-alpha.1](https://github.com/git-rust/git-crab/releases/tag/v0.1.0-alpha.1).** Both Linux amd64 and arm64 passed [the image and archive tests](https://github.com/git-rust/git-crab/actions/runs/50696706655). The [test](../deploy/test-image.sh) checks readiness, loads the sign-in form, creates a user and project, pushes over HTTP, replaces the containers and reads back the same commit.
-- [x] **Private services.** [Host Compose](../compose.host.yaml) keeps PostgreSQL off public ports and binds the app to loopback. The app has a 512 MiB limit and PostgreSQL has 320 MiB by default.
+- [x] **[v0.1.0-alpha.1](https://github.com/git-rust/git-crab/releases/tag/v0.1.0-alpha.1).** Both Linux amd64 and arm64 passed [the image and archive tests](https://github.com/git-rust/git-crab/actions/runs/50696706655). The [test](../qa/test-image.sh) checks readiness, loads the sign-in form, creates a user and project, pushes over HTTP, replaces the containers and reads back the same commit.
+- [x] **Private services.** [Host Compose](../deploy/compose/host.yaml) keeps PostgreSQL off public ports and binds the app to loopback. The app has a 512 MiB limit and PostgreSQL has 320 MiB by default.
 - [ ] **Capacity.** Measure a representative workload on the target hardware. Memory limits alone cannot predict how many concurrent users the host will support.
 - [x] **Upgrade rehearsal.** On [amd64 and arm64](https://github.com/git-rust/git-crab/actions/runs/51145050399), the [packaged rehearsal](operations.md#run-the-packaged-upgrade-rehearsal) upgraded synthetic data from alpha.1 and independently restored the previous version on fresh volumes. Rehearse on an isolated copy of your own data before an upgrade.
 
@@ -35,7 +35,7 @@ The comparison target is [GitLab FOSS CE 19.6.2](upstream.md). A checked box cov
 
 ## 4. Browser and API compatibility
 
-- [x] The default binary and image include [GitLab CE 19.6.2 browser assets](ce-assets.md). Run `npm --prefix frontend run verify` to check the release files and dependencies for every entry point in the [route inventory](../tests/fixtures/ce-19.6.2/ce-web-routes.tsv).
+- [x] The default binary and image include [GitLab CE 19.6.2 browser assets](ce-assets.md). Run `npm --prefix tools/frontend run verify` to check the release files and dependencies for every entry point in the [route inventory](../tests/fixtures/ce-19.6.2/ce-web-routes.tsv).
 - [x] The server handles selected [private project queries](../tests/server/graphql_browser.rs) and [release asset actions](../tests/server/release_assets.rs).
 - [ ] Compare [desktop and mobile captures](../tests/visual/README.md) with the pinned CE version. The inventory identifies the upstream page behind each supported workflow. Its coverage excludes CE features without a GitCrab counterpart. Check navigation and persisted changes for empty, populated and denied states.
 - [ ] Run [REST, GraphQL and upstream QA comparisons](../tests/compat/README.md) against both systems. The [pinned inventory](../tests/fixtures/ce-19.6.2/) contains 1,544 REST routes, 991 GraphQL operations, 953 root fields and 368 QA examples. An endpoint returning HTTP 200 can still expose the wrong fields or permissions.
@@ -90,7 +90,7 @@ source needs no new commit. Protected sources require both push and force-push a
   clean and conflicting cases used `skip_ci=true` without CI configuration,
   as in the [earlier run](https://github.com/git-rust/git-crab/actions/runs/51962018157/job/160657209051).
   Repeat the [test](../tests/server/merge_request_versions/rebase.rs) with
-  `python3 -B deploy/ce_profiles.py rebase` in the
+  `python3 -B qa/ce_profiles.py rebase` in the
   [isolated lab](../tests/compat/README.md#manual-isolated-profiles).
 - [ ] Compare CI suppression on a configured project, the default value of
   [`skip_ci`](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/lib/api/merge_requests.rb#L1034-1064),
@@ -114,7 +114,7 @@ source needs no new commit. Protected sources require both push and force-push a
 - [ ] Follow the [candidate scope and recorded blockers](ce-rehearsal.md). Complete [one paired benchmark](https://github.com/git-rust/git-crab-compat/blob/main/benchmark/tools/e8/exchange.md) on synthetic data. Run CE and GitCrab in parallel, exchange their databases with matching storage, then repeat the same operations. Verify the other system's writes, IDs, files and deletions before creating new data.
 - [ ] Require zero lost data, access errors, failed samples and unexplained UI differences. Reconcile all required contracts in both rounds. Report skipped and missing cases separately.
 - [ ] For equal workloads require p95 latency, CI queue p95, CPU time, mean and peak PSS memory no higher than CE, and throughput no lower. Report disk and network traffic separately.
-- [ ] Rehearse rollback after new writes, including the [separate crash replay](../CONTRIBUTING.md#integration-and-browser-tests). The routine Quality run skips that CE-dependent test.
+- [ ] Rehearse rollback before writes, after an acknowledgement and after a lost response. Verify each continuous transfer and recovery window against the [Compatibility Ready criteria](../CLEANUP_PLAN.md#compatibility-ready-criteria). Run the [separate crash replay](../CONTRIBUTING.md#integration-and-browser-tests) on a disposable CE instance. The routine Quality run skips that CE-dependent test.
 
 ## Outside this release target
 

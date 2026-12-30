@@ -54,7 +54,10 @@ From the repository root, run formatting checks, Clippy and the test suite with 
 ./scripts/check-rust
 ```
 
-To check one package, pass its name. For example, run the CE web adapter checks with `./scripts/check-rust forge-ce-web`.
+Pass a package name to check just the server (`./scripts/check-rust forge-server`)
+or an adapter (`./scripts/check-rust forge-ce-web`). The optional CE web
+adapter has its own [manifest](interop/ce-web/Cargo.toml) and lockfile. Build
+it separately with `cargo build --locked --manifest-path interop/ce-web/Cargo.toml`.
 
 ## Integration and browser tests
 
@@ -73,9 +76,9 @@ The separate crash replay writes to an isolated GitLab CE 19.6.2 instance and sc
 cargo test --locked --test server -- --ignored --exact migration_rehearsal::rollback::replay_confirmed_writes_after_a_crash
 ```
 
-For a fresh, isolated CE lab on Linux, run `python3 deploy/test-ce-rollback.py baseline` with Docker Compose and the same PostgreSQL and Rust prerequisites. The manual **Isolated CE rollback rehearsal** workflow runs only on main. Each job uses the pinned reference image, fresh volumes, an internal Docker network and a private loopback relay. It creates its own disposable credentials, checks the CE revision, requires one passing case with zero skipped tests, and checks container, volume and network cleanup. It publishes only aggregate evidence and never uploads raw test output. A missing lab or failed cleanup fails the job.
+For a fresh, isolated CE lab on Linux, run `python3 qa/test-ce-rollback.py baseline` with Docker Compose and the same PostgreSQL and Rust prerequisites. The manual **Isolated CE rollback rehearsal** workflow runs only on main. Each job uses the pinned reference image, fresh volumes, an internal Docker network and a private loopback relay. It creates its own disposable credentials, checks the CE revision, requires one passing case with zero skipped tests, and checks container, volume and network cleanup. It publishes only aggregate evidence and never uploads raw test output. A missing lab or failed cleanup fails the job.
 
-The second job runs `python3 deploy/test-ce-rollback.py expanded` on a separate fresh CE instance. It provisions a second temporary account and tests two projects sharing issue and merge request IIDs. The same client-ledger test can run on two local GitCrab databases without CE.
+The second job runs `python3 qa/test-ce-rollback.py expanded` on a separate fresh CE instance. It provisions a second temporary account and tests two projects sharing issue and merge request IIDs. The same client-ledger test can run on two local GitCrab databases without CE.
 
 ```sh
 cargo test --locked --test server -- migration_rehearsal::rollback::expanded::ledger::
@@ -102,7 +105,7 @@ Write new tests in Rust or use [upstream GitLab QA scenarios](tests/compat/READM
 
 ## Frontend
 
-Run `npm --prefix frontend run upstream` to check out the matching GitLab CE sources. The [frontend guide](frontend/README.md) traces a page from its Haml template and Vue entry point to GitCrab's Rust handlers and browser test. Rebuild the server after changing embedded HTML or the CE archive. Verify the archive with `python3 scripts/package-ce.py`.
+Run `npm --prefix tools/frontend run upstream` to check out the matching GitLab CE sources. The [frontend guide](tools/frontend/README.md) traces a page from its Haml template and Vue entry point to GitCrab's Rust handlers and browser test. Rebuild the server after changing embedded HTML or the CE archive. Verify the archive with `python3 scripts/package-ce.py`.
 
 For a page change, update its [route inventory](tests/fixtures/ce-19.6.2/ce-web-routes.tsv) entry and run the associated browser test. The [packaging guide](docs/ce-assets.md) covers changing the set of CE scripts, page styles or illustrations.
 

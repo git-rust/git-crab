@@ -24,6 +24,20 @@ restore() {
     fi
 }
 
+verify_trial_base() {
+    local prefix=$1
+    cmp "${prefix}hub.yaml" deploy/compose/hub.yaml || return 1
+    if [[ $prefix == */compose. ]]; then
+        # A previous installation can differ only in the relocated extends path.
+        sed 's@^      file: deploy/compose/hub\.yaml$@      file: compose.hub.yaml@' deploy/compose/host.yaml |
+            cmp - "${prefix}host.yaml"
+    else
+        cmp "${prefix}host.yaml" deploy/compose/host.yaml
+    fi
+}
+
+if [[ -n ${BASH_SOURCE[0]:-} && ${BASH_SOURCE[0]} != "$0" ]]; then return 0; fi
+
 open_trial() {
     revision=${1:-} digest=${2:-} domain=${3:-} previous=${4:-}
     [[ ( $# == 3 || $# == 4 ) && $revision =~ ^[0-9a-f]{40}$ && $digest =~ ^sha256:[0-9a-f]{64}$ ]] || exit 64
@@ -49,7 +63,10 @@ open_trial() {
     [[ $(readlink "$root/current") == "$prior" && ! -e $marker && ! -L $marker && ! -e /opt/gitcrab/ce-web ]]
     grep -Fxq "GITCRAB_DOMAIN=$domain" "$config"
     [[ -z $(ss -H -ltn 'sport = :2223') ]]
-    old=(docker compose --env-file "$config" --env-file "$prior/revision.env" -p gitcrab -f "$prior/compose.host.yaml")
+    prefix=$prior/deploy/compose/
+    if [[ ! -f ${prefix}host.yaml ]]; then prefix=$prior/compose.; fi
+    old=(docker compose --project-directory "$prior" --env-file "$config" --env-file "$prior/revision.env"
+        -p gitcrab -f "${prefix}host.yaml")
     db=$("${old[@]}" ps -q db)
     [[ -n $db && -n $("${old[@]}" ps -q gitcrab-web) ]]
     empty='singleton AND NOT signup_enabled AND can_create_group AND top_level_group_creation_enabled
@@ -63,17 +80,17 @@ open_trial() {
     git clone -q --depth 1 --filter=blob:none --no-checkout https://github.com/git-rust/git-crab.git "$release"
     cd "$release"
     [[ $(git rev-parse HEAD) == "$revision" ]]
-    git sparse-checkout set --no-cone /compose.host.yaml /compose.hub.yaml /compose.host-trial.yaml /deploy/gitcrab-deploy
+    git sparse-checkout set --no-cone /deploy/compose/{host,hub,host-trial}.yaml /deploy/gitcrab-deploy
     git checkout -q --detach "$revision"
     # This operation must be reversible without changing the schema or database service.
     [[ $(git rev-parse HEAD:migrations) == "$(git -C "$prior" rev-parse HEAD:migrations)" ]]
-    cmp "$prior/compose.hub.yaml" compose.hub.yaml
-    cmp "$prior/compose.host.yaml" compose.host.yaml
+    verify_trial_base "$prefix"
     image=ruthercode/gitcrab@$digest
     docker pull "$image"
     [[ $(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image") == "$revision" ]]
     printf 'GITCRAB_REVISION=%s\nGITCRAB_DIGEST=%s\n' "$revision" "$digest" > revision.env
-    trial=(docker compose --env-file "$config" --env-file revision.env -p gitcrab -f compose.host.yaml -f compose.host-trial.yaml)
+    trial=(docker compose --project-directory . --env-file "$config" --env-file revision.env -p gitcrab
+        -f deploy/compose/host.yaml -f deploy/compose/host-trial.yaml)
     "${trial[@]}" config --format json | jq -e --arg image "$image" '
         .services.db.ports == null and (.services["gitcrab-web"] |
             .image==$image and .build==null and .mem_limit=="536870912" and
