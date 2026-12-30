@@ -6,6 +6,7 @@ from urllib.parse import quote
 import ledger
 import rename_clients as transport
 import rename_data as d
+import rename_wiki
 
 
 class Journey:
@@ -248,10 +249,6 @@ class Journey:
                     project=d.matches(data, dict(id=pid, path_with_namespace=d.PATHS[index]))
                 )
 
-    def search(self, scope):
-        hits = self.search_results("search." + scope, self.pid, scope, "R00needle")
-        return self.one(hits)
-
     def search_results(self, label, project, scope, term):
         ledger.require(d.positive(project), "unbound project search")
         route = f"/api/v4/projects/{project}/search?scope={scope}&search={term}"
@@ -347,9 +344,8 @@ class Journey:
             )
         )
         self.api("deleted", "W04", "get", pid, self.deleted, expected=404)
-        graph["search"] = self.search("issues")
-        hit = self.search("wiki_blobs")
-        self.check(home=d.matches(hit, dict(project_id=pid, path="Home.md")))
+        graph["search"] = self.one(self.search_results("search.issues", pid, "issues", "R00needle"))
+        rename_wiki.search(self, "search.wiki_blobs", pid, self.markdown)
         page = graph["wiki"] = self.api("wiki", "W06", "home", pid, "Home")
         self.check(content=d.matches(page, dict(content=self.markdown)))
         result = self.client.request("GET", f"/{path}/-/wikis/{self.image}")

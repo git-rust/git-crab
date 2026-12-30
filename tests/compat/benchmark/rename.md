@@ -228,7 +228,7 @@ failure invalidates the control with exit 2. Compare unrelated differences
 and the unobserved transfer in both reports. These checks do not register
 a Runner, execute CI jobs or award component or CE votes.
 
-## Follow Wiki images through the namespace change
+## Follow Wiki images and search results through the namespace change
 
 Add `--fork-wiki` to the local handoff. The source and personal fork each
 have a Home page that embeds an upload named `image.png`. Each upload has
@@ -248,11 +248,12 @@ run_wiki() {
 }
 run_wiki none
 run_wiki wrong-fork-image
+run_wiki wrong-wiki-search
 python3 -B scripts/compat.py run compat.benchmark.test_rename_wiki --timeout 90
 ```
 
-Use fresh output paths. The 54 extra W06 observations include three setup
-requests, four page reads, four fresh Wiki clones and 43 HTTP image reads.
+Use fresh output paths. The 58 extra W06 observations include three setup
+requests, four page reads, four searches, four fresh Wiki clones and 43 HTTP image reads.
 The fork's page ID and Markdown must survive transfer, rename and process
 restart. Match its upload path and exact image bytes over Git and HTTP.
 The Reporter can read the original project only before transfer, the
@@ -265,7 +266,7 @@ separate W02 checks retain the exact REST redirect requirements.
 
 CE anchors include `spec/requests/api/wikis_spec.rb:744-754`,
 `app/controllers/concerns/wiki_actions.rb:30,457-459` and
-`app/controllers/concerns/routable_actions.rb:6-9,45-55`. In the control,
+`app/controllers/concerns/routable_actions.rb:6-9,45-55`. In the image control,
 the owner's final fork HTTP request reads the renamed source upload.
 Require HTTP 200 with its exact PNG bytes, `fork_wiki_control_matched=true`,
 and one new `bytes` difference at `restart.verify.fork_wiki.fork.owner`.
@@ -273,6 +274,23 @@ Expect exit 1. A missing read or another Wiki failure invalidates the
 control with exit 2. Compare unrelated differences and the unobserved
 transfer across both reports. This single-engine run does not exercise a
 browser or establish CE parity.
+
+At each checkpoint the owner searches for `R00needle` in the source Wiki.
+With `--fork-wiki`, repeat the search in the fork. Both pages have the
+same name and first line. Require a single hit for the expected project,
+`Home.md` path and filename, `Home` basename, `main` ref and start line 1.
+Compare the complete two-line excerpt, including the upload link and
+trailing newline, with the Markdown seeded for that project. Keep excerpts
+and upload paths out of the report. The offline controls substitute only
+the excerpt while preserving the correct project ID and filename.
+
+The `wrong-wiki-search` control sends the last fork search to the renamed
+source after restart. Require HTTP 200 with the source excerpt, exit 1,
+`wiki_search_control_matched=true` and only `home` and `excerpt` differences
+at `restart.verify.fork_wiki.search`. Missing or ambiguous evidence exits 2.
+The CE sources in `lib/api/search.rb:20,382` and `lib/api/entities/blob.rb:6-17`
+identify the search scope and response fields. The exact excerpt is a local
+fixture check and contributes no CE votes.
 
 ## Fetch through the original URL after another project claims it
 
