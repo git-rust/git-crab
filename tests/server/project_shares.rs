@@ -251,6 +251,116 @@ fn sharing_caps_inherited_roles_and_rechecks_the_link_after_restart() {
 }
 
 #[test]
+#[ignore = "requires PostgreSQL, Git and curl"]
+fn issue_iids_stay_with_their_projects_after_membership_revocation_and_restart()
+-> std::io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let db = Postgres::start(root.path());
+    let owner = auth_for(&db, "owner");
+    let reporter = auth_for(&db, "reporter");
+    let developer = auth_for(&db, "developer");
+    let (app, base) = serve(db.forge(), root.path());
+    let post = |path: &str, body| api(&base, path, &owner, "POST", Some(body), 201);
+    let group = post(
+        "/api/v4/groups",
+        json!({"name":"team","path":"team","visibility":"private"}),
+    );
+    let subgroup = post(
+        "/api/v4/groups",
+        json!({"name":"tools","path":"tools","visibility":"private","parent_id":group["id"]}),
+    );
+    let projects = [
+        (&subgroup["id"], "compiler", "Compiler project marker"),
+        (&group["id"], "guide", "Guide project marker"),
+        (&subgroup["id"], "linter", "Linter project marker"),
+        (&group["id"], "release", "Release project marker"),
+    ]
+    .map(|(namespace, name, marker)| {
+        let project = post(
+            "/api/v4/projects",
+            json!({"namespace_id":namespace,"name":name,"visibility":"private","description":marker}),
+        );
+        let path = format!("/api/v4/projects/{}", project["id"]);
+        (path, project["id"].clone(), marker)
+    });
+    let group_members = format!("/api/v4/groups/{}/members", group["id"]);
+    let project_members = format!("{}/members", projects[0].0);
+    let reporter_user = api(&base, "/api/v4/user", &reporter, "GET", None, 200);
+    let developer_user = api(&base, "/api/v4/user", &developer, "GET", None, 200);
+    post(
+        &group_members,
+        json!({"user_id":reporter_user["id"],"access_level":20}),
+    );
+    post(
+        &project_members,
+        json!({"user_id":developer_user["id"],"access_level":30}),
+    );
+    let inherited_reporter = format!("{project_members}/all/{}", reporter_user["id"]);
+    let direct_developer = format!("{project_members}/{}", developer_user["id"]);
+    assert_eq!(
+        api(&base, &inherited_reporter, &owner, "GET", None, 200)["access_level"],
+        20
+    );
+
+    let titles = ["Compiler issue marker", "Guide issue marker"];
+    let posted = [0, 1].map(|index| {
+        post(
+            &format!("{}/issues", projects[index].0),
+            json!({"title":titles[index]}),
+        )
+    });
+    let iid = &posted[0]["iid"];
+    assert!(iid.as_u64().is_some_and(|iid| iid > 0));
+    assert_eq!(&posted[1]["iid"], iid);
+    let issue_paths = [0, 1].map(|index| format!("{}/issues/{iid}", projects[index].0));
+    let check_issue = |base: &str, actor: &tempfile::NamedTempFile, index: usize| {
+        let issue = api(base, &issue_paths[index], actor, "GET", None, 200);
+        assert_eq!(issue["project_id"], projects[index].1);
+        assert_eq!(&issue["iid"], iid);
+        assert_eq!(issue["title"], titles[index]);
+    };
+    let check_projects = |base: &str| {
+        for (path, id, marker) in &projects {
+            let detail = api(base, path, &owner, "GET", None, 200);
+            assert_eq!(&detail["id"], id);
+            assert_eq!(detail["description"], *marker);
+            assert_eq!(detail["visibility"], "private");
+        }
+    };
+    check_projects(&base);
+    for index in 0..issue_paths.len() {
+        check_issue(&base, &owner, index);
+        check_issue(&base, &reporter, index);
+    }
+    check_issue(&base, &developer, 0);
+    api(&base, &issue_paths[1], &developer, "GET", None, 404);
+
+    api(
+        &base,
+        &format!("{group_members}/{}", reporter_user["id"]),
+        &owner,
+        "DELETE",
+        None,
+        204,
+    );
+    drop(app);
+    let (_app, base) = serve(db.forge(), root.path());
+    check_projects(&base);
+    api(&base, &inherited_reporter, &owner, "GET", None, 404);
+    assert_eq!(
+        api(&base, &direct_developer, &owner, "GET", None, 200)["access_level"],
+        30
+    );
+    for (index, path) in issue_paths.iter().enumerate() {
+        check_issue(&base, &owner, index);
+        api(&base, path, &reporter, "GET", None, 404);
+    }
+    check_issue(&base, &developer, 0);
+    api(&base, &issue_paths[1], &developer, "GET", None, 404);
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires PostgreSQL, Git and curl or a disposable CE with two users"]
 fn empty_project_readme_is_explicit_null_for_code_readers() {
     super::paired::with_project(

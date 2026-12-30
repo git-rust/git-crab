@@ -63,7 +63,7 @@ def verified_attempts(ledger, directory, record, now):
     latest = {(case["case_id"], leg): 0 for case in profile for leg in case["legs"]}
     if expected.keys() != latest.keys():
         raise ValueError("ledger targets disagree with the profile")
-    selected = []
+    selected = {}
     for event, observation in rows:
         key = event["case_id"], event["leg"]
         latest[key] = max(latest[key], event["attempt"])
@@ -73,10 +73,16 @@ def verified_attempts(ledger, directory, record, now):
             if not any(isinstance(observation.get(k), str) and observation[k].strip() for k in fields):
                 raise ValueError(f"{state} ledger observation requires an explanation")
         if event["attempt"] == expected[key]:
-            selected.append((event, observation))
+            selected[event["case_id"], event["leg"], event["step"], event["side"]] = (event, observation)
     if latest != expected:
         raise ValueError("latest ledger attempts disagree with the lab record")
-    return selected
+    return [
+        selected[case["case_id"], leg, step["id"], side]
+        for case in profile
+        for leg in case["legs"]
+        for step in case["steps"]
+        for side in ("reference", "candidate")
+    ]
 
 
 def identity(raw):
