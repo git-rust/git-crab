@@ -133,7 +133,7 @@ class ImportHistory(unittest.TestCase):
         with self.assertRaises(ValueError):
             history.after_close(self.before, self.before, history.instant(CLOSE))
 
-    def run_history(self, snapshots, *, skip=False):
+    def run_history(self, snapshots, *, skip=False, **options):
         mapping = b"synthetic mapping"
         (self.home/"mapped-users.tsv").write_bytes(mapping)
         self.enterContext(patch.object(history.local, "verify_database"))
@@ -149,7 +149,7 @@ class ImportHistory(unittest.TestCase):
                     f"{events} state events imported, {skipped} unverified or unsupported state events skipped\n").encode()
 
         self.cli.side_effect = [result(2, 0, 44, int(skip)), result(0, 2, 0, 0), result(0, 2, 0, 0)]
-        return history.exercise(self.home, {}, self.home/"binary", self.folder, self.raw, self.accounts, mapping)
+        return history.exercise(self.home, {}, self.home/"binary", self.folder, self.raw, self.accounts, mapping, **options)
 
     def snapshots(self):
         moved = deepcopy(self.before)
@@ -190,6 +190,35 @@ class ImportHistory(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "overwrote local edit"):
             self.run_history(snapshots)
         self.observe.assert_called_once()
+
+    def run_counter(self, *, changed_id=103, changed_iid=4, mode="transfer"):
+        stamp = history.instant("2026-03-03T00:00:00Z")
+        before = 3 if mode == "transfer" else 2
+        stored = dict(self.after, counts=[3, 2, 45])
+        created = history.counter.Allocation(103, before+1, stamp, stamp)
+        read = history.counter.Allocation(changed_id, changed_iid, stamp, stamp)
+        with patch.object(history.counter, "reserve", return_value=before), patch.object(history.counter, "verify"), \
+                patch.object(history.counter, "allocation", side_effect=[created, read]) as api, \
+                patch.object(history.counter, "readback") as sql:
+            result = self.run_history([*self.snapshots(), stored, stored], high=3, mode=mode)
+            self.assertEqual([call.kwargs["create"] for call in api.call_args_list], [True, False])
+            self.assertEqual(sql.call_count, 2)
+            return result
+
+    def test_fresh_creation_does_not_hide_counter_loss_after_restart(self):
+        full = self.run_counter()
+        self.assertEqual((full["starts"], full["native_creations"], full["iid_gap_before_write"]), (3, 1, 0))
+        self.assertIs(full["deleted_iid_reservation_verified"], True)
+
+    def test_omitted_transfer_proves_reuse_after_restart(self):
+        control = self.run_counter(changed_iid=3, mode="omit-control")
+        self.assertEqual(control["iid_gap_before_write"], 1)
+        self.assertIs(control["reused_deleted_iid"], True)
+        self.assertIs(control["deleted_iid_reservation_verified"], False)
+
+    def test_replaced_target_id_after_restart_fails(self):
+        with self.assertRaisesRegex(ValueError, "changed local issue"):
+            self.run_counter(changed_id=104)
 
     def test_requires_project_grants_and_one_credential_issuance(self):
         for option in (dict(), dict(project_grants=True, project_upload=True, upload_api=True)):

@@ -11,6 +11,7 @@ import tempfile
 import conversion
 import conversion_grants as grants
 import conversion_copies as copies
+import conversion_issue_counter as counter
 import conversion_issue_history as history
 import conversion_lfs as lfs
 import conversion_upload as upload
@@ -113,7 +114,9 @@ def imports(home, env, binary, folder, raw, plan):
 
 def exercise(checkpoint, executable, e8, source, binary, driver, attempt, *,
              project_grants=False, project_upload=False, project_lfs=False, upload_api=False, lfs_api=False,
-             project_issues=False):
+             project_issues=False, issue_counter=None):
+    ledger.require(issue_counter is None or (project_issues and issue_counter in counter.MODES),
+                   "issue counter requires project issues")
     ledger.require(not (project_lfs and project_grants), "choose one registry history")
     ledger.require(not lfs_api or project_lfs, "LFS API requires project LFS")
     ledger.require(not upload_api or project_upload, "upload API requires project upload")
@@ -129,6 +132,7 @@ def exercise(checkpoint, executable, e8, source, binary, driver, attempt, *,
         result = copies.clone(checkpoint, destination, e8, source, binary, driver, attempt)
         folder = destination/"inputs/ce"
         plan = expected(folder, raw)
+        high = counter.read_source(folder, raw, history.plan(folder, raw, plan)) if issue_counter else None
         attachment = upload.plan(folder.parent, raw, plan) if project_upload else None
         registry = lfs.plan(root, folder.parent, raw, plan) if project_lfs else None
         # Only execute the operator-selected build, never a file from the checkpoint.
@@ -147,7 +151,8 @@ def exercise(checkpoint, executable, e8, source, binary, driver, attempt, *,
             if project_grants:
                 result["project_grants"] = grants.exercise(home, env, selected, folder, raw, plan, mapping)
             if project_issues:
-                result["project_issues"] = history.exercise(home, env, selected, folder, raw, plan, mapping)
+                result["project_issues"] = history.exercise(home, env, selected, folder, raw, plan, mapping,
+                                                            high=high, mode=issue_counter)
             if registry is not None:
                 result["project_lfs"] = lfs.exercise(home, env, selected, folder, raw, plan, mapping, registry,
                                                      api=lfs_api)
@@ -169,6 +174,7 @@ def main(argv=None):
     parser.add_argument("--executable", type=Path, required=True)
     parser.add_argument("--project-grants", action="store_true", help="import grants on generated Git repositories")
     parser.add_argument("--project-issues", action="store_true", help="import and edit the UI history with --project-grants")
+    parser.add_argument("--issue-counter", choices=counter.MODES, help="check the deleted IID with --project-issues")
     parser.add_argument("--project-upload", action="store_true", help="check the attachment with --project-grants")
     parser.add_argument("--upload-api", action="store_true", help="replay attachment aliases and deletion after restart")
     parser.add_argument("--project-lfs", action="store_true", help="rehearse the frozen LFS registry history")
@@ -178,12 +184,15 @@ def main(argv=None):
         result = exercise(args.checkpoint, args.executable, copies.stages.read(args.e8),
                           args.source, args.binary, args.driver, args.attempt, project_grants=args.project_grants,
                           project_upload=args.project_upload, project_lfs=args.project_lfs,
-                          upload_api=args.upload_api, lfs_api=args.lfs_api, project_issues=args.project_issues)
+                          upload_api=args.upload_api, lfs_api=args.lfs_api, project_issues=args.project_issues,
+                          issue_counter=args.issue_counter)
     except (OSError, http.client.HTTPException, KeyError, TypeError, ValueError, AttributeError, RuntimeError,
             snapshot.CheckpointError, subprocess.SubprocessError):
         print(json.dumps(dict(invalid=True, behavioral_passes=0, release=False)))
         return 2
     print(json.dumps(result))
+    if args.issue_counter and not result["project_issues"]["deleted_iid_reservation_verified"]:
+        return 1
     return 0
 
 

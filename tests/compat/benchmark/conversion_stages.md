@@ -377,3 +377,48 @@ read, overwritten edit or accepted control exits 2. The check observes
 the deleted IID but does not allocate a new issue or verify the original
 high-water mark from `internal_ids`. It leaves the full forward conversion,
 reverse conversion and paired replay open and awards no behavioral passes.
+
+### Reserve the deleted issue IID before the next write
+
+A 404 alone cannot prove that a deleted number stays unavailable. Run both
+commands below on the same pinned inputs. Each invocation creates its own
+verified copy, PostgreSQL 17 cluster and GitCrab instance.
+
+```bash
+for mode in transfer omit-control; do
+  status=0
+  python3 -B tests/compat/benchmark/conversion_keys.py "${pins[@]}" \
+    --checkpoint "$FENCED_CAPTURE" --executable "$FORGE_BIN" \
+    --project-grants --project-issues --issue-counter "$mode" || status=$?
+  case "$mode/$status" in
+    transfer/0|omit-control/1) ;;
+    *) exit 1 ;;
+  esac
+done
+python3 -B scripts/compat.py run compat.benchmark.test_conversion_issue_counter --timeout 120
+```
+
+Before starting PostgreSQL, read the pinned plain `direct/ce.sql` dump
+as COPY data. Bind both exported issue IDs, IIDs and authors to the UI
+project and its `project_namespace_id`. The one namespace counter with
+`usage=0` must equal the deleted IID from round A. A missing, stale,
+ambiguous or unsupported dump exits 2. Never execute the dump.
+
+After importing the two issues, verify the target counter equals the
+largest visible IID. The `transfer` arm applies the counter update from
+[forward-relations.sh](../../../tools/e8/forward-relations.sh) only to the
+mapped project at that value. The `omit-control` arm skips the update.
+Both arms close the work item, repeat the import and restart GitCrab.
+Check the counter and all imported history before the owner creates one
+issue through the API. Read the new row and counter through SQL, restart
+GitCrab again, fetch the new issue by IID and repeat the SQL checks.
+The identity, timestamps, two import mappings and 45 events must agree.
+
+In `project_issues`, `iid_gap_after_import` and `iid_gap_before_write`
+measure how far the native counter trails the source at each stage.
+Exit 0 requires the new IID to follow the source high-water mark and
+the deleted IID to remain absent. Exit 1 records a confirmed allocation
+inside the reserved range. With visible IIDs 1 and 2 and deleted IID 3,
+the transfer allocates 4 and the control reuses 3. With a wider gap,
+`reused_deleted_iid` records only an exact collision. Inconsistent
+evidence exits 2. Neither arm grants CE parity or full conversion credit.
