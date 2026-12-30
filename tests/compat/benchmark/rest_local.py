@@ -29,6 +29,7 @@ import rest_merge_cancellations as cancellations
 import rest_commit_actions as writes
 import rest_nuget as nuget
 import rest_nuget_groups as group_feed
+import rest_terraform as modules
 import rest_npm as npm
 import rest_approvals as approvals
 import rest_protections as protections
@@ -267,16 +268,16 @@ def repository_refs(origin, token, source, timeout, *, path):
     return result.stdout.decode("ascii")
 
 
-def resource_reader(origin, credentials, users, contract, *, template_catalog=None, source=None, nuget_schemas=None):
+def resource_reader(origin, credentials, users, contract, *, template_catalog=None, source=None, registry_schemas=None):
     owner = credentials["owner"]
     group = api(origin, owner, "/groups", dict(name=contract.GROUP, path=contract.GROUP, visibility="private"))
     gid = group["id"]
     levels = {users["owner"]: 50, users["reporter"]: 20}
     api(origin, owner, f"/groups/{gid}/members", dict(user_id=users["reporter"], access_level=20))
-    if contract in (audiences, delivery, protections, writes, nuget, group_feed, npm, subscriptions, approvals, drafts, indexes, actions, cancellations):
+    if contract in (audiences, delivery, protections, writes, nuget, group_feed, modules, npm, subscriptions, approvals, drafts, indexes, actions, cancellations):
         api(origin, owner, f"/groups/{gid}/members", dict(user_id=users["maintainer"], access_level=40))
         levels[users["maintainer"]] = 40
-    if contract in (npm, nuget, group_feed):
+    if contract in (npm, nuget, group_feed, modules):
         developer = api(origin, credentials["developer"], "/user")
         require(developer["username"] == npm.DEVELOPER and developer.get("is_admin", False) is False
                 and type(developer["id"]) is int and developer["id"] > 0 and developer["id"] not in users.values())
@@ -296,7 +297,7 @@ def resource_reader(origin, credentials, users, contract, *, template_catalog=No
     options = dict(builds_access_level="disabled", default_branch="main") if contract is milestones else {}
     if contract in (schedules, delivery):
         options = dict(default_branch="main")
-    if contract in (times, protections, writes, nuget, group_feed, npm):
+    if contract in (times, protections, writes, nuget, group_feed, modules, npm):
         options = dict(default_branch="main", builds_access_level="disabled")
     project = api(origin, owner, "/projects", dict(name="sample", path="sample", namespace_id=gid,
                   visibility="private", initialize_with_readme=contract in (milestones, schedules, times, delivery), auto_devops_enabled=False, **options))
@@ -317,8 +318,8 @@ def resource_reader(origin, credentials, users, contract, *, template_catalog=No
         ids["owner"] = users["owner"]
     require(all(type(value) is int and value > 0 for value in ids.values()))
     handles = dict(catalog=template_catalog) if contract is templates else {}
-    if contract in (nuget, group_feed):
-        handles["schemas"] = nuget_schemas
+    if contract in (nuget, group_feed, modules):
+        handles["schemas"] = registry_schemas
     if contract in (protections, approvals):
         contract.seed(api, origin, owner, ids, handles)
     if contract is indexes:
@@ -340,7 +341,7 @@ def resource_reader(origin, credentials, users, contract, *, template_catalog=No
                 and g["visibility"] == p["visibility"] == "private")
         members = api(app, owner, f"/groups/{gid}/members/all")
         require(len(members) == len(levels) and {m["id"]: m["access_level"] for m in members} == levels)
-        if contract in (npm, nuget, group_feed):
+        if contract in (npm, nuget, group_feed, modules):
             actor = api(app, credentials["developer"], "/user")
             require(actor["username"] == npm.DEVELOPER and actor.get("is_admin", False) is False
                     and actor["id"] == developer["id"] and levels[actor["id"]] == 30)
@@ -364,10 +365,10 @@ def diagnostic(output, binary, *, tag_pages=False, unsigned=False, file_head=Fal
                commit_statuses=False, markdown_uploads=False, group_uploads=False, badge_scope=False, label_scope=False,
                milestone_scope=False, board_scope=False, schedule_scope=False, integration_scope=False,
                variable_scope=False, snippet_scope=False, note_scope=False, template_catalog=None, work_scope=False, validation_scope=False,
-               rule_scope=False, audience_scope=False, time_scope=False, delivery_scope=False, award_scope=False, thread_scope=False, protection_scope=False, subscription_scope=False, nuget_scope=False, nuget_group_scope=False, nuget_schemas=None, npm_scope=False, approval_scope=False, write_scope=False, action_scope=False, cancellation_scope=False, draft_scope=False, index_scope=False):
+               rule_scope=False, audience_scope=False, time_scope=False, delivery_scope=False, award_scope=False, thread_scope=False, protection_scope=False, subscription_scope=False, nuget_scope=False, nuget_group_scope=False, terraform_scope=False, registry_schemas=None, npm_scope=False, approval_scope=False, write_scope=False, action_scope=False, cancellation_scope=False, draft_scope=False, index_scope=False):
     require(sum((tag_pages, unsigned, file_head, commit_statuses, markdown_uploads, group_uploads, badge_scope,
                  label_scope, milestone_scope, board_scope, schedule_scope, integration_scope, variable_scope, snippet_scope,
-                 note_scope, template_catalog is not None, work_scope, validation_scope, rule_scope, audience_scope, time_scope, delivery_scope, award_scope, thread_scope, protection_scope, subscription_scope, nuget_scope, nuget_group_scope, npm_scope, approval_scope, write_scope, action_scope, cancellation_scope, draft_scope, index_scope)) <= 1)
+                 note_scope, template_catalog is not None, work_scope, validation_scope, rule_scope, audience_scope, time_scope, delivery_scope, award_scope, thread_scope, protection_scope, subscription_scope, nuget_scope, nuget_group_scope, terraform_scope, npm_scope, approval_scope, write_scope, action_scope, cancellation_scope, draft_scope, index_scope)) <= 1)
     reader = files.read if file_head else refs.read if unsigned else tags.read if tag_pages else read
     tag_pages = tag_pages or unsigned
     env = {k: os.environ[k] for k in ("PATH", "LD_LIBRARY_PATH", "PGSHAREDIR") if k in os.environ}
@@ -395,7 +396,7 @@ def diagnostic(output, binary, *, tag_pages=False, unsigned=False, file_head=Fal
             output["stage"] = "accounts"
             credentials = {role: smoke.run(binary, "create-user", name, env=env).stdout.decode().strip()
                            for role, name in NAMES.items()}
-            if npm_scope or nuget_scope or nuget_group_scope:
+            if npm_scope or nuget_scope or nuget_group_scope or terraform_scope:
                 token = smoke.run(binary, "create-user", npm.DEVELOPER, env=env).stdout.decode().strip()
                 require(token and token not in credentials.values())
                 credentials["developer"] = token
@@ -406,7 +407,7 @@ def diagnostic(output, binary, *, tag_pages=False, unsigned=False, file_head=Fal
                 credentials["admin"] = token
             choices = ((delivery_scope, delivery), (time_scope, times), (audience_scope, audiences), (rule_scope, rules), (validation_scope, validation), (work_scope, items), (template_catalog is not None, templates),
                        (note_scope, conversations), (snippet_scope, snippets), (variable_scope, variables), (integration_scope, integrations),
-                       (schedule_scope, schedules), (award_scope, reactions), (thread_scope, threads), (subscription_scope, subscriptions), (nuget_scope, nuget), (nuget_group_scope, group_feed), (npm_scope, npm), (approval_scope, approvals), (write_scope, writes), (action_scope, actions), (cancellation_scope, cancellations), (draft_scope, drafts), (index_scope, indexes), (protection_scope, protections),
+                       (schedule_scope, schedules), (award_scope, reactions), (thread_scope, threads), (subscription_scope, subscriptions), (nuget_scope, nuget), (nuget_group_scope, group_feed), (terraform_scope, modules), (npm_scope, npm), (approval_scope, approvals), (write_scope, writes), (action_scope, actions), (cancellation_scope, cancellations), (draft_scope, drafts), (index_scope, indexes), (protection_scope, protections),
                        (board_scope, boards), (milestone_scope, milestones), (label_scope, labels), (badge_scope, badges))
             resource = next((module for selected, module in choices if selected), None)
             if resource in (labels, milestones, boards, templates, times, delivery, indexes):
@@ -421,7 +422,7 @@ def diagnostic(output, binary, *, tag_pages=False, unsigned=False, file_head=Fal
                 output["stage"] = "seed"
                 fixture = seed(origin, credentials, source, file_head=file_head)
                 if resource is not None:
-                    reader = resource_reader(origin, credentials, fixture[0], resource, template_catalog=template_catalog, source=source, nuget_schemas=nuget_schemas)
+                    reader = resource_reader(origin, credentials, fixture[0], resource, template_catalog=template_catalog, source=source, registry_schemas=registry_schemas)
                 if group_uploads:
                     reader = group_reader(origin, credentials, fixture[0])
                 if markdown_uploads:
@@ -466,6 +467,7 @@ def main():
     mode.add_argument("--commit-actions", action="store_true", help="check private repository mutations against Git objects")
     mode.add_argument("--nuget-groups", action="store_true", help="probe populated group feeds without bindings")
     mode.add_argument("--nuget", action="store_true", help="check NuGet project publication, metadata and archives")
+    mode.add_argument("--terraform", action="store_true", help="check project and namespace Terraform modules")
     mode.add_argument("--npm", action="store_true", help="check npm publication, archives and tags in three scopes")
     mode.add_argument("--approvals", action="store_true", help="check review decisions, commits and merge request changes")
     mode.add_argument("--protections", action="store_true", help="check branch and tag writes and protections")
@@ -516,6 +518,8 @@ def main():
         output.update(request_plan_sha256=group_feed.digest(), mode=group_feed.MODE, routes=list(group_feed.ROUTES))
     elif args.nuget:
         output.update(request_plan_sha256=nuget.digest(), mode=nuget.MODE, routes=list(nuget.ROUTES))
+    elif args.terraform:
+        output.update(request_plan_sha256=modules.digest(), mode=modules.MODE, routes=list(modules.ROUTES))
     elif args.npm:
         output.update(request_plan_sha256=npm.digest(), mode=npm.MODE, routes=list(npm.ROUTES))
     elif args.approvals:
@@ -595,7 +599,7 @@ def main():
             files.check_ce(args.ce_source)
         if args.commit_statuses:
             statuses.check_ce(args.ce_source)
-        nuget_schemas = None
+        registry_schemas = None
         template_catalog = None
         if args.deployment_windows:
             delivery.check_ce(args.ce_source)
@@ -606,7 +610,9 @@ def main():
         elif args.commit_actions:
             writes.check_ce(args.ce_source)
         elif args.nuget or args.nuget_groups:
-            nuget_schemas = nuget.check_ce(args.ce_source)
+            registry_schemas = nuget.check_ce(args.ce_source)
+        elif args.terraform:
+            registry_schemas = modules.check_ce(args.ce_source)
         elif args.npm:
             npm.check_ce(args.ce_source)
         elif args.approvals:
@@ -664,7 +670,7 @@ def main():
                    template_catalog=template_catalog, work_scope=args.work_items, validation_scope=args.integration_validation,
                    rule_scope=args.registry_rules, audience_scope=args.feature_audiences, time_scope=args.issuable_time,
                    delivery_scope=args.deployment_windows, award_scope=args.issuable_awards,
-                   thread_scope=args.discussions, protection_scope=args.protections, subscription_scope=args.subscriptions, nuget_scope=args.nuget, nuget_group_scope=args.nuget_groups, nuget_schemas=nuget_schemas, npm_scope=args.npm, approval_scope=args.approvals, write_scope=args.commit_actions, action_scope=args.merge_actions, cancellation_scope=args.merge_cancellations, draft_scope=args.drafts, index_scope=args.group_issues)
+                   thread_scope=args.discussions, protection_scope=args.protections, subscription_scope=args.subscriptions, nuget_scope=args.nuget, nuget_group_scope=args.nuget_groups, terraform_scope=args.terraform, registry_schemas=registry_schemas, npm_scope=args.npm, approval_scope=args.approvals, write_scope=args.commit_actions, action_scope=args.merge_actions, cancellation_scope=args.merge_cancellations, draft_scope=args.drafts, index_scope=args.group_issues)
     except Exception as error:
         # Keep command lines, server logs, URLs and HTTP bodies in the disposable workspace.
         output["fault"] = type(error).__name__

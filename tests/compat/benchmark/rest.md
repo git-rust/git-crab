@@ -807,6 +807,45 @@ Both modes keep credentials, archives and response bodies out of the capture.
 The CE and transfer runs remain outstanding, as do NuGet CLI execution,
 Workhorse authorization and individual debug symbol retrieval.
 
+## Terraform module archives and namespace discovery (W08)
+
+Use `--terraform` with `rest_local.py` and both `rest_tag_bindings.py`
+commands. Run `python3 -B scripts/compat.py run compat.benchmark.test_rest_terraform --timeout 90`
+for the offline controls. The [plan](rest_terraform.py) exercises nine REST
+routes in a private group and project. It records ten PUTs and 95 reads
+and repeats the reads after restart. The owner, Maintainer, Developer,
+Reporter, authenticated nonmember and anonymous visitor each exercise
+eight routes. The file route uses grants for the four members and checks
+anonymous access without a grant. A nonmember cannot obtain a private
+download link.
+
+Publish synthetic archives for `quartz/local` in the order `1.2.0`,
+`1.10.0`, `1.3.0`, then vary the provider and module separately. Repeat
+one upload, try to overwrite the same version with different bytes and
+attempt to publish an absent version from three denied roles. After each
+write, read both the project and namespace as a Reporter. Verify the
+original bytes or both expected absence responses. Attach the readback
+to its PUT. Check suffix ranges, lengths and exact archive contents.
+
+Compare five CE schemas and the presenter fields, including source,
+provider and all nested version entries. The CE finder for a project
+orders version text descending, so the plan expects `1.3.0` under C
+collation. Namespace discovery selects `1.10.0` by semantic version.
+Version lists follow creation order. A detail response lists only its
+selected version. These expectations come from pinned sources and need
+a paired run. The redirect also has a strict local check for an empty
+body and no media type.
+
+Use a private token for publication, HTTP Basic for project downloads
+and Bearer for namespace discovery. Compare redirects and discovery
+headers against the precise fixture path. Never follow a response URL.
+For each member file read, request a fresh locator, validate its relative
+path and query, and use only the opaque grant in a new request to the
+verified loopback listener without an Authorization header. Reject an
+invalid locator before sending a file request. Captures omit grants,
+addresses, headers' values and bodies. The internal Workhorse authorization
+route, Terraform CLI, CE and transfer runs remain outstanding.
+
 ## Scoped npm packages and dist-tags (W08)
 
 Use `--npm` with `rest_local.py` and `rest_tag_bindings.py`.
