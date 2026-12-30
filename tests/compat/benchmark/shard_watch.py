@@ -93,13 +93,17 @@ def receive(folder, plan, wave, status, end, *, run, cases, controller=None):
             time.sleep(min(100_000_000, remaining) / SECOND)
 
 
-def schedule(out, run, scope, profile, bindings, parallel, trusted):
+def full_plan(run, scope, profile, bindings, parallel, trusted):
     plan = shards.schedule(run, scope, profile, bindings, parallel=parallel)
     ledger.require(plan["full"] and plan["waves"] and shards.digest(plan) == trusted, "changed schedule")
     ledger.require(not any(job["dedicated"] for wave in plan["waves"] for job in wave),
                    "capacity requires a dedicated runner")
-    ledger.require(not out.resolve().is_relative_to(ledger.ROOT), "private output required")
     return plan
+
+
+def schedule(out, run, scope, profile, bindings, parallel, trusted):
+    ledger.require(not out.resolve().is_relative_to(ledger.ROOT), "private output required")
+    return full_plan(run, scope, profile, bindings, parallel, trusted)
 
 
 def tickets(out, plan, trusted):

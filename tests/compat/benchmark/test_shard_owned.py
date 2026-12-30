@@ -156,6 +156,71 @@ class Owned(unittest.TestCase):
                 self.execute()
             start.assert_not_called()
 
+    def inspect_budget(self):
+        args = self.cli()
+        pos = args.index("--out")
+        args[pos:pos + 2] = ["--budget-only"]
+        result = subprocess.run([sys.executable, "-B", str(Path(owned.__file__).resolve()), *args],
+                                cwd=self.home, env={}, capture_output=True, timeout=30)
+        self.assertFalse(self.out.exists())
+        self.assertNotIn(str(self.home).encode(), result.stdout + result.stderr)
+        self.assertNotIn(b"prepare", result.stdout + result.stderr)
+        return result
+
+    def test_budget_does_not_issue_a_receipt_or_start_work(self):
+        result = self.inspect_budget()
+        self.assertEqual((result.returncode, result.stderr), (0, b""))
+        self.assertEqual(result.stdout, self.inspect_budget().stdout)
+        budget = ledger.decode(result.stdout)
+        self.assertEqual(budget["required"], dict(jobs=4, slots=64, per_job=16, deadline_s=180))
+        self.assertEqual(budget["excess"], {})
+        self.assertEqual((budget["waves"], budget["peak_slots"], budget["peak_workers"]), (3, 32, 2))
+        self.assertEqual(budget["schedule_sha256"], self.pin)
+        self.assertEqual(budget["behavioral_passes"], 0)
+        for field in ("executed", "paired", "release"):
+            self.assertIs(budget[field], False)
+        self.assertNotIn("owner_receipt", budget)
+        self.assertNotIn("ledger_sha256", budget)
+        self.assertEqual(self.execute()["blocked"], budget["required"]["slots"])
+
+    def test_budget_limits_report_all_overruns_without_truncating_attempts(self):
+        self.inputs[3]["prepare"].update(attempts=1000000, timeout_s=86400)
+        self.pin = shards.digest(shards.schedule(*self.inputs))
+        result = self.inspect_budget()
+        self.assertEqual((result.returncode, result.stderr), (1, b""))
+        budget = ledger.decode(result.stdout)
+        self.assertEqual(budget["excess"], dict(slots=8000048-100000, per_job=8000000-4096, deadline_s=120))
+        self.assertEqual(budget["peak_slots"], 8000000)
+        with patch.object(owned, "launch") as start, self.assertRaises(ValueError):
+            self.execute()
+        start.assert_not_called()
+        self.assertFalse(self.out.exists())
+
+    def test_budget_rejects_stale_pins_and_capacity(self):
+        self.inputs[3]["prepare"]["timeout_s"] += 1
+        result = self.inspect_budget()
+        self.assertEqual((result.returncode, result.stdout), (2, b""))
+        self.inputs[2][0]["driver"] = "capacity"
+        self.inputs[0]["profile_sha256"] = shards.digest(self.inputs[2])
+        self.pin = shards.digest(shards.schedule(*self.inputs))
+        result = self.inspect_budget()
+        self.assertEqual((result.returncode, result.stdout), (2, b""))
+
+    def test_budget_is_inclusive_at_each_local_limit(self):
+        plan = shards.schedule(*self.inputs)
+        job = plan["waves"][0][0] | dict(steps=["read"], legs=["A"], attempts=1)
+        wave = [job] * 4096
+        plan.update(waves=[wave], deadline_s=86400)
+        self.assertEqual(owned.budget(plan)["excess"], {})
+        plan["waves"].append([job])
+        self.assertEqual(owned.budget(plan)["excess"], {"jobs": 1})
+        large = job | dict(attempts=2048)
+        plan["waves"] = [[large] * 24, [job | dict(attempts=848)]]
+        self.assertEqual(owned.budget(plan)["required"]["slots"], 100000)
+        self.assertEqual(owned.budget(plan)["excess"], {})
+        plan["waves"][-1].append(job)
+        self.assertEqual(owned.budget(plan)["excess"], {"slots": 2})
+
     def test_synthetic_command_and_changed_ticket_block_launch(self):
         self.inputs[3]["prepare"]["command"] = ["unexpected"]
 
