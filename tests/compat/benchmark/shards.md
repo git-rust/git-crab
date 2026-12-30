@@ -334,6 +334,12 @@ inputs, `owner_receipt` and the original independent `lease_sha256`.
 This checks the recorded lease pin without contacting live services.
 The CLI accepts only rehearsals without leases.
 
+For a full HTTP contract profile, use the
+[retention command](retention.md#retain-a-complete-http-shard-delivery)
+with the original owner, collector status and ledger pins. Retain the
+worker files alongside their hard links throughout verification.
+An intact collection alone cannot verify an owned publication.
+
 This exercises process ownership, deadlines and private handoff. Live
 paired drivers, a protected release trigger, dedicated performance hosts
 and verification against the real artifact store remain separate work.

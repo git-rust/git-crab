@@ -12,6 +12,7 @@ import ledger
 import publication
 import retention
 import scoring
+import shard_owned
 import shards
 import shard_watch
 
@@ -183,6 +184,8 @@ def retain(args, root, run, scope, profile, rules, batches, hashes):
     if args.collector_status_sha256 is not None:
         ledger.require(receipt == args.collector_ledger_sha256, "retained ledger differs from the collector")
         record.update(version=2, collector_status_sha256=args.collector_status_sha256)
+    if args.owner_receipt is not None:
+        record.update(version=3, owner_receipt=args.owner_receipt, lease_sha256=args.lease_sha256)
     index = ledger.encode(record)
     if args.mode == "issue":
         with (root / "index.json").open("xb") as stream:
@@ -241,6 +244,10 @@ def process(args):
                        "unsupported driver or attempt budget")
     spool = args.incoming.parent
     watched = args.collector_status_sha256 is not None
+    owned = args.owner_receipt is not None
+    if owned:
+        ledger.require(watched and spool.name == "collection" and not out.resolve().is_relative_to(spool.parent.resolve()),
+                       "separate worker and retention roots required")
     if watched:
         ledger.hexadecimal(args.collector_status_sha256)
         ledger.hexadecimal(args.collector_ledger_sha256)
@@ -256,9 +263,23 @@ def process(args):
     if missing:
         return incomplete(missing)
 
+    # Copying the fixed children's envelopes out of a spool must not discard their provenance.
+    if not owned:
+        ledger.require(not any(row["observation"].get("stage") == "offline_rehearsal"
+                               for batch in batches for row in batch["records"]), "owner receipt required")
+
     def confirm_collection():
-        status = shard_watch.verify(spool, run, scope, profile, bindings, parallel=args.parallel,
-                                    trusted=args.schedule_sha256, status_sha256=args.collector_status_sha256)
+        if owned:
+            owner = shard_owned.verify(spool.parent, run, scope, profile, bindings, parallel=args.parallel,
+                                       trusted=args.schedule_sha256, owner_receipt=args.owner_receipt,
+                                       lease_sha256=args.lease_sha256)
+            raw = ledger.read_file(spool, "status.json")
+            ledger.require(ledger.digest(raw) == owner["status_sha256"] == args.collector_status_sha256,
+                           "unrelated owner and collector")
+            status = ledger.decode(raw)
+        else:
+            status = shard_watch.verify(spool, run, scope, profile, bindings, parallel=args.parallel,
+                                        trusted=args.schedule_sha256, status_sha256=args.collector_status_sha256)
         ledger.require(status["deliveries"] == hashes and status["receipt"] == args.collector_ledger_sha256,
                        "unrelated collector receipt or delivery")
 
@@ -276,6 +297,9 @@ def process(args):
         if watched:
             confirm_collection()
             result.update(collector_verified=True, collector_status_sha256=args.collector_status_sha256)
+            if owned:
+                ledger.require(result["compatible"] is False, "offline rehearsal cannot establish compatibility")
+                result.update(owner_verified=True, paired=False, behavioral_passes=0)
         else:
             standalone(args.incoming, hashes)
         removed = set()
@@ -283,6 +307,8 @@ def process(args):
             current = refresh_actions(args, run["gitcrab_sha"], started, args.archive.stat().st_size)
             ledger.require(current == pinned, "upload timestamps changed")
             removed = recheck_deliveries(args, plan, hashes)
+            if owned and not removed:
+                confirm_collection()
         completed = retention.now()
         check_window(args, completed)
         ledger.require(completed >= started, "clock moved backwards")
@@ -316,6 +342,8 @@ def main(argv=None):
     cli.add_argument("--index-sha256")
     cli.add_argument("--collector-status-sha256")
     cli.add_argument("--collector-ledger-sha256")
+    cli.add_argument("--owner-receipt", help="original owner.json SHA-256 for a local offline rehearsal")
+    cli.add_argument("--lease-sha256", help="independent supervisor pin for a lease-bound rehearsal")
     cli.add_argument("--refresh-actions", action="store_true", help="read current GitCrab Actions metadata via gh")
     cli.add_argument("--uploader", type=Path)
     cli.add_argument("--uploader-sha256")
@@ -326,6 +354,10 @@ def main(argv=None):
     args = retention.parse_store(cli, argv, sharded=True)
     if (args.collector_status_sha256 is None) != (args.collector_ledger_sha256 is None):
         cli.error("supply both collector pins together")
+    if args.owner_receipt is not None and args.collector_status_sha256 is None:
+        cli.error("--owner-receipt requires both collector pins")
+    if args.lease_sha256 is not None and args.owner_receipt is None:
+        cli.error("--lease-sha256 requires --owner-receipt")
     pins = (args.uploader, args.uploader_sha256, args.workflow_id, args.job_id, args.run_attempt)
     if any(pin is not None for pin in pins) and (args.mode != "verify-store" or None in pins):
         cli.error("supply all uploader pins together with verify-store")

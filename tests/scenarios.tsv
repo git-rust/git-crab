@@ -179,6 +179,7 @@ compat.benchmark.retention	tests/compat/benchmark/retention.py	manual	1	benchmar
 compat.benchmark.test_retention	tests/compat/benchmark/test_retention.py	pr	17	benchmark-publication	fixture	python	-	-
 compat.benchmark.shard_retention	tests/compat/benchmark/shard_retention.py	manual	1	benchmark-publication	files	python	-	--help
 compat.benchmark.test_shard_retention	tests/compat/benchmark/test_shard_retention.py	pr	61	benchmark-publication	fixture	python	-	-
+compat.benchmark.test_shard_owned_retention	tests/compat/benchmark/test_shard_owned_retention.py	pr	12	benchmark-publication	fixture	python	-	-
 compat.benchmark.serial_report	tests/compat/benchmark/serial_report.py	helper	0	benchmark-publication	caller	python	-	-
 compat.benchmark.report_history	tests/compat/benchmark/report_history.py	helper	0	benchmark-publication	caller	python	-	-
 compat.benchmark.report_details	tests/compat/benchmark/report_details.py	helper	0	benchmark-publication	caller	python	-	-
