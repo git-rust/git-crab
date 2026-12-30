@@ -378,7 +378,7 @@ def graphql_control(root, revision):
     # Source and JS prerequisites were installed before CE started. Do not fetch missing blobs.
     env = {"PATH": os.environ["PATH"], "GIT_ALLOW_PROTOCOL": "file", "GIT_NO_LAZY_FETCH": "1",
            "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
-           "FORGE_TEST_GRAPHQL_RUN": str(uuid4()), "E8_FORGE_SHA": revision}
+           "FORGE_TEST_GRAPHQL_RUN": str(uuid4()), "FORGE_TEST_GRAPHQL_SHA": revision}
     require(run("git", "-C", root / "source", "rev-parse", "HEAD", env=env).strip() == UPSTREAM)
     bundle = root / "operations.json"
     require(not bundle.exists())
@@ -407,7 +407,8 @@ def notes_page(pages):
 
 
 def comparison(report, env, digest):
-    require(report["upstream"] == UPSTREAM and report["candidate"] == env["E8_FORGE_SHA"]
+    revision = env["FORGE_TEST_GRAPHQL_SHA"] if "FORGE_TEST_GRAPHQL_SHA" in env else env["E8_FORGE_SHA"]
+    require(report["upstream"] == UPSTREAM and report["candidate"] == revision
             and report["run"] == env["FORGE_TEST_GRAPHQL_RUN"] and report["binary_sha256"] == digest
             and report["bundle_sha256"] == hashlib.sha256(Path(env["FORGE_TEST_GRAPHQL_OPERATIONS"]).read_bytes()).hexdigest())
     require(report["page_queries"] == 66 and report["mutations"] == 1
