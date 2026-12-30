@@ -8,7 +8,7 @@ KEYS = list(native.users.MAPPING)
 
 
 def frame(n, query=""):
-    return {"id": KEYS[n], "url": "/api/v4/users?" + query + "private_token="}
+    return {"id": KEYS[n], "method": "GET", "payload": None, "url": "/api/v4/users?" + query + "private_token="}
 
 
 def results(states):
@@ -41,7 +41,8 @@ class UsersNative(unittest.TestCase):
         for n, data in ((0, frame(1)), (1, frame(1, "username=another&")), (2, frame(2, "username=abc&")),
                         (0, dict(frame(0), url="https://invalid.example/api/v4/users?private_token=")),
                         (0, dict(frame(0), url="/api/v4/users?private_token=x")),
-                        (0, frame(0, "name=user&")), (0, dict(frame(0), extra=True))):
+                        (0, frame(0, "name=user&")), (0, dict(frame(0), method="POST")),
+                        (0, dict(frame(0), payload={})), (0, dict(frame(0), extra=True))):
             with self.assertRaises(ValueError):
                 native.target(KEYS[n], data)
 
