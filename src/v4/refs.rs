@@ -413,6 +413,7 @@ pub(super) async fn branches(
     let sort = branch_sort(q.sort.as_deref().unwrap_or("name_asc"))?;
     let items = references(&repo, "refs/heads/", sort, q.search.as_deref()).await?;
     let total = items.len() as u64;
+    let uri = super::repository_page_uri(&uri, &id, None, &[])?;
     page.response(
         &app.origin,
         &uri,
@@ -421,8 +422,10 @@ pub(super) async fn branches(
     )
 }
 
+const MAX_REF_NAME_BYTES: usize = 1024;
+
 async fn one(repo: &Repo, prefix: &str, name: &str) -> WebResult<Reference> {
-    if name.is_empty() || name.len() > 1024 || name.contains('\0') {
+    if name.is_empty() || name.len() > MAX_REF_NAME_BYTES || name.contains('\0') {
         return Err(missing());
     }
     let exact = format!("{prefix}{name}");
@@ -473,9 +476,21 @@ pub(super) async fn branch(
         }
         Err(error) => return Err(super::project_not_found(error)),
     };
-    let item = one(&repo, "refs/heads/", &name)
-        .await
-        .map_err(|error| super::not_found_as(error, "404 Branch Not Found"))?;
+    let item = one(&repo, "refs/heads/", &name).await;
+    // A stored ref already passed Git's format rules, but CE also reserves some names.
+    let check_name = match &item {
+        Ok(_) => name == "HEAD" || name.starts_with('-') || name.starts_with("refs/"),
+        Err(error) => error.0 == StatusCode::NOT_FOUND && name.len() <= MAX_REF_NAME_BYTES,
+    };
+    if check_name {
+        write::new_name(&repo, "refs/heads/", &name)
+            .await
+            .map_err(|error| match error.0 {
+                StatusCode::BAD_REQUEST => bad_request("The branch refname is invalid"),
+                _ => error,
+            })?;
+    }
+    let item = item.map_err(|error| super::not_found_as(error, "404 Branch Not Found"))?;
     super::json::response(&branch_values(&repo, &project, vec![item]).await?.remove(0))
 }
 

@@ -796,6 +796,8 @@ struct Page {
 }
 
 impl Pagination {
+    const DEFAULT_PER_PAGE: &'static str = "20";
+
     fn validate(&self) -> WebResult<Page> {
         let number: u32 = self
             .page
@@ -806,7 +808,7 @@ impl Pagination {
         let size: u32 = self
             .per_page
             .as_deref()
-            .unwrap_or("20")
+            .unwrap_or(Self::DEFAULT_PER_PAGE)
             .parse()
             .map_err(|_| bad_request("Invalid per_page"))?;
         if number == 0 || !(1..=100).contains(&size) {
@@ -816,6 +818,44 @@ impl Pagination {
         }
         Ok(Page { number, size })
     }
+}
+
+// CE builds repository links from the route parameters and filters with their defaults.
+fn repository_page_uri(
+    uri: &Uri,
+    id: &str,
+    sha: Option<&str>,
+    defaults: &[(&str, &str)],
+) -> WebResult<Uri> {
+    let mut params = url::form_urlencoded::Serializer::new(String::new());
+    params.append_pair("id", id);
+    if let Some(sha) = sha {
+        params.append_pair("sha", sha);
+    }
+    let mut per_page = std::borrow::Cow::Borrowed(Pagination::DEFAULT_PER_PAGE);
+    let mut options: Vec<_> = defaults
+        .iter()
+        .map(|&(key, value)| (key, value.into()))
+        .collect();
+    for (key, value) in url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes()) {
+        if matches!(key.as_ref(), "id" | "sha" | "page") {
+            continue;
+        }
+        if key == "per_page" {
+            per_page = value;
+        } else if let Some((_, option)) = options.iter_mut().find(|(name, _)| *name == key.as_ref())
+        {
+            *option = value;
+        } else {
+            params.append_pair(&key, &value);
+        }
+    }
+    // Pagination::validate guarantees a positive integer before links are emitted.
+    params.append_pair("per_page", per_page.trim_start_matches(['+', '0']));
+    let query = params.extend_pairs(options).finish();
+    format!("{}?{query}", uri.path())
+        .parse()
+        .map_err(|_| bad_request("Invalid pagination URI"))
 }
 
 impl Page {

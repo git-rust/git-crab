@@ -1605,6 +1605,7 @@ pub(super) async fn for_commit(
         .await
         .map_err(internal)?;
     q.graphql.matching_reviews = Some(commit_reviews(&app, &repo, &sha).await?);
+    let uri = super::repository_page_uri(&uri, &id, Some(&reference), &[])?;
     list_across(&app, vec![(project, repo)], &uri, q, None, None).await
 }
 

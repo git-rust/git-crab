@@ -90,6 +90,7 @@ pub(super) async fn list(
     .await
     .map_err(internal)?;
     tx.commit().await.map_err(internal)?;
+    let uri = super::repository_page_uri(&uri, &project, Some(&reference), &[])?;
     page.response(
         &app.origin,
         &uri,

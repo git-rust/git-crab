@@ -682,15 +682,7 @@ fn repository_error_body_hides_private_projects() {
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn repository_error_body_identifies_missing_refs_for_reporter() {
     fixture(|base, scope, _, owner, reporter| {
-        let user = api(base, "/api/v4/user", reporter, "GET", None, 200);
-        api(
-            base,
-            &format!("{scope}/members"),
-            owner,
-            "POST",
-            Some(json!({"user_id":user["id"],"access_level":20})),
-            201,
-        );
+        grant_reporter(base, scope, owner, reporter);
         for project in ["/api/v4/projects/owner%2Fhistory", scope] {
             for (resource, suffix, message) in [
                 ("branches", "", "404 Branch Not Found"),
@@ -719,17 +711,233 @@ fn repository_error_body_identifies_missing_refs_for_reporter() {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn repository_error_body_validates_branch_names_after_project_access() {
+    fixture(|base, scope, _, owner, reader| {
+        let paths = ["/api/v4/projects/owner%2Fhistory", scope]
+            .map(|project| format!("{project}/repository/branches/branch%2A"));
+        for path in &paths {
+            assert_eq!(
+                get_error(base, path, reader, 404),
+                json!({"message":"404 Project Not Found"}),
+                "{path}"
+            );
+        }
+        grant_reporter(base, scope, owner, reader);
+        for path in &paths {
+            assert_eq!(
+                get_error(base, path, reader, 400),
+                json!({"message":"The branch refname is invalid"}),
+                "{path}"
+            );
+        }
+        let nested = "segment%2F".repeat(128) + "x";
+        let path = format!("{scope}/repository/branches/{nested}");
+        assert_eq!(
+            get_error(base, &path, reader, 404),
+            json!({"message":"404 Branch Not Found"})
+        );
+    });
+}
+
+fn assert_page_links(
+    headers: &str,
+    endpoint: &str,
+    filters: &str,
+    per_page: &str,
+    prev: &str,
+    next: &str,
+    last: &str,
+) {
+    let header = |name| super::header_value(headers, name);
+    assert_eq!(header("X-Prev-Page"), Some(prev));
+    assert_eq!(header("X-Next-Page"), Some(next));
+    assert_eq!(header("X-Per-Page"), Some(per_page));
+    assert_eq!(header("X-Total-Pages"), (!last.is_empty()).then_some(last));
+    if last.is_empty() {
+        assert!(header("X-Total").is_none());
+    }
+    let pairs = |query: &str| {
+        let mut pairs: Vec<_> = url::form_urlencoded::parse(query.as_bytes())
+            .into_owned()
+            .collect();
+        pairs.sort_unstable();
+        pairs
+    };
+    let links: Vec<_> = header("Link")
+        .into_iter()
+        .flat_map(|s| s.split(','))
+        .collect();
+    let prefix = format!("<{endpoint}?");
+    let mut count = 0;
+    for (rel, page) in [
+        ("first", "1"),
+        ("prev", prev),
+        ("next", next),
+        ("last", last),
+    ] {
+        if !page.is_empty() {
+            count += 1;
+            let suffix = format!(">; rel=\"{rel}\"");
+            let query = links
+                .iter()
+                .find_map(|s| s.trim().strip_prefix(&prefix)?.strip_suffix(&suffix));
+            let expected = format!("{filters}&page={page}&per_page={per_page}");
+            assert_eq!(query.map(pairs), Some(pairs(&expected)), "{endpoint} {rel}");
+        }
+    }
+    assert_eq!(links.len(), count, "{endpoint}");
+}
+
+fn grant_reporter(base: &str, scope: &str, owner: &NamedTempFile, reader: &NamedTempFile) {
+    let user = api(base, "/api/v4/user", reader, "GET", None, 200);
+    api(
+        base,
+        &format!("{scope}/members"),
+        owner,
+        "POST",
+        Some(json!({"user_id":user["id"],"access_level":20})),
+        201,
+    );
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn repository_page_links_include_route_parameters_and_defaults() {
+    fixture(|base, scope, _, owner, reader| {
+        grant_reporter(base, scope, owner, reader);
+        for project in ["/api/v4/projects/owner%2Fhistory", scope] {
+            let id = project.trim_start_matches("/api/v4/projects/");
+            let defaults = "&order=default&trailers=false&pagination=legacy";
+            let explicit = "&ref_name=main&order=topo&trailers=true";
+            for (route, query, extra, next, total) in [
+                ("branches", "&sort=name_asc", "", "2", Some("2")),
+                ("commits", "&ref_name=main", defaults, "2", None),
+                ("commits", explicit, "&pagination=legacy", "2", None),
+                (
+                    "commits/main/diff",
+                    "",
+                    "&sha=main&unidiff=false",
+                    "",
+                    Some("1"),
+                ),
+                (
+                    "commits/main/diff",
+                    "&unidiff=true",
+                    "&sha=main",
+                    "",
+                    Some("1"),
+                ),
+                ("commits/main/comments", "", "&sha=main", "", Some("0")),
+                (
+                    "commits/main/merge_requests",
+                    "",
+                    "&sha=main",
+                    "",
+                    Some("0"),
+                ),
+            ] {
+                let path = format!("{project}/repository/{route}");
+                let per_page = if project != scope && route == "branches" {
+                    "01"
+                } else {
+                    "1"
+                };
+                let target = format!("{path}?page=1&per_page={per_page}{query}");
+                let (headers, _) = web(base, &target, reader, None, 200);
+                assert_eq!(super::header_value(&headers, "X-Page"), Some("1"));
+                assert_eq!(super::header_value(&headers, "X-Total"), total, "{route}");
+                let last = match total {
+                    None => "",
+                    Some("0") => "1",
+                    Some(n) => n,
+                };
+                let filters = format!("id={id}{query}{extra}");
+                assert_page_links(
+                    &headers,
+                    &format!("{base}{path}"),
+                    &filters,
+                    "1",
+                    "",
+                    next,
+                    last,
+                );
+            }
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn repository_page_links_for_refs_omit_totals_and_last() {
+    fixture(|base, scope, _, owner, reader| {
+        grant_reporter(base, scope, owner, reader);
+        for project in ["/api/v4/projects/owner%2Fhistory", scope] {
+            let id = project.trim_start_matches("/api/v4/projects/");
+            let path = format!("{project}/repository/commits/main/refs");
+            let feature = json!({"name":"feature","type":"branch"});
+            let main = json!({"name":"main","type":"branch"});
+            for (kind, page, prev, next, expected) in [
+                ("branch", "1", "", "2", json!([feature])),
+                ("branch", "2", "1", "", json!([main])),
+                ("tag", "1", "", "", json!([])),
+                ("all", "1", "", "", json!([feature, main])),
+            ] {
+                let (target, per_page) = if kind == "all" {
+                    (path.clone(), "20")
+                } else {
+                    (format!("{path}?page={page}&per_page=1&type={kind}"), "1")
+                };
+                let (headers, body) = web(base, &target, reader, None, 200);
+                assert_eq!(serde_json::from_str::<Value>(&body).ok(), Some(expected));
+                assert_eq!(super::header_value(&headers, "X-Page"), Some(page));
+                assert_page_links(
+                    &headers,
+                    &format!("{base}{path}"),
+                    &format!("id={id}&sha=main&type={kind}"),
+                    per_page,
+                    prev,
+                    next,
+                    "",
+                );
+                if project != scope && next == "2" {
+                    let linked = super::header_value(&headers, "Link")
+                        .and_then(|links| {
+                            links.split(',').find_map(|link| {
+                                link.trim()
+                                    .strip_prefix('<')?
+                                    .strip_prefix(base)?
+                                    .strip_suffix(">; rel=\"next\"")
+                            })
+                        })
+                        .map(|url| api(base, url, reader, "GET", None, 200));
+                    assert_eq!(linked, Some(json!([main])));
+                }
+            }
+            if project != scope {
+                let numeric_id = scope.trim_start_matches("/api/v4/projects/");
+                let extra = "ref_name=main&ref_name=feature";
+                let target = format!("{path}?id={numeric_id}&sha=feature&{extra}");
+                let (headers, _) = web(base, &target, reader, None, 200);
+                let filters = format!("id={id}&sha=main&type=all&{extra}");
+                assert_page_links(
+                    &headers,
+                    &format!("{base}{path}"),
+                    &filters,
+                    "20",
+                    "",
+                    "",
+                    "",
+                );
+            }
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn commit_history_links_full_final_and_empty_offset_pages() {
     fixture(|base, scope, sha, owner, reader| {
-        let user = api(base, "/api/v4/user", reader, "GET", None, 200);
-        api(
-            base,
-            &format!("{scope}/members"),
-            owner,
-            "POST",
-            Some(json!({"user_id":user["id"],"access_level":20})),
-            201,
-        );
+        grant_reporter(base, scope, owner, reader);
         let commits = format!("{scope}/repository/commits");
         let updated = api(
             base,
@@ -742,8 +950,10 @@ fn commit_history_links_full_final_and_empty_offset_pages() {
             })),
             201,
         );
-        let path =
-            format!("{commits}?ref_name=topic%2Fpart%231&path=docs%2Fqa+scenario.txt&per_page=1");
+        let id = scope.trim_start_matches("/api/v4/projects/");
+        let query = "ref_name=topic%2Fpart%231&path=docs%2Fqa+scenario.txt";
+        let path = format!("{commits}?{query}&per_page=1");
+        let filters = format!("id={id}&{query}&order=default&trailers=false&pagination=legacy");
         let file = NamedTempFile::new().expect("headers");
         for user in [owner, reader] {
             for (page, prev, next, expected) in [
@@ -761,20 +971,15 @@ fn commit_history_links_full_final_and_empty_offset_pages() {
                 let items: Vec<Value> = serde_json::from_str(&body).expect("commit page");
                 assert_eq!(items.len(), usize::from(expected.is_some()));
                 assert_eq!(items.first().and_then(|item| item["id"].as_str()), expected);
-                assert_eq!(super::header_value(&headers, "X-Next-Page"), Some(next));
-                assert_eq!(super::header_value(&headers, "X-Prev-Page"), Some(prev));
-                assert!(super::header_value(&headers, "X-Total").is_none());
-                assert!(super::header_value(&headers, "X-Total-Pages").is_none());
-                let links = super::header_value(&headers, "Link").expect("pagination links");
-                assert!(!links.contains("rel=\"last\""));
-                for (relation, number) in [("prev", prev), ("next", next)] {
-                    let rel = format!("rel=\"{relation}\"");
-                    if number.is_empty() {
-                        assert!(!links.contains(&rel));
-                    } else {
-                        assert!(links.contains(&format!("{path}&page={number}>; {rel}")));
-                    }
-                }
+                assert_page_links(
+                    &headers,
+                    &format!("{base}{commits}"),
+                    &filters,
+                    "1",
+                    prev,
+                    next,
+                    "",
+                );
             }
         }
     });
