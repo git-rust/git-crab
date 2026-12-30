@@ -615,7 +615,7 @@ compat.benchmark.fixtures_repeat	tests/compat/benchmark/fixtures_repeat.py	manua
 compat.benchmark.test_fixtures_repeat	tests/compat/benchmark/test_fixtures_repeat.py	pr	10	database-exchange	fixture	python	-	-
 compat.benchmark.fixtures_restore	tests/compat/benchmark/fixtures_restore.py	manual	1	database-exchange	temp	local,git,postgres,python	-	--help
 compat.benchmark.fixtures_restore_git	tests/compat/benchmark/fixtures_restore_git.py	helper	0	database-exchange	fixture	python	compat.benchmark.test_fixtures_restore_git	-
-compat.benchmark.test_fixtures_restore	tests/compat/benchmark/test_fixtures_restore.py	pr	51	database-exchange	fixture	python	-	-
+compat.benchmark.test_fixtures_restore	tests/compat/benchmark/test_fixtures_restore.py	pr	53	database-exchange	fixture	python	-	-
 compat.benchmark.test_fixtures_restore_git	tests/compat/benchmark/test_fixtures_restore_git.py	pr	10	database-exchange	fixture	git,python	-	-
 compat.benchmark.lab_driver	tests/compat/benchmark/lab_driver.py	manual	1	database-exchange	files	python	-	plan
 compat.benchmark.direct_b	tests/compat/benchmark/direct_b.py	manual	1	database-exchange	fixture	ce-source,git,local,python	-	--ce-source <checkout> --candidate <sha> --binary <binary> --binary-sha256 <digest>
