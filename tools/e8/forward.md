@@ -8,19 +8,29 @@ Version 1 of [the offline converter](forward.sh) reads a disposable copy of the 
 
 ## Account and member history
 
-For the pinned SQLx 387 rehearsal, keep the CE snapshot of the four users,
-project grants, creators and timestamps inside the private conversion
+For SQLx 387 and 395, keep the original round A CE snapshot of the four
+users, project grants, creators and timestamps inside the private conversion
 directory. The converter requires existing user and repository mappings.
 It preserves the access levels and credentials created during provisioning.
 It verifies the history after restart and again after the API reads. A change
 to the UTC activity date during verification stops the rehearsal.
+
+For 395, all four CE `users.updated_at` values must be finite. The converter
+sets `accounts.updated_at` after the profile update fires the account trigger.
+It preserves the UTC timestamp to the microsecond even when it predates
+the new account. The 387 schema has no account update timestamp.
+
+On 395, keep access requests enabled for the projects, personal namespaces
+and group. Pending project or group requests block conversion. Each
+project must enable source branch removal after merge and group runners,
+with `skip_branch_pipelines_for_mrs` set to false.
 
 Run `FORGE_BIN=/absolute/path/to/forge-server bash tools/e8/test-late-identity.sh`
 with PostgreSQL 17 to exercise the CLI import and a real database restart.
 
 ## Daily fetches
 
-For SQLx 387, read each persisted project statistic and the matching increments
+For SQLx 387 and 395, read each persisted project statistic and the matching increments
 from the isolated, stopped Redis copy. Each positive increment must have one
 scheduled `FlushCounterIncrementsWorker`. Interrupted flushes, duplicate or
 missing jobs, unknown projects and unsupported totals stop conversion. Replay

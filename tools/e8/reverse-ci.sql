@@ -2,6 +2,24 @@
 \set ON_ERROR_STOP on
 BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
 SET LOCAL TIME ZONE 'UTC';
+DO $$
+DECLARE
+    schema_version bigint := (SELECT max(version) FROM public._sqlx_migrations WHERE success);
+BEGIN
+    IF schema_version >= 394 OR EXISTS (SELECT FROM pg_attribute
+        WHERE attrelid='public.ci_jobs'::regclass AND attname='services' AND NOT attisdropped) THEN
+        IF EXISTS (SELECT FROM public.ci_jobs WHERE services IS DISTINCT FROM '[]'::jsonb) THEN
+            RAISE EXCEPTION 'Cannot replay SQLx 394 CI job services';
+        END IF;
+    END IF;
+    IF schema_version >= 395 OR EXISTS (SELECT FROM pg_attribute
+        WHERE attrelid='public.ci_jobs'::regclass AND attname='retry_remaining' AND NOT attisdropped) THEN
+        IF EXISTS (SELECT FROM public.ci_jobs WHERE retry_remaining IS DISTINCT FROM 0) THEN
+            RAISE EXCEPTION 'Cannot replay SQLx 395 CI job retry_remaining';
+        END IF;
+    END IF;
+END $$;
+
 SELECT json_build_object(
     'version', 1,
     'pipelines', (SELECT count(*) FROM ci_pipelines),

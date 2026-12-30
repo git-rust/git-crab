@@ -4,18 +4,24 @@ capture_forward_identity() {
     local users projects
     users=$(jq -ce '[.[]|{id,username}]|select(length==4)' "$E7_CE_CREDS") || return 1
     projects=$(jq -ce '.projects' "$manifest") || return 1
-    ce -v users="$users" -v projects="$projects" -v g="$(<"$source/group")" -v label="$E7_LABEL" <<'SQL'
+    ce -v users="$users" -v projects="$projects" -v g="$(<"$source/group")" -v label="$E7_LABEL" -v current="$1" <<'SQL'
 BEGIN READ ONLY;
 SET LOCAL TIME ZONE 'UTC';
 WITH people AS (
     SELECT u.id,u.username,n.id AS parent,u.current_sign_in_at,u.last_sign_in_at,u.confirmed_at,
            u.last_activity_on,u.color_scheme_id
+\if :current
+           ,u.updated_at AT TIME ZONE 'UTC' AS updated_at
+\endif
     FROM jsonb_to_recordset(:'users'::jsonb) m(id bigint,username text)
     JOIN users u ON u.id=m.id AND u.username=m.username
     JOIN namespaces n ON n.owner_id=u.id AND n.type='User' AND n.parent_id IS NULL AND n.path=u.username
     WHERE u.state='active' AND NOT u.admin AND u.external IS NOT TRUE AND coalesce(u.user_type,0)=0
       AND u.color_scheme_id BETWEEN 1 AND 7 AND n.shared_runners_enabled
       AND NOT n.allow_descendants_override_disabled_shared_runners
+\if :current
+      AND n.request_access_enabled AND isfinite(u.updated_at)
+\endif
       AND (u.last_sign_in_at IS NULL OR (u.current_sign_in_at IS NOT NULL AND u.last_sign_in_at<=u.current_sign_in_at))
 ), repos AS (
     SELECT p.id,p.path,p.project_namespace_id AS own,a.username AS owner
@@ -24,6 +30,11 @@ WITH people AS (
     JOIN people a ON a.parent=p.namespace_id AND a.id=p.creator_id
     JOIN namespaces child ON child.id=p.project_namespace_id AND child.parent_id=p.namespace_id
          AND child.type='Project' AND child.path=p.path
+\if :current
+    JOIN project_ci_cd_settings ci ON ci.project_id=p.id
+    WHERE p.request_access_enabled AND p.remove_source_branch_after_merge
+      AND ci.group_runners_enabled AND NOT ci.skip_branch_pipelines_for_mrs
+\endif
 ), grants AS (
     SELECT m.id,m.source_id,m.user_id,m.created_by_id,m.created_at,m.access_level
     FROM members m JOIN repos p ON p.id=m.source_id AND m.member_namespace_id=p.own
@@ -38,6 +49,11 @@ SELECT jsonb_build_object('users',(SELECT jsonb_agg(u ORDER BY id) FROM people u
 FROM namespaces n WHERE n.type='Group' AND n.parent_id IS NULL AND n.state=2 AND n.id=(:'g'::jsonb->>'id')::bigint
   AND n.path=:'g'::jsonb->>'full_path' AND n.path=:'label'||'-team-deletion_scheduled-'||n.id
   AND n.shared_runners_enabled AND NOT n.allow_descendants_override_disabled_shared_runners
+\if :current
+  AND n.request_access_enabled
+  AND NOT EXISTS (SELECT FROM members WHERE requested_at IS NOT NULL AND
+      ((source_type='Namespace' AND source_id=n.id) OR (source_type='Project' AND source_id IN (SELECT id FROM repos))))
+\endif
   AND (SELECT shared_runners_enabled AND default_syntax_highlighting_theme=1 FROM application_settings)
   AND (SELECT count(*)=4 AND count(DISTINCT id)=4 FROM people)
   AND (SELECT count(*)=4 AND count(DISTINCT id)=4 FROM repos)
@@ -51,7 +67,7 @@ SQL
 check_forward_receipts() {
     local schema
     schema=$(target_db -c 'SELECT max(version) FROM _sqlx_migrations WHERE success') || return 1
-    [[ $schema == 387 ]] || return 0
+    [[ $schema == 387 || $schema == 395 ]] || return 0
     [[ $(grep -Exc '^[0-9a-f]{64}  identity[.]json$' "$work/SHA256SUMS") == 1 &&
        $(grep -Exc '^[0-9a-f]{64}  queues/fetches$' "$work/ci/SHA256SUMS") == 1 ]] || {
         echo 'Missing or duplicate E8 identity or daily fetch checksum.' >&2
@@ -60,24 +76,25 @@ check_forward_receipts() {
 }
 
 forward_identity() {
-    local schema snapshot fresh=false file=${work:?}/identity.json
+    local schema snapshot current fresh=false file=${work:?}/identity.json
     [[ $# == 1 && ( $1 == import || $1 == verify ) ]] || return 2
     schema=$(target_db -c 'SELECT max(version) FROM _sqlx_migrations WHERE success') || return 1
     case $schema in
         28[4-9]|29[0-9]|30[0-9]|31[01]|31[5-9]|320) [[ ! -e $file ]]; return ;;
-        387) ;;
+        387) current=false ;;
+        395) current=true ;;
         *) echo 'Unsupported target schema for CE identity recovery.' >&2; return 1 ;;
     esac
     if [[ ! -e $file ]]; then
         [[ $1 == import && ! -e $work/SHA256SUMS ]] || return 1
-        snapshot=$(capture_forward_identity) || return 1
+        snapshot=$(capture_forward_identity "$current") || return 1
         [[ -n $snapshot ]] || { echo 'Missing CE identity or unsupported source policy.' >&2; return 1; }
         # The driver seals this private file in SHA256SUMS before restart.
         (set -o noclobber; printf '%s\n' "$snapshot" > "$file") || return 1
         fresh=true
     fi
     [[ -s $file ]] || return 1
-    target_db -v snap="$(<"$file")" -v label="$E7_LABEL" -v fresh="$fresh" <<'SQL'
+    target_db -v snap="$(<"$file")" -v label="$E7_LABEL" -v fresh="$fresh" -v current="$current" <<'SQL'
 \if :fresh
 BEGIN ISOLATION LEVEL REPEATABLE READ;
 \else
@@ -87,11 +104,13 @@ SET LOCAL TIME ZONE 'UTC';
 SET LOCAL e8.snapshot = :'snap';
 SET LOCAL e8.label = :'label';
 SET LOCAL e8.fresh = :'fresh';
+SET LOCAL e8.current = :'current';
 DO $$
 DECLARE
     snapshot jsonb := current_setting('e8.snapshot')::jsonb;
     label text := current_setting('e8.label');
     fresh boolean := current_setting('e8.fresh')::boolean;
+    check_updates boolean := current_setting('e8.current')::boolean;
     u record;
     m record;
     actor bigint;
@@ -112,9 +131,18 @@ BEGIN
        OR (SELECT count(*) FROM members)<>4
     THEN RAISE EXCEPTION 'Missing target identity, project parent or default policy'; END IF;
 
+    IF check_updates THEN
+        IF EXISTS (SELECT FROM namespaces WHERE request_access_enabled IS NOT TRUE)
+           OR EXISTS (SELECT FROM membership_requests)
+           OR EXISTS (SELECT FROM projects WHERE request_access_enabled IS NOT TRUE
+                OR remove_source_branch_after_merge IS NOT TRUE OR group_runners_enabled IS NOT TRUE
+                OR skip_branch_pipelines_for_mrs IS NOT FALSE)
+        THEN RAISE EXCEPTION 'Unsupported target access, merge or runner policy'; END IF;
+    END IF;
+
     FOR u IN SELECT * FROM jsonb_to_recordset(snapshot->'users') x(id bigint,username text,
         current_sign_in_at timestamptz,last_sign_in_at timestamptz,confirmed_at timestamptz,
-        color_scheme_id bigint,last_activity_on date)
+        color_scheme_id bigint,last_activity_on date,updated_at timestamptz)
     LOOP
         SELECT a.username INTO STRICT principal FROM gitlab_account_imports i JOIN accounts a USING(username)
         JOIN namespaces n ON n.kind='user' AND n.personal_owner=a.username AND n.full_path=a.username
@@ -129,6 +157,16 @@ BEGIN
             WHERE username=principal AND current_sign_in_at IS NULL AND last_sign_in_at IS NULL
                AND account_confirmed_at IS NULL AND last_activity_on IS NULL AND color_scheme_id IS NULL;
             IF NOT FOUND THEN RAISE EXCEPTION 'Account history was already populated'; END IF;
+        END IF;
+        IF check_updates THEN
+            IF isfinite(u.updated_at) IS NOT TRUE THEN RAISE EXCEPTION 'Invalid CE account update time'; END IF;
+            IF fresh THEN
+                -- The profile update fires account_updated_at even if the original timestamps match.
+                UPDATE accounts SET updated_at=u.updated_at
+                WHERE username=principal AND updated_at IS DISTINCT FROM u.updated_at;
+            END IF;
+            IF NOT EXISTS (SELECT FROM accounts WHERE username=principal AND updated_at=u.updated_at)
+            THEN RAISE EXCEPTION 'Divergent CE account update time'; END IF;
         END IF;
         IF NOT EXISTS (SELECT FROM accounts WHERE username=principal AND NOT sign_ins_tracked_from_creation
           AND (current_sign_in_at,last_sign_in_at,account_confirmed_at,last_activity_on,color_scheme_id)
