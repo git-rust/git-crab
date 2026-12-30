@@ -2,7 +2,7 @@
 # Loaded by tools/e7/run.sh exchange. Only a disposable, synthetic Omnibus is safe.
 # All processes share the Linux host's boot clock, including time spent suspended.
 e8_clock_ms() {
-    LC_ALL=C awk 'NR==1 && $1 ~ /^[0-9]+[.][0-9]+$/ {printf "%.0f\n",$1*1000; ok=1} END{exit !ok}' /proc/uptime
+    python3 -B tools/e8/exchange_clock.py "$@"
 }
 
 # The driver can be newer than the server, but must match across rounds.
@@ -449,7 +449,7 @@ e8_export() {
 
 e8_fence() {
     local side
-    e8_fence_start=$(e8_clock_ms)
+    e8_fence_start=$(e8_clock_ms start) || return 1
     for side in ce forge; do
         target "$side"
         client ci stop
@@ -654,7 +654,7 @@ e8_resume_exit() {
     if [[ -s $e8_results/input.json ]]; then
         e8_collect > "$e8_results/b.json" || exit 1
         jq --arg step "$step" --slurpfile b "$e8_results/b.json" \
-          --argjson reads "$reads_verified" --argjson writes "$writes_verified" '
+          --argjson reads "${reads_verified:-null}" --argjson writes "${writes_verified:-null}" '
           .error=$step | .rounds.B=$b[0] |
           .exchange.resume += {attempt:env.E8_PAIR_ID,reads_verified_ms:$reads,writes_verified_ms:$writes} |
           .exchange.round_b=(if $step=="" then "completed" else "interrupted" end)' \

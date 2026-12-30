@@ -32,6 +32,7 @@ for dir in "$FBASE" "$E8_OUTPUT"; do
     [[ -O $dir && ! -L $dir && $(stat -c '%a' "$dir") == 700 ]]
     jq -e '.version==1 and .reconciled==true and .restarted and .original_isolated' "$dir/proof.json" >/dev/null
 done
+e8_clock_ms >/dev/null
 mkdir -m700 "$E7_RUN"
 mkdir "$E7_RUN"/{ce,forge,results}
 jq -e --slurpfile ce "$FBASE/proof.json" --slurpfile forge "$E8_OUTPUT/proof.json" \
