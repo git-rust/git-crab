@@ -66,7 +66,7 @@ pub(super) async fn list(
     Query(paging): Query<Pagination>,
 ) -> WebResult<Response> {
     let page = paging.validate()?;
-    let (_, repo) = readable_repository(&app, &headers, &project).await?;
+    let (_, repo) = super::readable_commit_repository(&app, &headers, &project).await?;
     let sha = resolve(&repo, &reference).await?;
     let mut tx = issues::snapshot(&app.db).await?;
     let total: i64 = sqlx::query_scalar(

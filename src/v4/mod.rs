@@ -1149,6 +1149,16 @@ async fn readable_repository(
     readable_repository_for_route(app, headers, id, true).await
 }
 
+async fn readable_commit_repository(
+    app: &App,
+    headers: &HeaderMap,
+    id: &str,
+) -> WebResult<(Project, Repo)> {
+    readable_repository(app, headers, id)
+        .await
+        .map_err(project_not_found)
+}
+
 async fn readable_repository_for_route(
     app: &App,
     headers: &HeaderMap,
@@ -1287,11 +1297,22 @@ struct ProjectDetailQuery {
     statistics: bool,
 }
 
+fn not_found_as(error: WebError, message: &'static str) -> WebError {
+    if error.0 == StatusCode::NOT_FOUND {
+        WebError(error.0, message)
+    } else {
+        error
+    }
+}
+
+fn project_not_found(error: WebError) -> WebError {
+    not_found_as(error, "404 Project Not Found")
+}
+
 fn project_error(error: WebError) -> WebError {
     match error.0 {
-        StatusCode::NOT_FOUND => WebError(error.0, "404 Project Not Found"),
         StatusCode::UNAUTHORIZED => WebError(error.0, "401 Unauthorized"),
-        _ => error,
+        _ => project_not_found(error),
     }
 }
 

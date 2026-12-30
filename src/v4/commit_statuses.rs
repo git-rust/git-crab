@@ -2,7 +2,7 @@ mod write;
 
 use super::{
     Pagination, Project, VISIBLE_PROJECTS, ci_visibility, find_from, input::WriteResult, issues,
-    open_repository, parameter_error, profiles, project_error, tree,
+    open_repository, parameter_error, profiles, project_error, tree::resolve_commit as resolve,
 };
 use crate::{
     App,
@@ -38,16 +38,6 @@ async fn repository(app: &App, actor: String, id: &str) -> WebResult<(Project, R
         return Err(WebError(StatusCode::FORBIDDEN, "403 Forbidden"));
     }
     open_repository(app, actor, project)
-}
-
-async fn resolve(repo: &Repo, sha: &str) -> WebResult<String> {
-    tree::resolve(repo, Some(sha)).await.map_err(|error| {
-        if error.0 == StatusCode::NOT_FOUND {
-            WebError(StatusCode::NOT_FOUND, "404 Commit Not Found")
-        } else {
-            error
-        }
-    })
 }
 
 #[derive(sqlx::FromRow)]

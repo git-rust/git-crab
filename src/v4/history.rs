@@ -1,4 +1,8 @@
-use super::{Page, Pagination, bad_request, readable_repository, refs::commits, tree::resolve};
+use super::{
+    Page, Pagination, bad_request, readable_commit_repository,
+    refs::commits,
+    tree::{resolve, resolve_commit},
+};
 use crate::{
     App,
     access::{WebError, WebResult, internal, missing},
@@ -91,8 +95,8 @@ pub(super) async fn one(
     Path((id, reference)): Path<(String, String)>,
     Query(query): Query<DetailQuery>,
 ) -> WebResult<Json<Value>> {
-    let (project, repo) = readable_repository(&app, &headers, &id).await?;
-    let sha = resolve(&repo, Some(&reference)).await?;
+    let (project, repo) = readable_commit_repository(&app, &headers, &id).await?;
+    let sha = resolve_commit(&repo, &reference).await?;
     let mut metadata = commits(&repo, std::slice::from_ref(&sha)).await?;
     if query.stats {
         attach_stats(&repo, std::slice::from_ref(&sha), &mut metadata).await?;
@@ -376,7 +380,7 @@ pub(super) async fn list(
     Path(id): Path<String>,
     query: Result<Query<HistoryQuery>, axum::extract::rejection::QueryRejection>,
 ) -> WebResult<Response> {
-    let (_, repo) = readable_repository(&app, &headers, &id).await?;
+    let (_, repo) = readable_commit_repository(&app, &headers, &id).await?;
     let mut q = match query {
         Ok(Query(q)) => q,
         Err(rejection) => {
@@ -582,8 +586,8 @@ pub(super) async fn sequence(
     Path((id, reference)): Path<(String, String)>,
     Query(q): Query<SequenceQuery>,
 ) -> WebResult<Json<Value>> {
-    let (_, repo) = readable_repository(&app, &headers, &id).await?;
-    let sha = resolve(&repo, Some(&reference)).await?;
+    let (_, repo) = readable_commit_repository(&app, &headers, &id).await?;
+    let sha = resolve_commit(&repo, &reference).await?;
     let mut args = vec!["rev-list", "--count"];
     if q.first_parent {
         args.push("--first-parent");
@@ -612,7 +616,7 @@ pub(super) async fn containing(
     Path((id, reference)): Path<(String, String)>,
     Query(q): Query<ContainingQuery>,
 ) -> WebResult<Response> {
-    let (_, repo) = readable_repository(&app, &headers, &id).await?;
+    let (_, repo) = readable_commit_repository(&app, &headers, &id).await?;
     let page = q.pagination.validate()?;
     let sha = resolve(&repo, Some(&reference)).await?;
     let mut args = vec![
