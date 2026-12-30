@@ -81,6 +81,8 @@ compat.benchmark.test_rspec_modules	tests/compat/benchmark/test_rspec_modules.py
 compat.benchmark.rspec_controls	tests/compat/benchmark/rspec_controls.py	helper	0	benchmark-rspec	fixture	python	compat.benchmark.rspec	-
 compat.benchmark.test_rspec_controls	tests/compat/benchmark/test_rspec_controls.py	pr	10	benchmark-rspec	fixture	python	-	-
 compat.benchmark.rspec_users	tests/compat/benchmark/rspec_users.py	helper	0	benchmark-rspec	fixture	python	compat.benchmark.rspec	-
+compat.benchmark.rspec_users_native	tests/compat/benchmark/rspec_users_native.py	manual	1	benchmark-rspec	temp	local,ce-source,git,postgres,python,ruby	-	--ce-source <checkout> --scope <inventory-dir> --scope-receipt <digest> --gem-cache <cache-dir> --binary <binary> --source-sha <sha> --binary-sha256 <digest> --out <new-file> [--change]
+compat.benchmark.test_rspec_users_native	tests/compat/benchmark/test_rspec_users_native.py	pr	15	benchmark-rspec	fixture	python	-	-
 compat.benchmark.test_rspec	tests/compat/benchmark/test_rspec.py	pr	13	benchmark-rspec	fixture	python	-	-
 compat.benchmark.rspec_inherited	tests/compat/benchmark/rspec_inherited.py	manual	1	benchmark-rspec	files	ce-source,git,python,ruby	-	--ce-source <checkout> --scope <inventory-dir> --out <new-file>
 compat.benchmark.rspec_push	tests/compat/benchmark/rspec_push.py	manual	1	benchmark-rspec	temp	ce-source,git,python,ruby	-	--ce-source <checkout> --scope <inventory-dir> --out <new-file>
