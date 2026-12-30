@@ -85,7 +85,7 @@ def check_skill(name):
 def problems():
     for name in DOCUMENTS:
         yield from check_document(name)
-    for folder in ("tools/e7", "tools/e8", "tools/e8/reverse"):
+    for folder in ("deploy", "frontend", "tests/visual"):
         directory = ROOT / folder
         if directory.resolve() != directory:
             yield f"{folder}:1: expected a project directory"

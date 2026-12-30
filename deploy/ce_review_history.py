@@ -12,7 +12,7 @@ from ce_lab import require, run
 import ce_review_control as control
 
 VERSION_INVENTORY = Path(__file__).resolve().parents[1] / "scripts/export-review-versions.sql"
-VERSIONS = Path(__file__).resolve().parents[1] / "tools/e8/forward-reviews.sql"
+VERSIONS = Path(__file__).resolve().parents[1] / "scripts/export-review-diffs.sql"
 SOURCE = "review-source"
 FILE = "review.txt"
 MESSAGES = ("First change", "Rewritten change")
@@ -184,7 +184,7 @@ def check_versions(row, versions, details, base, heads, pushed, *, stored_extern
 
 
 def check_closure(row, review, created, events, saved_events, project, actor, admin, *, source=None):
-    """The E8 export describes open MRs only. Verify a manual close separately."""
+    """The diff export only labels open merge requests. Verify a manual close separately."""
     for key in ("id", "iid", "source_project_id", "target_project_id", "source_branch", "target_branch", "title"):
         require(row[key] == review[key] == created[key])
     require(created["state"] == "opened" and review["state"] == "closed" and row["state_id"] == 2

@@ -562,7 +562,11 @@ impl Evidence {
         use std::io::Read;
         let run = env::var("FORGE_TEST_GRAPHQL_RUN").expect("missing GraphQL run ID");
         assert_eq!(uuid::Uuid::parse_str(&run).unwrap().to_string(), run);
-        let candidate = env::var("E8_FORGE_SHA").expect("missing candidate revision");
+        let candidate = match env::var("FORGE_TEST_GRAPHQL_SHA") {
+            Err(env::VarError::NotPresent) => env::var("E8_FORGE_SHA"),
+            revision => revision,
+        }
+        .expect("missing candidate revision");
         assert!(
             candidate.len() == 40
                 && candidate

@@ -133,6 +133,8 @@ git -C demo push -u origin HEAD:main
 
 ## Документация
 
+[GitLab CE Compatibility and Performance Benchmark](https://github.com/git-rust/git-crab-compat/tree/main/benchmark) сравнивает GitCrab и GitLab FOSS CE 19.6.2 на временных стендах. Для сравнения выполните `git submodule update --init tools/ce` из корня репозитория и следуйте инструкции в `tools/ce/benchmark/README.md`. Для сборки и запуска GitCrab подмодуль не нужен.
+
 Вся документация на английском.
 
 - [Поддержка функций, известные пробелы и чек-лист миграции](docs/compatibility.md)

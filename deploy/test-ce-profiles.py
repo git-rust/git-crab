@@ -195,13 +195,18 @@ class Paired(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work:
             bundle = Path(work) / "bundle"
             bundle.write_bytes(b"synthetic")
-            env = {"E8_FORGE_SHA": "e" * 40, "FORGE_TEST_GRAPHQL_RUN": "lab",
+            env = {"FORGE_TEST_GRAPHQL_SHA": "e" * 40, "FORGE_TEST_GRAPHQL_RUN": "lab",
                    "FORGE_TEST_GRAPHQL_OPERATIONS": str(bundle)}
             report = {"upstream": profiles.UPSTREAM, "run": "lab", "candidate": "e" * 40,
                       "binary_sha256": "a" * 64, "bundle_sha256": hashlib.sha256(bundle.read_bytes()).hexdigest(),
                       "page_queries": 66, "mutations": 1, "requests_executed": {"ce": 136, "forge": 136},
                       "rows": rows, "differences": 0}
             valid = profiles.comparison(report, env, "a" * 64)
+            legacy = env.copy()
+            legacy["E8_FORGE_SHA"] = legacy.pop("FORGE_TEST_GRAPHQL_SHA")
+            self.assertEqual(profiles.comparison(report, legacy, "a" * 64), valid)
+            with self.assertRaises(ValueError):
+                profiles.comparison(report, legacy | {"FORGE_TEST_GRAPHQL_SHA": "d" * 40}, "a" * 64)
             self.assertEqual(valid["matched"], 134)
             self.assertEqual(valid["known_ce_missing_field"], 2)
             self.assertEqual(len(valid["outcomes"]), 136)

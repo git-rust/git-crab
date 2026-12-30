@@ -7,7 +7,7 @@ const { dirname, join, posix, resolve } = require('node:path');
 const { parseArgs, isDeepStrictEqual } = require('node:util');
 
 const PIN = '1d622aeef067af01274e9569ac3760c8c15c7e1d';
-// SHA-256 of JSON.stringify(graphql_operations) from tools/e8/contract-ids.sh.
+// SHA-256 of JSON.stringify(graphql_operations) from tools/ce/benchmark/tools/e8/contract-ids.sh.
 const OPERATION_IDS_SHA256 = 'dc6d574df0dd048163ffa4b4e4a75f690cce75a69e0a8f12da6477538875217d';
 const FRONTEND = 'app/assets/javascripts';
 const SHARED = 'app/graphql/queries';
@@ -845,7 +845,12 @@ function inventory(gql, ts, compiler, upstream, target, ceIntrospection, browser
   };
 }
 
-module.exports = { operationLoader, rootDiff, compareResponses, pairedSchemas, verifyBrowserPagination };
+function compareRun(docs, ce, forge, env) {
+  return compareResponses(docs, ce, forge, env.FORGE_TEST_GRAPHQL_RUN,
+    env.FORGE_TEST_GRAPHQL_SHA ?? env.E8_FORGE_SHA, { collectFailures: true });
+}
+
+module.exports = { operationLoader, rootDiff, compareResponses, compareRun, pairedSchemas, verifyBrowserPagination };
 if (require.main !== module) return;
 
 const args = parseArgs({ options: {
@@ -893,9 +898,9 @@ if (args['validate-operations']) {
   process.exit(0);
 }
 if (args['compare-responses']) {
-  const result = compareResponses(pairedDocuments(gql, resolve(args.upstream)),
+  const result = compareRun(pairedDocuments(gql, resolve(args.upstream)),
     JSON.parse(readFileSync(args['ce-responses'])), JSON.parse(readFileSync(args['forge-responses'])),
-    process.env.FORGE_TEST_GRAPHQL_RUN, process.env.E8_FORGE_SHA, { collectFailures: true });
+    process.env);
   writeFileSync(args.output, JSON.stringify(result) + '\n');
   console.log(JSON.stringify({ requests: result.requests_executed, differences: result.differences }));
   process.exit(result.differences ? 1 : 0);

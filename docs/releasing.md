@@ -4,7 +4,7 @@
 
 ## Verify CE replacement claims
 
-Run the [paired candidate check](../tools/e8/exchange.md#check-a-candidate-against-the-pinned-inventory). Link its sanitized summary and candidate SHA. An alpha package may pass its installation checks while the CE replacement decision remains NO-GO.
+Run the [paired candidate check](https://github.com/git-rust/git-crab-compat/blob/main/benchmark/tools/e8/exchange.md#check-a-candidate-against-the-pinned-inventory). Link the sanitized summary with the GitCrab and benchmark commits and the CE version. Report schema diagnostics, direct startup, conversion, replay and performance separately. A successful conversion leaves failed direct starts unresolved. An alpha package may pass its installation checks while the CE replacement decision remains NO-GO.
 
 ## Verify a download
 
