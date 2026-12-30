@@ -287,6 +287,19 @@ class Cli(unittest.TestCase):
         self.assertEqual([r["id"] for r in retry["records"]], [first["records"][0]["id"]])
         self.assertEqual(len(self.labs), 2)
 
+    def test_timeout_stays_in_first_attempt_and_keeps_shard_incomplete(self):
+        def partial(*args, **kwargs):
+            rows = self.passed(*args, **kwargs)
+            if self.runner.call_count == 1:
+                rows[0].update(status="timeout", stage="runner", reason="timeout")
+                rows[1].update(status="failed", reason="assertion")
+            return rows
+        self.runner.side_effect = partial
+        self.assertEqual(self.execute("--suite", "ordinary", "--retry-failed"), 2)
+        first, retry = self.documents()
+        self.assertEqual([r["status"] for r in first["records"]], ["timeout", "failed", "passed", "passed"])
+        self.assertEqual([r["id"] for r in retry["records"]], [first["records"][1]["id"]])
+
     def test_missing_result_and_private_errors_never_pass(self):
         def incomplete(*args, **kwargs):
             rows = self.passed(*args, **kwargs)

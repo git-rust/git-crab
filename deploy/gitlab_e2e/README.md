@@ -33,6 +33,12 @@ with all profiles. Use `both` to compare the same selection and seed on each ser
 - `--browser chrome` and `--seed 20261` are the defaults. Firefox uses
   `--browser firefox`. The scenario timeout defaults to 3600 seconds per attempt.
   Set `--timeout` between 1 and 7200 seconds.
+- For `ordinary` only, the runner stops the QA process group if an example
+  stays active for 300 seconds after its RSpec start event. That ID keeps
+  its `timeout` result. Within the remaining scenario budget the runner
+  continues only IDs that never started and have no result, using the same
+  lab and seed. This stays part of the same attempt. An interrupted example
+  may leave data behind and affect later examples in the lab.
 - The CLI prints the report directory. Use `--output` to choose a new or empty
   directory outside the checkout. Local runs discard intermediate shard records.
 
@@ -206,7 +212,7 @@ A separate `collection` suite records collection and teardown errors in
 | `setup_error` | Preparation, hooks, result collection or cleanup failed. |
 | `blocked` | The plan lacks a required service, profile or permitted runner. |
 | `not_run` | No valid result, or the example or target was outside the selection. |
-| `timeout` | The attempt exceeded its time limit. |
+| `timeout` | The example or scenario reached its time limit. |
 
 Read `started` separately. A failure in `before(:context)` or a declared skip
 can produce RSpec events without executing the example. A dynamic skip can

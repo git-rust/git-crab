@@ -9,8 +9,9 @@ import subprocess
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 if __package__:
     from . import runner
@@ -54,15 +55,16 @@ sys.exit(int(os.environ["EXIT"]))
 """)
         ruby.chmod(0o700)
 
-    def invoke(self, ids, events, *, code=0, hang=False, scenario=SCENARIO, stderr="", stdout="", problems=None):
+    def invoke(self, ids, events, *, code=0, hang=False, scenario=SCENARIO, stderr="", stdout="", problems=None,
+               profile="smtp", timeout=None):
         env = dict(STDOUT=stdout, STDERR=stderr, EVENTS=json.dumps(events), EXIT=str(code), HANG="yes" if hang else "",
                    SPEC_OPTS="--dry-run", RSPEC_OPTS="--fail-fast", QA_RSPEC_DRY_RUN="true",
                    QA_RSPEC_RETRIED="true", QA_RETRY_FAILED_SPECS="true", QA_RUN_IN_PARALLEL="true",
                    QA_RUNTIME_SCENARIO_ATTRIBUTES="{}", TEST_ENV_NUMBER="1", CI_NODE_TOTAL="4",
                    CI_PROJECT_NAME="ci", CI_JOB_NAME="job", QA_RUN_TYPE="ci",
                    GITLAB_PASSWORD="sentinel-password", PATH=os.environ["PATH"])
-        return runner.run(self.root, URL, env, [dict(id=key, scenario=scenario) for key in ids],
-                          seed=20261, timeout=2 if hang else 10, problems=problems)
+        return runner.run(self.root, URL, env, [dict(id=key, scenario=scenario, profile=profile) for key in ids],
+                          seed=20261, timeout=timeout or (2 if hang else 10), problems=problems)
 
     def test_exact_native_ids_seed_and_clean_environment(self):
         rows = self.invoke([B, C], [["suite", 20261, 2, False], *completed(C), *completed(B),
@@ -153,20 +155,75 @@ sys.exit(int(os.environ["EXIT"]))
                 self.assertEqual(row["status"], "setup_error")
 
     def test_exit_between_deadline_and_process_group_kill_remains_timeout(self):
-        def late_exit(process, timeout):
-            process.wait(timeout=timeout)
-            raise subprocess.TimeoutExpired(process.args, timeout)
+        def late_exit(process, deadline, trace):
+            process.wait(timeout=deadline - time.monotonic())
+            raise subprocess.TimeoutExpired(process.args, 0)
 
         with patch.object(runner, "_wait", side_effect=late_exit), patch.object(os, "killpg", side_effect=ProcessLookupError):
             row, = self.invoke([A], [["suite", 20261, 1, False], ["start", A, time.time()]])
         self.assertEqual((row["status"], row["started"]), ("timeout", True))
 
     def test_timeout_preserves_finished_started_and_unreached(self):
-        rows = self.invoke([A, B, C], [["suite", 20261, 3, False], *completed(A),
-                                      ["start", B, time.time()]], hang=True)
+        with patch.object(runner, "EXAMPLE_TIMEOUT", 0.1):
+            rows = self.invoke([A, B, C], [["suite", 20261, 3, False], *completed(A),
+                                          ["start", B, time.time()]], hang=True)
         self.assertEqual([(r["status"], r["started"]) for r in rows],
                          [("passed", True), ("timeout", True), ("not_run", False)])
         self.assertGreater(rows[1]["duration"], 0)
+
+    def test_ordinary_timeout_resumes_only_unreached_ids_after_stdout_closes(self):
+        ruby = self.root / "ruby/bin/ruby"
+        ruby.write_text(f"#!{sys.executable}\n" + """
+import json, os, sys, time
+args = sys.argv
+ids = args[args.index("--") + 1:args.index("--seed")]
+seed = int(args[args.index("--seed") + 1])
+with open("calls", "a") as calls:
+    print(json.dumps([ids, seed, args[args.index("--") - 1]]), file=calls)
+with open(args[args.index("--out") + 1], "w") as out:
+    if len(ids) == 1:
+        events = [["suite", seed, 1, False], ["start", ids[0], time.time()],
+                  ["finish", ids[0], "passed", 0.1, ""], ["summary", 1, 0, 0]]
+    else:
+        events = json.loads(os.environ["EVENTS"])
+    for event in events:
+        print(json.dumps(event), file=out)
+    if len(ids) > 1:
+        out.write('["finish",')
+        out.flush()
+        os.close(1)
+        os.close(2)
+        time.sleep(20)
+""")
+        skipped = "./qa/specs/features/api/foo_spec.rb[1:3]"
+        events = [["suite", 20261, 4, False], *completed(A, "failed", "assertion"),
+                  ["excluded", skipped, time.time()], ["finish", skipped, "skipped", 0.0, "upstream_skip"],
+                  ["start", B, time.time()]]
+        ids = [A, B, C, skipped]
+        with patch.object(runner, "EXAMPLE_TIMEOUT", 0.1), patch.object(runner, "_wait", wraps=runner._wait) as waits:
+            rows = self.invoke(ids, events, scenario="Test::Instance::All", profile="ordinary", timeout=6)
+        self.assertEqual([(r["status"], r["started"]) for r in rows],
+                         [("failed", True), ("timeout", True), ("passed", True), ("skipped", False)])
+        self.assertEqual([json.loads(line) for line in (self.qa / "calls").read_text().splitlines()],
+                         [[ids, 20261, URL], [[C], 20261, URL]])
+        self.assertEqual(waits.call_args_list[0].args[1], waits.call_args_list[1].args[1])
+
+    def test_fragmented_finish_clears_only_the_example_limit(self):
+        now = 0
+
+        def tick(readers, writers, errors, seconds):
+            nonlocal now
+            now += seconds
+            return [], [], []
+
+        trace = Mock()
+        trace.read.side_effect = [b'["start","a",0]\n', b'["fin', b'ish","a","passed",1,""]\n',
+                                  b'["excluded","b",1]\n', b"", b"", b""]
+        process = SimpleNamespace(args=[], stdout=None)
+        with (patch.object(runner, "EXAMPLE_TIMEOUT", 1), patch.object(runner.select, "select", tick),
+              patch.object(runner.time, "monotonic", lambda: now), self.assertRaises(subprocess.TimeoutExpired)):
+            runner._wait(process, 3, trace)
+        self.assertEqual(now, 3)
 
     def test_filtered_id_and_setup_failure(self):
         rows = self.invoke([A, B], [["suite", 20261, 1, False], *completed(B), ["summary", 1, 0, 0]])

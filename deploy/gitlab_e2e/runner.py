@@ -37,6 +37,7 @@ QA::Resource::Errors::ResourceUpdateFailedError QA::Resource::Errors::ResourceQu
 QA::Resource::Errors::ResourceNotDeletedError QA::Resource::Errors::ResourceURLMissingError
 QA::Resource::Errors::InternalServerError QA::Resource::Base::NoValueError
 """.split())
+EXAMPLE_TIMEOUT = 300
 ID = re.compile(r"\./qa/specs/features/(api|browser_ui)/[a-zA-Z0-9_/-]+_spec\.rb\[\d+(?::\d+)*\]")
 REASONS = {
     "passed": {""}, "pending": {"upstream_pending"}, "skipped": {"upstream_skip"},
@@ -85,22 +86,40 @@ def run(root: Path, url: str, env: dict, cases: list[dict], *, seed: int, timeou
                  PATH=os.pathsep.join((str(ruby), child.get("PATH", os.defpath))), NO_KNAPSACK="true")
     rows = {key: dict(id=key, status="not_run", started=False, duration=0.0,
                       stage="rspec", reason="missing_result") for key in ids}
+    command = [ruby / "ruby", ruby / "bundle", "exec", "ruby", "bin/qa", cases[0]["scenario"], url, "--"]
+    ordinary = all(case.get("profile") == "ordinary" for case in cases)
+    deadline = time.monotonic() + timeout
+    pending = rows
+    while pending:
+        _invoke(root, command, child, pending, seed, deadline, ordinary, problems)
+        if (not ordinary or problems or time.monotonic() >= deadline
+                or any(row["status"] == "setup_error" for row in pending.values())
+                or not any(row["started"] and row["status"] == "timeout" for row in pending.values())):
+            break
+        pending = {key: row for key, row in pending.items()
+                   if not row["started"] and row["status"] == "not_run" and row["reason"] == "missing_result"}
+    return list(rows.values())
+
+
+def _invoke(root, command, child, rows, seed, deadline, ordinary, problems):
     try:
         with tempfile.TemporaryDirectory(dir=root) as work:
             events = Path(work) / "events.jsonl"
-            command = [ruby / "ruby", ruby / "bundle", "exec", "ruby", "bin/qa", cases[0]["scenario"],
-                       url, "--", *ids, "--seed", str(seed), "--require", Path(__file__).with_name("events.rb").resolve(),
-                       "--format", "GitCrabEvents", "--out", events]
-            with subprocess.Popen(command, cwd=qa, env=child, start_new_session=True,
-                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
+            args = [*command, *rows, "--seed", str(seed), "--require", Path(__file__).with_name("events.rb").resolve(),
+                    "--format", "GitCrabEvents", "--out", events]
+            with events.open("w+b") as trace, subprocess.Popen(
+                    args, cwd=root / "source/qa", env=child, start_new_session=True,
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
                 try:
-                    code, issue = _wait(process, timeout)
-                except subprocess.TimeoutExpired:
+                    code, issue = _wait(process, deadline, trace if ordinary else None)
+                except (OSError, ValueError, subprocess.TimeoutExpired) as error:
                     try:
                         os.killpg(process.pid, signal.SIGKILL)
                     except ProcessLookupError:
                         # Reap a child that exited between the deadline and killpg.
                         process.wait()
+                    if not isinstance(error, subprocess.TimeoutExpired):
+                        raise
                     code, issue = None, None
             stream = events.read_bytes() if events.exists() else b""
             if not stream and code is not None:
@@ -115,7 +134,6 @@ def run(root: Path, url: str, env: dict, cases: list[dict], *, seed: int, timeou
         _problem(rows, "setup_error", "runner", "runner_failed")
     except (ValueError, KeyError, TypeError, OverflowError):
         _problem(rows, "setup_error", "collect", "invalid_result")
-    return list(rows.values())
 
 
 def _pinned_files(source):
@@ -151,25 +169,43 @@ def _log_exceptions(source, details):
             print(f"QA exception {key} {name}{location}", file=sys.stderr)
 
 
-def _wait(process, timeout):
-    # Match exception classes across reads without retaining the QA log.
-    deadline = time.monotonic() + timeout
+def _wait(process, deadline, trace):
+    started = time.monotonic()
     issue = None
-    tail = b""
-    while (remaining := deadline - time.monotonic()) > 0:
-        if not select.select([process.stdout], [], [], remaining)[0]:
-            break
+    tail = partial = b""
+    readers = [process.stdout]
+    limit = deadline
+    while True:
+        if trace is not None:
+            # The formatter flushes one JSON line per event. A read may split that line.
+            *lines, partial = (partial + trace.read()).split(b"\n")
+            for line in lines:
+                match json.loads(line):
+                    case ["start", _, _]:
+                        limit = min(deadline, time.monotonic() + EXAMPLE_TIMEOUT)
+                    case ["finish", *_]:
+                        limit = deadline
+        remaining = limit - time.monotonic()
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired(process.args, max(0, limit - started))
+        if not readers and process.poll() is not None:
+            return process.returncode, issue
+        if not select.select(readers, [], [], min(0.5, remaining) if trace is not None else remaining)[0]:
+            continue
         chunk = os.read(process.stdout.fileno(), 65536)
         if not chunk:
-            return process.wait(timeout=max(0, deadline - time.monotonic())), issue
+            if trace is None:
+                return process.wait(timeout=max(0, deadline - time.monotonic())), issue
+            readers.clear()
+            continue
         if not issue:
+            # Match exception classes across reads without retaining the QA log.
             data = tail + chunk
             for marker in STARTUP_MARKER.finditer(data):
                 issue = STARTUP_ERRORS.get(marker[1] or marker[2])
                 if issue:
                     break
             tail = data[-128:]
-    raise subprocess.TimeoutExpired(process.args, timeout)
 
 
 def _problem(rows, status, stage, reason):
