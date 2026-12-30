@@ -74,10 +74,13 @@ def empty(project):
         ("ps", "-aq"), ("volume", "ls", "-q"), ("network", "ls", "-q")])
 
 
-def setup(compose, relay, expanded, project_runner):
+def setup(compose, relay, expanded, project_runner, *, named_project=None):
     cid = run(*compose, "ps", "-q", "gitlab").strip()
     require(re.fullmatch("[a-f0-9]{64}", cid))
     container, = json.loads(run("docker", "inspect", cid))
+    if named_project is not None:
+        require(container["Name"] == "/gitlab" and
+                container["Config"]["Labels"]["com.docker.compose.project"] == named_project)
     require(container["Image"] == IMAGE and container["State"]["Health"]["Status"] == "healthy")
     require(not any((container["NetworkSettings"]["Ports"] or {}).values()))
     network, = container["NetworkSettings"]["Networks"].values()
@@ -136,9 +139,10 @@ def ssh_relay(http_relay):
 
 @contextmanager
 def disposable(peer=False, project_runner=False, with_container=False, with_ssh=False, *, external_diffs=False,
-               ce_network=None, ce_config=""):
+               ce_network=None, ce_config="", repository_storage=False):
     network = {"internal": True}
     if ce_network is not None:
+        require(not repository_storage)
         require(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", ce_network))
         details, = json.loads(run("docker", "--host", "unix:///var/run/docker.sock",
                                   "network", "inspect", ce_network))
@@ -152,6 +156,9 @@ def disposable(peer=False, project_runner=False, with_container=False, with_ssh=
             del os.environ[name]
     os.environ.pop("DOCKER_CONTEXT", None)
     os.environ["DOCKER_HOST"] = "unix:///var/run/docker.sock"
+    if repository_storage:
+        # Upstream reads the Gitaly log via "docker exec gitlab", including for snippets.
+        require(not run("docker", "ps", "-aq", "--filter", "name=^/gitlab$").strip())
     require(empty(project))
     with tempfile.TemporaryDirectory() as work, Lab(("127.0.0.1", 0), Relay) as relay:
         origin = "http://127.0.0.1:" + str(relay.server_address[1])
@@ -165,17 +172,19 @@ def disposable(peer=False, project_runner=False, with_container=False, with_ssh=
         config = gitlab["environment"]["GITLAB_OMNIBUS_CONFIG"]
         if external_diffs:
             config += "\ngitlab_rails['external_diffs_enabled'] = true\n"
-        isolated.write_text(json.dumps({
-            "networks": {"default": network},
-            "services": {"gitlab": {"environment": {"GITLAB_OMNIBUS_CONFIG": config +
-                         "\ngitlab_rails['gitlab_email_enabled'] = false\n" + ce_config}}}}))
+        config += "\ngitlab_rails['gitlab_email_enabled'] = false\n" + ce_config
+        service = {"environment": {"GITLAB_OMNIBUS_CONFIG": config}}
+        if repository_storage:
+            service["container_name"] = "gitlab"
+        isolated.write_text(json.dumps({"networks": {"default": network}, "services": {"gitlab": service}}))
         compose += ["-f", str(isolated)]
         print("Starting isolated CE lab", flush=True)
         try:
             run(*compose, "up", "-d", "--wait", "--wait-timeout", "900", "--no-build",
                 "gitlab", timeout=1200)
             print("Checking CE image, network, version and disposable identities", flush=True)
-            private, cid = setup(compose, relay, peer, project_runner)
+            private, cid = setup(compose, relay, peer, project_runner,
+                                 named_project=project if repository_storage else None)
             env = dict(os.environ, FORGE_TEST_CE_URL=origin, NO_PROXY="*", no_proxy="*",
                        TMPDIR=work, **private)
             with (ssh_relay(relay) if with_ssh else nullcontext()) as port:

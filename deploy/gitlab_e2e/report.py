@@ -30,19 +30,25 @@ REASONS = {
 FIELDS = ("id", "title", "path", "category", "profile", "services", "scenario", "reason")
 
 
-def validate_record(record: dict, case: dict) -> None:
+def validate_record(record: dict, case: dict, target: str | None = None) -> None:
     if type(record) is not dict or record.keys() != {"id", "status", "started", "duration", "stage", "reason"}:
         raise ValueError("invalid result fields")
     status, stage, reason = record["status"], record["stage"], record["reason"]
     started, seconds = record["started"], record["duration"]
+    storage_blocked = (target == "gitcrab" and case["profile"] == "repository_storage"
+                       and case["reason"] in ("", "missing_secondary_storage"))
     if (record["id"] != case["id"] or status not in STATES or type(started) is not bool
             or type(seconds) not in (int, float) or not 0 <= seconds <= 86400
             or not isinstance(reason, str) or not isinstance(stage, str)
+            or (reason == "browser_session" and (status, stage) != ("setup_error", "browser"))
             or (case["reason"] and status not in ("blocked", "not_run", "setup_error"))
             or (status in ("passed", "failed") and not started)
             or (status in ("blocked", "not_run") and started)):
         raise ValueError("invalid result")
-    if status == "passed":
+    if storage_blocked or reason == "missing_secondary_storage":
+        if not storage_blocked or (status, stage, reason) != ("blocked", "plan", "missing_secondary_storage"):
+            raise ValueError("invalid secondary storage blocker")
+    elif status == "passed":
         if reason or stage not in ("", "rspec", "example"):
             raise ValueError("unverified pass")
     elif stage not in STAGES or not reason or not (
@@ -64,12 +70,20 @@ def collect(inputs, cases, selected, targets, seed, browser, retry_failed, probl
             if path.is_symlink() or not path.is_file() or path.stat().st_size > 2_000_000:
                 raise ValueError
             shard = json.loads(path.read_bytes(), object_pairs_hook=unique_keys)
-            if (not isinstance(shard, dict) or shard.keys() != {"target", "seed", "browser", "attempt", "records"}
+            if (not isinstance(shard, dict)
+                    or shard.keys() - {"problems"} != {"target", "seed", "browser", "attempt", "records"}
                     or shard["target"] not in targets or type(shard["seed"]) is not int or shard["seed"] != seed
                     or shard["browser"] != browser or type(shard["attempt"]) is not int
                     or shard["attempt"] not in ((1, 2) if retry_failed else (1,))
                     or not isinstance(shard["records"], list) or not shard["records"]):
                 raise ValueError
+            if "problems" in shard:
+                codes = shard["problems"]
+                if (not isinstance(codes, list) or not codes
+                        or any(code not in ("cleanup_failed", "teardown_timeout") for code in codes)
+                        or len(codes) != len(set(codes))):
+                    raise ValueError
+                problems.update(codes)
         except (ValueError, RecursionError, OSError):
             problems["invalid_shard"] += 1
             continue
@@ -84,7 +98,7 @@ def collect(inputs, cases, selected, targets, seed, browser, retry_failed, probl
                 problems["duplicate_record"] += 1
                 continue
             try:
-                validate_record(record, cases[key])
+                validate_record(record, cases[key], target=shard["target"])
                 seen[slot] = record
             except ValueError:
                 seen[slot] = None

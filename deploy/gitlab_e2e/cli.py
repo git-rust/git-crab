@@ -109,9 +109,13 @@ def checked(cases, records):
     return result
 
 
-def attempt(root, target, profile, cases, args):
-    if profile == "blocked":
-        return [problem(row, "plan", row["reason"], "blocked") for row in cases]
+def needs_lab(target, profile):
+    return profile != "blocked" and not (target == "gitcrab" and profile == "repository_storage")
+
+
+def attempt(root, target, profile, cases, args, problems):
+    if not needs_lab(target, profile):
+        return [problem(row, "plan", row["reason"] or "missing_secondary_storage", "blocked") for row in cases]
     if root is None or not root.is_dir():
         return [problem(row, "dependencies", "setup_failed") for row in cases]
     stage, reason = "setup", "setup_failed"
@@ -121,7 +125,7 @@ def attempt(root, target, profile, cases, args):
         with lab(root, target, "ordinary" if profile == "pending" else profile,
                  args.browser, services=services(cases)) as (url, env):
             stage, reason = "scenario", "runner_failed"
-            records = run(root, url, env, cases, seed=args.seed, timeout=args.timeout)
+            records = run(root, url, env, cases, seed=args.seed, timeout=args.timeout, problems=problems)
             stage, reason = "collect", "invalid_result"
             result = checked(cases, records)
             stage, reason = "teardown", "cleanup_failed"
@@ -134,12 +138,13 @@ def attempt(root, target, profile, cases, args):
             if path.is_relative_to(ROOT / "deploy"):
                 locations.append(f"{path.relative_to(ROOT)}:{line}")
         print(target, profile, stage, "failed at", *locations, file=sys.stderr)
-        status = "setup_error"
-        if isinstance(error, subprocess.TimeoutExpired):
-            status = reason = "timeout"
+        timed_out = isinstance(error, subprocess.TimeoutExpired)
         if stage == "teardown":
-            return [dict(row, status=status, stage=stage, reason=reason) for row in result]
-        return [problem(row, stage, reason, status) for row in cases]
+            problems.append("teardown_timeout" if timed_out else reason)
+            return result
+        if timed_out:
+            return [problem(row, stage, "timeout", "timeout") for row in cases]
+        return [problem(row, stage, reason) for row in cases]
 
 
 def pull_images(target, profile, cases, browser, pulled):
@@ -163,15 +168,18 @@ def pull_images(target, profile, cases, browser, pulled):
 
 def run_shard(args, root, output, target, number, profile, cases, pulled):
     code = 0
-    if profile != "blocked" and root and root.is_dir():
+    if needs_lab(target, profile) and root and root.is_dir():
         if not pull_images(target, profile, cases, args.browser, pulled):
             root = None
     for index in range(1, 3 if args.retry_failed else 2):
-        records = attempt(root, target, profile, cases, args)
+        problems = []
+        records = attempt(root, target, profile, cases, args, problems)
         shard = dict(target=target, seed=args.seed, browser=args.browser, attempt=index, records=records)
+        if problems:
+            shard["problems"] = sorted(set(problems))
         with (output / f"result-{target}-{number}-{index}.json").open("x") as handle:
             json.dump(shard, handle, allow_nan=False)
-        if any(row["status"] not in ("passed", "failed") for row in records):
+        if problems or any(row["status"] not in ("passed", "failed") for row in records):
             code = 2
         cases = [case for case, row in zip(cases, records, strict=True) if row["status"] == "failed"]
         if not cases:
@@ -261,14 +269,14 @@ def main(argv=None):
     with tempfile.TemporaryDirectory(prefix="gitlab-e2e-") as work:
         inputs = Path(work) / "results"
         inputs.mkdir()
-        runnable = any(profile != "blocked" for profile, _ in shards)
+        runnable = {t for t in targets if any(needs_lab(t, profile) for profile, _ in shards)}
         if root is None and sys.platform == "linux" and runnable:
             path = Path(work) / "qa"
             if prepare(["bash", "deploy/prepare-gitlab-qa.sh", str(path)], args.browser):
                 root = path
         for target in targets:
             ready = root
-            if runnable and root and target == "gitcrab" and not os.getenv("FORGE_BIN"):
+            if target in runnable and root and target == "gitcrab" and not os.getenv("FORGE_BIN"):
                 if not prepare(["cargo", "build", "--locked", "--bin", "forge-server", "--jobs", "2"], args.browser):
                     ready = None
             for number, (profile, cases) in enumerate(shards, 1):

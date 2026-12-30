@@ -96,7 +96,8 @@ jobs:
           set -euo pipefail
           case "$GITHUB_EVENT_NAME:$GITHUB_REF" in
             pull_request:*|push:refs/heads/main) target=gitcrab; suite=ordinary ;;
-            schedule:refs/heads/main|push:refs/heads/cleanup/gitlab-e2e) target=both; suite=all ;;
+            schedule:refs/heads/main) target=both; suite=all ;;
+            push:refs/heads/cleanup/gitlab-e2e) target=both; suite=orchestrated ;;
             workflow_dispatch:*) target=$REQUEST_TARGET; suite=$REQUEST_SUITE ;;
             *) exit 1 ;;
           esac
@@ -122,7 +123,9 @@ jobs:
           if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
             jq -e 'all(.include[]; .target == "gitcrab" and (.profile | IN("ordinary","blocked")))' <<< "$plan" >/dev/null
           fi
-          build=$(jq 'any(.include[]; .target == "gitcrab" and .profile != "blocked")' <<< "$plan")
+          plan=$(jq -c '.include[] |= (.prepare = (.profile != "blocked" and
+            (.target != "gitcrab" or .profile != "repository_storage")))' <<< "$plan")
+          build=$(jq 'any(.include[]; .target == "gitcrab" and .prepare)' <<< "$plan")
           printf 'matrix=%s\nbuild=%s\n' "$plan" "$build" >> "$GITHUB_OUTPUT"
 
   build:
@@ -178,13 +181,13 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        if: matrix.target == 'gitcrab' && matrix.profile != 'blocked' && needs.build.result == 'success'
+        if: matrix.target == 'gitcrab' && matrix.prepare && needs.build.result == 'success'
         with:
           artifact-ids: ${{ needs.build.outputs.artifact }}
           merge-multiple: true
           path: target/debug
       - name: Verify the shared candidate
-        if: matrix.target == 'gitcrab' && matrix.profile != 'blocked'
+        if: matrix.target == 'gitcrab' && matrix.prepare
         env:
           DIGEST: ${{ needs.build.outputs.digest }}
         run: |
@@ -192,20 +195,20 @@ jobs:
           printf '%s  %s\n' "$DIGEST" "$FORGE_BIN" | sha256sum --strict -c -
           chmod 700 "$FORGE_BIN"
       - uses: ruby/setup-ruby@34b365e1e32b15356c6b9ac5c747c8bcfc9ffd5b
-        if: matrix.profile != 'blocked'
+        if: matrix.prepare
         with:
           ruby-version: '3.4.10'
           bundler: '4.0.19'
           bundler-cache: false
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         id: gems
-        if: matrix.profile != 'blocked'
+        if: matrix.prepare
         with:
           path: ${{ runner.temp }}/qa/gems
           key: qa-${{ github.ref == 'refs/heads/cleanup/gitlab-e2e' && 'cleanup-gitlab-e2e-' || '' }}${{ runner.os }}-${{ runner.arch }}-3.4.10-4.0.19-1d622aeef067af01274e9569ac3760c8c15c7e1d
       - name: Prepare the locked original QA tools
         id: prepare
-        if: matrix.profile != 'blocked'
+        if: matrix.prepare
         run: |
           set -euo pipefail
           umask 077
@@ -220,8 +223,8 @@ jobs:
         if: >-
           ((github.ref == 'refs/heads/main' && github.event_name != 'pull_request') ||
            (github.ref == 'refs/heads/cleanup/gitlab-e2e' && github.event_name == 'push')) &&
-          matrix.shard == 1 && matrix.profile != 'blocked' &&
-          (matrix.target == 'gitcrab' || needs.plan.outputs.target == 'gitlab') &&
+          matrix.shard == 1 && matrix.prepare &&
+          (matrix.target == 'gitcrab' || needs.plan.outputs.build == 'false') &&
           steps.gems.outputs.cache-hit != 'true'
         with:
           path: ${{ runner.temp }}/qa/gems
@@ -230,7 +233,7 @@ jobs:
         if: always() && !cancelled()
         timeout-minutes: 155
         env:
-          SETUP_FAILED: ${{ matrix.profile != 'blocked' && steps.prepare.outcome != 'success' }}
+          SETUP_FAILED: ${{ matrix.prepare && steps.prepare.outcome != 'success' }}
         run: |
           set -euo pipefail
           umask 077

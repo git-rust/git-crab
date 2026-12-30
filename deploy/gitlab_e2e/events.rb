@@ -3,7 +3,7 @@
 require 'json'
 
 class GitCrabEvents
-  RSpec::Core::Formatters.register self, :start, :example_started, :example_finished, :dump_summary
+  RSpec::Core::Formatters.register self, :start, :message, :example_started, :example_finished, :dump_summary
 
   def initialize(output)
     @output = output
@@ -11,6 +11,21 @@ class GitCrabEvents
 
   def start(notification)
     emit('suite', RSpec.configuration.seed, notification.count, !!RSpec.configuration.dry_run?)
+  end
+
+  def message(notification)
+    # RSpec 3.13 invokes this callback inside the suite hook's rescue block.
+    error = $!
+    return unless error && RSpec.current_scope == :before_suite_hook
+    return unless notification.message.to_s.include?('An error occurred in a `before(:suite)` hook.')
+
+    @setup_reason = case error.class.name
+                    when 'QA::Runtime::User::InvalidCredentialsError', 'QA::Runtime::User::ExpiredPasswordError',
+                         'RestClient::Unauthorized'
+                      'authentication_failed'
+                    else
+                      failure(error)
+                    end
   end
 
   def example_started(notification)
@@ -26,7 +41,7 @@ class GitCrabEvents
     status = result.status
     status = :skipped if result.example_skipped?
     reason = case status
-             when :failed then failure(example)
+             when :failed then failure(example.exception, example.id)
              when :skipped then 'upstream_skip'
              when :pending then 'upstream_pending'
              else ''
@@ -35,7 +50,12 @@ class GitCrabEvents
   end
 
   def dump_summary(summary)
-    emit('summary', summary.example_count, summary.failure_count, summary.errors_outside_of_examples_count)
+    fields = ['summary', summary.example_count, summary.failure_count, summary.errors_outside_of_examples_count]
+    if summary.example_count.zero? && summary.errors_outside_of_examples_count.positive? &&
+        @setup_reason && @setup_reason != 'exception'
+      fields << @setup_reason
+    end
+    emit(*fields)
   end
 
   private
@@ -75,25 +95,45 @@ class GitCrabEvents
     "http_#{code}" if HTTP_CODES.include?(code)
   end
 
-  def failure(example)
-    error = example.exception
+  def feature_not_found?(response)
+    body = response[/\A`(.*)`\.\z/m, 1]
+    return false unless body&.include?('404')
+    return true if body.strip.match?(/\A404(?: Not Found)?\z/i)
+
+    data = JSON.parse(body)
+    return false unless data.is_a?(Hash)
+
+    codes = data.values_at('status', 'code').compact
+    return codes.all? { |code| [404, '404'].include?(code) } unless codes.empty?
+
+    data.values_at('error', 'message').any? { |text| text.is_a?(String) && text.casecmp?('404 Not Found') }
+  rescue JSON::ParserError
+    false
+  end
+
+  def failure(error, id = nil)
+    rejected = false
     errors = error.respond_to?(:all_exceptions) ? error.all_exceptions : [error]
     errors.each do |exception|
       message = exception.message
-      if message.start_with?("Couldn't set application settings ") &&
+      if exception.instance_of?(RuntimeError) && message.start_with?("Couldn't set application settings ") &&
           message.match?(/allow_local_requests_from_web_hooks_and_services[^}]*}, code: '422'/)
         return 'application_settings_422'
       end
-      if message.match?(/\ASetting feature flag hide_incident_management_features to (true|false) failed with /) &&
-          message.match?(/\b404 Not Found\b|`404`|"(status|code)"\s*:\s*404\b/i)
-        return 'feature_flag_404'
+      if exception.class.name == 'QA::Runtime::Feature::SetFeatureError' &&
+          (match = /\ASetting feature flag hide_incident_management_features to (true|false) failed with /.match(message))
+        return 'feature_flag_404' if feature_not_found?(match.post_match)
+
+        rejected = true
       end
-      if example.id.include?('/2_plan/email/trigger_email_notification_spec.rb[') &&
-          exception.class.name.to_s.end_with?('RetriesExceededError') &&
-          Array(exception.backtrace).any? { |line| line.match?(/trigger_email_notification_spec\.rb:.*mailhog_json/) }
+      if (!id || id.include?('/2_plan/email/trigger_email_notification_spec.rb[')) &&
+          exception.class.name == 'QA::Support::Repeater::RetriesExceededError' &&
+          Array(exception.backtrace).any? { |line| line.match?(%r{/2_plan/email/trigger_email_notification_spec\.rb:.*mailhog_json}) }
         return 'missing_notification'
       end
     end
+    return 'feature_flag_rejected' if rejected
+
     errors.each do |exception|
       reason = category(exception)
       return reason if reason

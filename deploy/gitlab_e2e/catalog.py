@@ -100,12 +100,10 @@ def orchestrated(path, name, index, tags):
         return "migrations", "Test::Integration::Import", ["source_gitlab"], ""
     if "repository_storage" in tags:
         services = ["gitaly", "secondary_storage"]
-        reason = "Requires a second configured Gitaly storage for the fork"
+        reason = ""
         if name == "changing_repository_storage" and index != "1:1:1:1:1":
             services.append("praefect")
             reason = "Requires a Gitaly cluster behind Praefect and standalone storage for the move"
-        elif name != "move_project_create_fork":
-            reason = "Requires two Gitaly storages and access to the gitlab container's Gitaly replication log"
         return "repository_storage", "Test::Instance::RepositoryStorage", services, reason
     if "gitaly_cluster" in tags:
         return ("gitaly", "Test::Integration::GitalyCluster", ["gitaly_cluster", "praefect"],

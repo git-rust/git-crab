@@ -32,8 +32,23 @@ class Catalog(unittest.TestCase):
             self.assertEqual(len(row["services"]), len(set(row["services"])))
         self.assertEqual(Counter(row["profile"] for row in rows if not row["reason"]), {
             "ordinary": 256, "pending": 4, "smtp": 7, "webhooks": 10, "migrations": 15,
-            "service_ping_disabled": 1, "metrics": 3,
+            "service_ping_disabled": 1, "metrics": 3, "repository_storage": 3,
         })
+
+    def test_repository_storage_only_requires_praefect_for_cluster_moves(self):
+        rows = [row for row in catalog.catalog() if row["profile"] == "repository_storage"]
+        self.assertEqual({row["id"] for row in rows if not row["reason"]}, {
+            "./qa/specs/features/api/12_systems/gitaly/changing_repository_storage_spec.rb[1:1:1:1:1]",
+            "./qa/specs/features/api/3_create/snippet/snippet_repository_storage_move_spec.rb[1:1:1]",
+            "./qa/specs/features/browser_ui/3_create/repository/move_project_create_fork_spec.rb[1:1:1]",
+        })
+        for row in rows:
+            self.assertEqual(row["scenario"], "Test::Instance::RepositoryStorage")
+            services = ["gitaly", "secondary_storage"]
+            if row["reason"]:
+                self.assertIn("Praefect", row["reason"])
+                services.append("praefect")
+            self.assertEqual(row["services"], services)
 
     def test_only_concrete_service_requirements_block_ordinary_examples(self):
         blockers = {

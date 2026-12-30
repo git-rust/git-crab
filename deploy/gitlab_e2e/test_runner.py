@@ -51,7 +51,7 @@ sys.exit(int(os.environ["EXIT"]))
 """)
         ruby.chmod(0o700)
 
-    def invoke(self, ids, events, *, code=0, hang=False, scenario=SCENARIO, stderr="", stdout=""):
+    def invoke(self, ids, events, *, code=0, hang=False, scenario=SCENARIO, stderr="", stdout="", problems=None):
         env = dict(STDOUT=stdout, STDERR=stderr, EVENTS=json.dumps(events), EXIT=str(code), HANG="yes" if hang else "",
                    SPEC_OPTS="--dry-run", RSPEC_OPTS="--fail-fast", QA_RSPEC_DRY_RUN="true",
                    QA_RSPEC_RETRIED="true", QA_RETRY_FAILED_SPECS="true", QA_RUN_IN_PARALLEL="true",
@@ -59,7 +59,7 @@ sys.exit(int(os.environ["EXIT"]))
                    CI_PROJECT_NAME="ci", CI_JOB_NAME="job", QA_RUN_TYPE="ci",
                    GITLAB_PASSWORD="sentinel-password", PATH=os.environ["PATH"])
         return run(self.root, URL, env, [dict(id=key, scenario=scenario) for key in ids],
-                   seed=20261, timeout=2 if hang else 10)
+                   seed=20261, timeout=2 if hang else 10, problems=problems)
 
     def test_exact_native_ids_seed_and_clean_environment(self):
         rows = self.invoke([B, C], [["suite", 20261, 2, False], *completed(C), *completed(B),
@@ -89,6 +89,34 @@ sys.exit(int(os.environ["EXIT"]))
         self.assertEqual([r["status"] for r in rows], ["failed", "skipped", "pending"])
         self.assertEqual(rows[0]["duration"], 0.125)
 
+    def test_browser_session_counts_as_rspec_failure_but_reports_setup(self):
+        rows = self.invoke([A, B], [["suite", 20261, 2, False], *completed(A, "failed", "browser_session"),
+                                    *completed(B), ["summary", 2, 1, 0]], code=1)
+        self.assertEqual(rows[0], dict(id=A, status="setup_error", started=True, duration=0.125,
+                                       stage="browser", reason="browser_session"))
+        self.assertEqual(rows[1]["status"], "passed")
+
+    def test_teardown_problems_preserve_finished_results(self):
+        events = [["suite", 20261, 2, False], *completed(A), *completed(B, "failed", "assertion")]
+        for trailer, expected in (([["summary", 2, 1, 1]], ["cleanup_failed"]), ([], ["teardown_timeout"])):
+            with self.subTest(expected=expected):
+                problems = []
+                rows = self.invoke([A, B], events + trailer, code=1, hang=not trailer, problems=problems)
+                self.assertEqual(problems, expected)
+                self.assertEqual([(r["status"], r["reason"]) for r in rows], [("passed", ""), ("failed", "assertion")])
+
+    def test_teardown_timeout_without_separate_reporting_still_fails(self):
+        row, = self.invoke([A], [["suite", 20261, 1, False], *completed(A)], hang=True)
+        self.assertEqual((row["status"], row["started"]), ("timeout", True))
+
+    def test_incomplete_or_conflicting_summary_is_not_a_teardown_problem(self):
+        for trailer in (["summary", 1, 1, 1], ["summary", 0, 0, 1]):
+            with self.subTest(trailer=trailer):
+                problems = []
+                row, = self.invoke([A], [["suite", 20261, 1, False], *completed(A), trailer], code=1, problems=problems)
+                self.assertEqual(problems, [])
+                self.assertEqual(row["status"], "setup_error")
+
     def test_timeout_preserves_finished_started_and_unreached(self):
         rows = self.invoke([A, B, C], [["suite", 20261, 3, False], *completed(A),
                                       ["start", B, time.time()]], hang=True)
@@ -103,6 +131,28 @@ sys.exit(int(os.environ["EXIT"]))
         for events in ([], [["suite", 20261, 1, False], ["summary", 0, 0, 1]]):
             row, = self.invoke([A], events, code=1)
             self.assertEqual((row["status"], row["started"]), ("setup_error", False))
+
+    def test_before_suite_failure_applies_only_confirmed_codes_to_unstarted_examples(self):
+        for reason, stage in (("application_settings_422", "setup"), ("feature_flag_404", "setup"),
+                              ("feature_flag_rejected", "setup"), ("missing_notification", "setup"),
+                              ("http_404", "setup"), ("browser_session", "browser"),
+                              ("authentication_failed", "setup")):
+            with self.subTest(reason=reason):
+                rows = self.invoke([A, B], [["suite", 20261, 2, False], ["summary", 0, 0, 1, reason]], code=1)
+                self.assertEqual([(r["status"], r["started"], r["stage"], r["reason"]) for r in rows],
+                                 [("setup_error", False, stage, reason)] * 2)
+
+    def test_reject_unverified_before_suite_diagnostics(self):
+        for events in (
+            [["summary", 0, 0, 1, "sentinel-password"]],
+            [["summary", 0, 0, 0, "http_404"]],
+            [*completed(A), ["summary", 1, 0, 1, "http_404"]],
+        ):
+            with self.subTest(events=events):
+                problems = []
+                row, = self.invoke([A], [["suite", 20261, 1, False], *events], code=1, problems=problems)
+                self.assertEqual((row["status"], row["reason"]), ("setup_error", "invalid_result"))
+                self.assertEqual(problems, [])
 
     def test_diagnose_startup_only_by_known_markers(self):
         for marker, stage, reason in (
@@ -130,6 +180,7 @@ sys.exit(int(os.environ["EXIT"]))
     def test_formatter_only_exports_known_failure_codes(self):
         fixture = """
 module RSpec
+  def self.current_scope; :before_suite_hook; end
   module Core
     module Formatters
       def self.register(*events); end
@@ -138,6 +189,11 @@ module RSpec
 end
 require ARGV.fetch(0)
 module QA
+  module Runtime
+    module Feature
+      SetFeatureError = Class.new(RuntimeError)
+    end
+  end
   module Resource
     module Errors
       ResourceFabricationFailedError = Class.new(RuntimeError)
@@ -159,6 +215,8 @@ result = Struct.new(:status, :run_time, :example_skipped?).new(:failed, 0.1, fal
 example = Struct.new(:id, :execution_result, :exception).new("example", result)
 notification = Struct.new(:example).new(example)
 observer = GitCrabEvents.new($stdout)
+feature = QA::Runtime::Feature::SetFeatureError
+prefix = 'Setting feature flag hide_incident_management_features to false failed with '
 fabrication = QA::Resource::Errors::ResourceFabricationFailedError
 message = 'Fabrication of QA::Resource::Project using the API failed (422) with `secret-body`.'
 selector = Capybara::ElementNotFound.new('secret-body')
@@ -166,18 +224,38 @@ settings = RuntimeError.new("Couldn't set application settings {allow_local_requ
 [
   fabrication.new(message), fabrication.new(message.sub('422', '499')), RuntimeError.new(message),
   QA::Resource::Errors::ResourceNotFoundError.new('Resource at http://local could not be found (404): `secret-body`.'),
+  feature.new(prefix + '`Not Found`.'), feature.new(prefix + '`{"error":"404 Not Found"}`.'),
+  feature.new(prefix + '`project 404 Not Found`.'), feature.new(prefix + '`{"project_id":404}`.'),
+  feature.new(prefix.sub('hide_incident_management_features', 'other') + '`404 Not Found`.'),
+  RuntimeError.new(prefix + '`404 Not Found`.'),
   selector, Selenium::WebDriver::Error::SessionNotCreatedError.new, Errno::ECONNREFUSED.new,
   Struct.new(:all_exceptions).new([selector, settings])
 ].each do |error|
   example.exception = error
   observer.example_finished(notification)
 end
+
+summary = Struct.new(:example_count, :failure_count, :errors_outside_of_examples_count).new(0, 0, 1)
+note = Struct.new(:message).new('An error occurred in a `before(:suite)` hook. secret-body')
+[ArgumentError.new(settings.message), settings].each do |error|
+  formatter = GitCrabEvents.new($stdout)
+  begin
+    raise error
+  rescue StandardError
+    formatter.message(note)
+  end
+  formatter.dump_summary(summary)
+end
 """
         result = subprocess.run(["ruby", "-e", fixture, Path(__file__).with_name("events.rb").resolve()],
                                 capture_output=True, check=True, timeout=10)
         self.assertNotIn(b"secret-body", result.stdout)
-        reasons = [json.loads(line)[-1] for line in result.stdout.splitlines()]
-        self.assertEqual(reasons, ["http_422", "exception", "exception", "http_404", "element_not_found",
+        events = [json.loads(line) for line in result.stdout.splitlines()]
+        self.assertEqual(events[-2:], [["summary", 0, 0, 1], ["summary", 0, 0, 1, "application_settings_422"]])
+        reasons = [event[-1] for event in events[:-2]]
+        self.assertEqual(reasons, ["http_422", "exception", "exception", "http_404", "feature_flag_rejected",
+                                   "feature_flag_404", "feature_flag_rejected", "feature_flag_rejected",
+                                   "exception", "exception", "element_not_found",
                                    "browser_session", "network_error", "application_settings_422"])
         self.assertLessEqual(set(reasons), REASONS["failed"])
 

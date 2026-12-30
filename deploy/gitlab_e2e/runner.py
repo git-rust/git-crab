@@ -16,12 +16,14 @@ ID = re.compile(r"\./qa/specs/features/(api|browser_ui)/[a-zA-Z0-9_/-]+_spec\.rb
 REASONS = {
     "passed": {""}, "pending": {"upstream_pending"}, "skipped": {"upstream_skip"},
     "failed": {
-        "assertion", "exception", "application_settings_422", "feature_flag_404", "missing_notification",
+        "assertion", "exception", "application_settings_422", "feature_flag_404", "feature_flag_rejected",
+        "missing_notification",
         "element_not_found", "browser_session", "network_error", "wait_exceeded",
         "http_400", "http_401", "http_403", "http_404", "http_409", "http_422", "http_429",
         "http_500", "http_502", "http_503", "http_504",
     },
 }
+SETUP_REASONS = (REASONS["failed"] - {"exception"}) | {"authentication_failed"}
 STARTUP_MARKER = re.compile(rb"\(([\w:]+)\)|^[ \t]*([\w:]+):[ \t\r]*$", re.MULTILINE)
 STARTUP_ERRORS = {
     b"Bundler::GemNotFound": ("dependencies", "bundle_unavailable"),
@@ -43,7 +45,8 @@ UNSET = {
 }
 
 
-def run(root: Path, url: str, env: dict, cases: list[dict], *, seed: int, timeout: int) -> list[dict]:
+def run(root: Path, url: str, env: dict, cases: list[dict], *, seed: int, timeout: int,
+        problems: list[str] | None = None) -> list[dict]:
     ids = [case["id"] for case in cases]
     scenarios = {case["scenario"] for case in cases}
     if (len(scenarios) != 1 or len(ids) != len(set(ids)) or not all(ID.fullmatch(key) for key in ids)
@@ -79,7 +82,7 @@ def run(root: Path, url: str, env: dict, cases: list[dict], *, seed: int, timeou
                 fallback = ("scenario", "setup_failed") if code else ("collect", "invalid_result")
                 _problem(rows, "setup_error", *(issue or fallback))
             else:
-                _reconcile(rows, stream, seed, code)
+                _reconcile(rows, stream, seed, code, problems=problems)
     except OSError:
         _problem(rows, "setup_error", "runner", "runner_failed")
     except (ValueError, KeyError, TypeError, OverflowError):
@@ -113,7 +116,7 @@ def _problem(rows, status, stage, reason):
         row.update(status=status, stage=stage, reason=reason)
 
 
-def _reconcile(rows, stream, seed, code):
+def _reconcile(rows, stream, seed, code, *, problems=None):
     # A kill may cut the last write short. Only consume entire flushed events.
     if code is None and not stream.endswith(b"\n"):
         stream = stream[:stream.rfind(b"\n") + 1]
@@ -132,13 +135,19 @@ def _reconcile(rows, stream, seed, code):
     finished = set()
     failures = 0
     summary = None
+    setup_reason = "setup_failed"
     for event in events:
         if summary is not None or not isinstance(event, list) or len(event) < 2:
             raise ValueError("invalid event sequence")
         if event[0] == "summary":
-            _, total, failed, errors = event
+            _, total, failed, errors, *extra = event
             if any(type(n) is not int or n < 0 for n in (total, failed, errors)):
                 raise ValueError("invalid summary")
+            if extra:
+                if (len(extra) != 1 or extra[0] not in SETUP_REASONS or total or failed or not errors
+                        or finished or active):
+                    raise ValueError("invalid suite setup failure")
+                setup_reason = extra[0]
             summary = total, failed, errors
             continue
         key = event[1]
@@ -160,13 +169,26 @@ def _reconcile(rows, stream, seed, code):
             finished.add(key)
             failures += status == "failed"
             stage = "example"
-            if status == "failed" and not row["started"]:
+            if reason == "browser_session":
+                status, stage = "setup_error", "browser"
+            elif status == "failed" and not row["started"]:
                 status, stage = "setup_error", "setup"
                 if reason == "exception":
                     reason = "setup_failed"
             row.update(status=status, stage=stage, duration=float(duration), reason=reason)
         else:
             raise ValueError("unknown event")
+
+    complete = not active and len(finished) == count > 0
+    outside_errors = summary is not None and summary[2] > 0
+    if complete and isinstance(problems, list) and (code is None or outside_errors):
+        if summary and summary[:2] != (count, failures):
+            raise ValueError("conflicting RSpec counts")
+        if outside_errors:
+            problems.append("cleanup_failed")
+        if code is None:
+            problems.append("teardown_timeout")
+        return
 
     if code is None:
         if not active:
@@ -175,8 +197,11 @@ def _reconcile(rows, stream, seed, code):
         for key, timestamp in active.items():
             rows[key].update(status="timeout", stage="runner", reason="timeout",
                              duration=min(86400.0, max(0.0, time.time() - timestamp)))
-    elif summary and summary[2]:
-        _problem(rows, "setup_error", "teardown" if finished else "setup",
-                 "cleanup_failed" if finished else "setup_failed")
+    elif outside_errors:
+        if finished:
+            _problem(rows, "setup_error", "teardown", "cleanup_failed")
+        else:
+            stage = "browser" if setup_reason == "browser_session" else "setup"
+            _problem(rows, "setup_error", stage, setup_reason)
     elif active or len(finished) != count or summary != (count, failures, 0) or code != int(failures > 0):
         raise ValueError("incomplete or conflicting RSpec outcome")

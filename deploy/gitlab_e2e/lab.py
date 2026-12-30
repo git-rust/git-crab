@@ -21,6 +21,26 @@ import ce_native_qa as native
 from ce_lab import require
 
 
+# The non-cluster moves use the two local Gitaly paths from gitlab-qa's RepositoryStorage.
+REPOSITORY_STORAGE = """
+require 'securerandom'
+gitlab_rails['repositories_storages'] = {
+  'default' => { 'gitaly_address' => 'tcp://127.0.0.1:8075' },
+  'secondary' => { 'gitaly_address' => 'tcp://127.0.0.1:8075' }
+}
+gitlab_rails['gitaly_token'] = SecureRandom.hex(32)
+gitaly['enable'] = true
+gitaly['configuration'] = {
+  auth: { token: gitlab_rails['gitaly_token'] },
+  listen_addr: '127.0.0.1:8075',
+  storage: [
+    { name: 'default', path: '/var/opt/gitlab/git-data/gitaly/repositories' },
+    { name: 'secondary', path: '/var/opt/gitlab/git-data/secondary/repositories' }
+  ]
+}
+"""
+
+
 @contextmanager
 def gitcrab(work, binary, env, password):
     require(binary.is_file() and os.access(binary, os.X_OK))
@@ -115,6 +135,8 @@ def metrics(stack, cid):
 @contextmanager
 def lab(root: Path, target: str, profile: str, browser: str, *, services=()):
     require(target in {"gitlab", "gitcrab"} and browser in {"chrome", "firefox"})
+    storage = profile == "repository_storage"
+    require(not storage or target == "gitlab")
     root = root.resolve()
     binary = Path(os.environ.get("FORGE_BIN", ROOT / "target/debug/forge-server")).resolve()
     runner = "runner" in services or "privileged_runner" in services
@@ -135,8 +157,14 @@ def lab(root: Path, target: str, profile: str, browser: str, *, services=()):
             network = config["ce_network"]
             password = secrets.token_hex(32) + "Qa!"
             if target == "gitlab":
-                private, cid = stack.enter_context(disposable_ce(peer=True, with_container=True,
-                                                   ce_network=network, ce_config=config["ce_config"]))
+                ce_config = config["ce_config"]
+                if storage:
+                    ce_config += REPOSITORY_STORAGE
+                    env.update(QA_GITALY_NON_CLUSTER_STORAGE="default",
+                               QA_ADDITIONAL_REPOSITORY_STORAGE="secondary", DOCKER_HOST=host["DOCKER_HOST"])
+                private, cid = stack.enter_context(disposable_ce(
+                    peer=True, with_container=True, ce_network=network, ce_config=ce_config, repository_storage=storage
+                ))
                 admin = ce_admin(private, password, runner)
                 if profile == "metrics":
                     metrics(stack, cid)

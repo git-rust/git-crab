@@ -60,7 +60,7 @@ class Cli(unittest.TestCase):
         yield "http://127.0.0.1:1234", {}
 
     @staticmethod
-    def passed(root, url, env, cases, *, seed, timeout):
+    def passed(root, url, env, cases, *, seed, timeout, problems=None):
         return [dict(id=case["id"], status="passed", started=True, duration=0.1, stage="rspec", reason="")
                 for case in cases]
 
@@ -166,6 +166,44 @@ class Cli(unittest.TestCase):
             self.assertEqual(self.execute("--suite", "migrations"), 0)
         self.assertCountEqual([c.args[0][-1] for c in self.prepare.call_args_list], ["gitlab-ce", "smtp-image"])
 
+    def test_secondary_storage_uses_same_shard_but_only_starts_gitlab(self):
+        cases = [example("storage", n, profile="repository_storage") for n in range(1, 4)]
+        cases.append(example("storage", 4, profile="repository_storage", reason="Requires Praefect"))
+        with patch.object(sys.modules["deploy.gitlab_e2e.catalog"], "catalog", return_value=cases):
+            out = StringIO()
+            with redirect_stdout(out):
+                cli.main(["--mode", "plan", "--target", "both", "--suite", "repository_storage"])
+            jobs = json.loads(out.getvalue())["include"]
+            self.assertEqual([(job["target"], job["profile"], job["shard"]) for job in jobs], [
+                ("gitcrab", "repository_storage", 1), ("gitlab", "repository_storage", 1),
+                ("gitcrab", "blocked", 2), ("gitlab", "blocked", 2),
+            ])
+            with patch.object(cli, "pull_images", wraps=cli.pull_images) as pull:
+                self.assertEqual(self.execute("--suite", "repository_storage"), 2)
+            pull.assert_not_called()
+            self.assertEqual(self.labs, [])
+            blocked = self.documents()[0]["records"]
+            self.assertEqual([(r["stage"], r["status"], r["reason"], r["started"]) for r in blocked],
+                             [("plan", "blocked", "missing_secondary_storage", False)] * 3)
+            for record, case in zip(blocked, cases[:3], strict=True):
+                cli.validate_record(record, case, target="gitcrab")
+            self.output = self.root / "gitlab"
+            self.assertEqual(self.execute("--suite", "repository_storage", "--target", "gitlab"), 0)
+            self.assertEqual(self.labs, [("gitlab", "repository_storage")])
+            active = self.documents()[0]["records"]
+            self.assertEqual([r["id"] for r in blocked], [r["id"] for r in active])
+            self.assertTrue(all(r["started"] for r in active))
+            self.assertTrue(all(not case["reason"] for case in cases[:3]))
+
+    def test_local_gitcrab_storage_needs_no_dependencies(self):
+        catalog = sys.modules["deploy.gitlab_e2e.catalog"]
+        rows = [example("storage", profile="repository_storage")]
+        with patch.object(catalog, "catalog", return_value=rows), patch.object(sys, "platform", "linux"), \
+                patch("deploy.gitlab_e2e.report.report", self.report), redirect_stdout(StringIO()):
+            self.assertEqual(cli.main(["--suite", "repository_storage", "--output", str(self.output)]), 2)
+        self.prepare.assert_not_called()
+        self.assertEqual(self.labs, [])
+
     def test_pull_error_with_safe_setup_status(self):
         self.prepare.side_effect = OSError("private output")
         err = StringIO()
@@ -224,7 +262,9 @@ class Cli(unittest.TestCase):
         self.assertRegex(err.getvalue(), r"teardown.*test_cli.py:\d+")
         self.assertNotIn("private output", err.getvalue())
         result, = self.documents()
-        self.assertEqual(result["records"][0]["reason"], "cleanup_failed")
+        self.assertEqual(result["problems"], ["cleanup_failed"])
+        self.assertEqual(result["records"][0]["status"], "passed")
+        self.assertTrue(result["records"][0]["started"])
         self.assertNotIn("private output", json.dumps(result))
 
     def test_timeout_during_cleanup_preserves_started(self):
@@ -234,9 +274,47 @@ class Cli(unittest.TestCase):
             raise subprocess.TimeoutExpired(["private"], 10)
         with patch.object(sys.modules["deploy.gitlab_e2e.lab"], "lab", cleanup), redirect_stderr(StringIO()):
             self.assertEqual(self.execute("--suite", "smtp"), 2)
-        record, = self.documents()[0]["records"]
-        self.assertEqual((record["status"], record["stage"], record["started"]), ("timeout", "teardown", True))
+        result, = self.documents()
+        self.assertEqual(result["problems"], ["teardown_timeout"])
+        record, = result["records"]
+        self.assertEqual((record["status"], record["stage"], record["started"]), ("passed", "rspec", True))
         self.assertEqual(record["duration"], 0.1)
+
+    def test_teardown_timeout_keeps_failures_and_retries_only_failed_examples(self):
+        @contextmanager
+        def cleanup(*args, **kwargs):
+            yield "http://127.0.0.1:1234", {}
+            if self.runner.call_count == 1:
+                raise subprocess.TimeoutExpired(["private"], 10)
+
+        def flaky(*args, **kwargs):
+            rows = self.passed(*args, **kwargs)
+            if self.runner.call_count == 1:
+                rows[0].update(status="failed", reason="assertion")
+                kwargs["problems"].extend(["teardown_timeout", "cleanup_failed"])
+            return rows
+
+        self.runner.side_effect = flaky
+        with patch.object(sys.modules["deploy.gitlab_e2e.lab"], "lab", cleanup), redirect_stderr(StringIO()):
+            self.assertEqual(self.execute("--suite", "ordinary", "--retry-failed"), 2)
+        first, retry = self.documents()
+        self.assertEqual(first["problems"], ["cleanup_failed", "teardown_timeout"])
+        self.assertEqual([r["status"] for r in first["records"]], ["failed", "passed", "passed", "passed"])
+        failed = first["records"][0]
+        self.assertEqual((failed["reason"], failed["duration"], failed["started"]), ("assertion", 0.1, True))
+        self.assertNotIn("problems", retry)
+        self.assertEqual([(r["id"], r["status"]) for r in retry["records"]], [(failed["id"], "passed")])
+
+    def test_runner_problems_alone_fail_the_shard(self):
+        def late_error(*args, **kwargs):
+            kwargs["problems"].append("cleanup_failed")
+            return self.passed(*args, **kwargs)
+
+        self.runner.side_effect = late_error
+        self.assertEqual(self.execute("--suite", "ordinary", "--retry-failed"), 2)
+        result, = self.documents()
+        self.assertEqual(result["problems"], ["cleanup_failed"])
+        self.assertEqual([r["status"] for r in result["records"]], ["passed"] * 4)
 
     def test_all_shards_continue_after_exception_and_local_build_once(self):
         def interrupted(*args, **kwargs):

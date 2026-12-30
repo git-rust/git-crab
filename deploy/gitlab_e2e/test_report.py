@@ -191,6 +191,65 @@ class Report(unittest.TestCase):
         self.assertEqual(first["started"], 1)
         self.assertEqual(list(first["reasons"].items()), [("application_settings_422", 2), ("cleanup_failed", 1)])
 
+    def test_teardown_problems_do_not_overwrite_results_or_retries(self):
+        a, b = IDS[:2]
+        self.shard("gc", [result(a), result(b, "failed")], problems=["cleanup_failed"])
+        self.shard("retry", [result(b)], attempt=2, problems=["teardown_timeout", "cleanup_failed"])
+        self.shard("ce", [result(a), result(b)], target="gitlab")
+        data = self.render(2, IDS[:2], ("gitlab", "gitcrab"), retry=True)
+        self.assertEqual(data["problems"], {"cleanup_failed": 2, "teardown_timeout": 1})
+        self.assertEqual(data["cases"][0]["comparison"], "both_passed")
+        self.assertEqual(data["cases"][1]["comparison"], "gitcrab_failed")
+        self.assertEqual(data["cases"][1]["gitcrab"], [result(b, "failed"), result(b)])
+        self.assertEqual(data["flaky"], 1)
+        self.assertIn("cleanup_failed · 2", (self.out / "summary.md").read_text())
+
+    def test_teardown_timeout_blocks_an_otherwise_green_run(self):
+        self.shard("ok", [result(IDS[0])], problems=["teardown_timeout"])
+        data = self.render(2, IDS[:1])
+        self.assertEqual(data["problems"], {"teardown_timeout": 1})
+        self.assertEqual(data["totals"]["gitcrab"]["first"]["statuses"]["passed"], 1)
+
+    def test_reject_malformed_or_unrecognized_teardown_problems(self):
+        for i, codes in enumerate((None, [], "cleanup_failed", {}, [[]], [3], ["cleanup_failed", "cleanup_failed"],
+                                   ["cleanup_failed", "sensitive"])):
+            with self.subTest(codes=codes):
+                path = self.shard(str(i), [result(IDS[0])], problems=codes)
+                data = self.render(2, IDS[:1])
+                self.assertEqual(data["problems"], {"invalid_shard": 1, "missing_first": 1})
+                self.assertNotIn("sensitive", (self.out / "report.json").read_text())
+                path.unlink()
+
+    def test_browser_session_is_infrastructure_even_if_ce_passes(self):
+        error = result(IDS[0], "setup_error", stage="browser", reason="browser_session")
+        self.shard("gc", [error])
+        self.shard("ce", [result(IDS[0])], target="gitlab")
+        data = self.render(2, IDS[:1], ("gitlab", "gitcrab"))
+        self.assertEqual(data["comparisons"], {"infrastructure": 1})
+        self.assertEqual(data["cases"][0]["gitcrab"], [error])
+        self.assertNotIn("<ol>", (self.out / "report.html").read_text())
+        for override in ({"status": "failed"}, {"stage": "rspec"}):
+            with self.assertRaises(ValueError):
+                validate_record(error | override, self.catalog[0])
+
+    def test_secondary_storage_blocker_only_applies_to_gitcrab_storage_examples(self):
+        key = IDS[0]
+        case = self.catalog[0]
+        case.update(profile="repository_storage", services=["gitaly", "secondary_storage"])
+        blocker = result(key, "blocked", started=False, stage="plan", reason="missing_secondary_storage")
+        self.shard("gc", [blocker])
+        self.shard("ce", [result(key)], target="gitlab")
+        data = self.render(2, [key], ("gitlab", "gitcrab"))
+        self.assertEqual(data["problems"], {})
+        self.assertEqual(data["comparisons"], {"infrastructure": 1})
+        self.assertEqual(data["cases"][0]["gitcrab"], [blocker])
+        self.assertEqual(data["cases"][0]["gitlab"], [result(key)])
+        for target, row, record in (("gitlab", case, blocker), ("gitcrab", case, result(key)),
+                                    ("gitcrab", case | {"profile": "ordinary"}, blocker),
+                                    ("gitcrab", case | {"reason": "Requires Praefect"}, blocker)):
+            with self.subTest(target=target, row=row, record=record), self.assertRaises(ValueError):
+                validate_record(record, row, target=target)
+
     def test_empty_selection_duplicate_ids_and_catalog_drift(self):
         for selected in ([], IDS[:1] * 2, ["unknown"]):
             self.render(2, selected)

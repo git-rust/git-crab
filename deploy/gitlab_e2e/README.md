@@ -72,19 +72,31 @@ private and separate between concurrent jobs. Dispose of the VM after the run.
 | `migrations` | 15 | Separate CE import source and MailHog for the SMTP scenario. |
 | `metrics` | 3 | Puma and Sidekiq metrics endpoints. |
 | `service_ping_disabled` | 1 | Instance with Service Ping disabled. |
-| `repository_storage`, `gitaly` | 5 + 7 | Blocked by missing storage, replica or mutual TLS configurations. |
+| `repository_storage` | 5 | Three examples need two Gitaly storages on CE. Two more require Praefect on both targets. |
+| `gitaly` | 7 | Blocked by missing replica or mutual TLS configurations. |
 | `registry`, `integrations`, `identity` | 7 + 5 + 3 | Blocked by missing registry, external integration or identity infrastructure. |
 | `webide`, `pages`, `geo` | 3 + 1 + 1 | Require a trusted browser origin, Pages routing or EE Geo replication respectively. |
 
-The catalog blocks 72 examples, including those requiring GDK Cells, Praefect,
+The `repository_storage` lab uses one disposable CE container with two local
+Gitaly storages, `default` and `secondary`. Upstream QA reads the Gitaly log
+with `docker exec gitlab`. Use a separate VM where no container, even a stopped
+one, owns the name `gitlab`. The three examples cover project and snippet moves
+and a fork after a move. GitCrab lacks the second storage and Gitaly log, so
+these IDs report `blocked` with `missing_secondary_storage` on GitCrab.
+
+The catalog blocks 69 examples on both targets, including those requiring GDK Cells, Praefect,
 an instance runner or a Docker executor that mounts the host socket. Another
 51 examples require a privileged runner. Only GitHub-hosted jobs on the
 `main` branch of `git-rust/git-crab` may run those examples, on push, schedule
 or manual dispatch. Local and pull request runs record them as blocked.
 
-For `all`, this leaves 245 eligible examples locally and 296 in a trusted
-job per target. These numbers describe the plan. Check actual starts in the
-report. The blocked examples make the full selection incomplete.
+| Eligible examples in `all` | GitLab CE | GitCrab |
+| --- | ---: | ---: |
+| Local run | 248 | 245 |
+| Trusted job on `main` | 299 | 296 |
+
+These numbers describe the plan. Check actual starts in the report. The
+blocked examples make the full selection incomplete.
 
 ## CI and replay
 
@@ -94,6 +106,13 @@ The [workflow](../../.github/workflows/gitlab-e2e.yml) selects GitCrab
 CI builds the candidate once and checks its SHA-256 on download. Up to 12
 shards run on separate hosts. A failing shard does not cancel its siblings.
 
+For a complete set of artifacts, choose **Re-run all jobs** or start a new
+`workflow_dispatch` with `retry_failed` enabled. The latter runs the selected
+suite and retries its failures once within that run. **Re-run failed jobs**
+can leave the report incomplete because successful shards do not upload new
+artifacts. Keep each GitHub `run_attempt` separate, including during local
+replay. Never fill gaps with artifacts from an earlier attempt.
+
 `--shard-count` balances ordinary spec files across up to 96 shards per target
 (default 1 locally, 12 in CI). Other profiles are grouped by scenario.
 Blocked IDs get their own group. Use the one-based shard numbers in the plan.
@@ -102,8 +121,11 @@ For a single job, pass `--mode run`, one target, `--shard`, a prepared
 GitCrab candidate. Use the same selection and runner context as the plan.
 
 Each `result-*.json` contains `target`, `seed`, `browser`, `attempt` (1 or 2)
-and `records`. Each record has `id`, `status`, `started`, `duration` in seconds,
-`stage` and `reason`. Keep raw logs, browser captures, exception text and
+and `records`. A shard that fails during teardown also includes `problems`
+with one or both codes `cleanup_failed` and `teardown_timeout`, each at most
+once. These problems preserve completed results and force exit code 2.
+Each record has `id`, `status`, `started`, `duration` in seconds, `stage`
+and `reason`. Keep raw logs, browser captures, exception text and
 credentials out of artifacts. To rebuild reports from a single workflow run,
 unpack all its shard artifacts below `$INPUTS` and match the original target,
 suite, seed, browser and retry setting. Use the same checkout and runner
@@ -137,8 +159,9 @@ Totals count the selected IDs only. `junit.xml` separates targets and attempts.
 
 Read `started` separately. A failure in `before(:context)` or a declared skip
 can produce RSpec events without executing the example. A dynamic skip can
-occur after execution starts. Compare first attempts before attributing a
-failure to GitCrab. A diagnostic such as `feature_flag_404` requires an explicit
+occur after execution starts. A `browser_session` error counts as an
+infrastructure problem even if GitLab passes. Compare first attempts before
+attributing a failure to GitCrab. A diagnostic such as `feature_flag_404` requires an explicit
 upstream marker. It does not by itself establish the cause.
 
 With `--retry-failed`, only failed IDs get one retry. A subsequent pass marks

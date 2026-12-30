@@ -1,5 +1,6 @@
 """Disposable QA provisioning, without a real database, Docker or HTTP."""
 from contextlib import nullcontext
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -155,6 +156,29 @@ class Lab(unittest.TestCase):
                          {("127.0.0.1", 8082), ("127.0.0.1", 8083)})
         self.assertEqual(relay.return_value.__enter__.return_value.shutdown.call_count, 2)
 
+    def test_repository_storage_has_two_local_gitaly_paths_and_real_log_access(self):
+        with lab.lab(self.root, "gitlab", "repository_storage", "chrome") as (url, env):
+            self.check_qa(url, env)
+            self.assertEqual(env["QA_GITALY_NON_CLUSTER_STORAGE"], "default")
+            self.assertEqual(env["QA_ADDITIONAL_REPOSITORY_STORAGE"], "secondary")
+            self.assertNotIn("QA_PRAEFECT_REPOSITORY_STORAGE", env)
+            self.assertEqual(env["DOCKER_HOST"], "unix:///var/run/docker.sock")
+        options = self.ce.call_args.kwargs
+        self.assertTrue(options["repository_storage"])
+        self.assertIsNone(options["ce_network"])
+        config = options["ce_config"]
+        self.assertNotIn("praefect", config.lower())
+        self.assertIn("listen_addr: '127.0.0.1:8075'", config)
+        for storage, directory in (("default", "gitaly"), ("secondary", "secondary")):
+            self.assertIn(f"name: '{storage}'", config)
+            self.assertIn(f"/var/opt/gitlab/git-data/{directory}/repositories", config)
+
+    def test_storage_never_inspects_docker_for_gitcrab(self):
+        with self.assertRaises(ValueError), lab.lab(self.root, "gitcrab", "repository_storage", "chrome"):
+            self.fail("unexpected server")
+        self.ce.assert_not_called()
+        self.command.assert_not_called()
+
     def test_import_uses_a_separate_private_ce_source_and_shared_fixture(self):
         self.config["ce_network"] = "import-test"
         self.ce.side_effect = [nullcontext((self.private, cid)) for cid in ("target", "source")]
@@ -174,6 +198,41 @@ class Lab(unittest.TestCase):
 
 
 class Network(unittest.TestCase):
+    def test_reserved_gitlab_name_is_checked_before_creating_any_resources(self):
+        with patch.object(lab.ce_lab, "run", return_value="occupied") as command, \
+                patch.object(lab.ce_lab, "Lab") as relay:
+            with self.assertRaises(ValueError), lab.disposable_ce(repository_storage=True):
+                self.fail("unexpected CE setup")
+            command.assert_called_once_with("docker", "ps", "-aq", "--filter", "name=^/gitlab$")
+            relay.assert_not_called()
+
+    def test_storage_uses_fixed_name_only_inside_the_disposable_project(self):
+        config = {"services": {"gitlab": {"image": lab.ce_lab.PIN, "volumes": [{"type": "volume"}],
+                                          "environment": {"GITLAB_OMNIBUS_CONFIG": ""}}}}
+        with patch.object(lab.ce_lab, "run", side_effect=["", json.dumps(config), "", ""]) as command, \
+                patch.object(lab.ce_lab, "Lab") as relay, patch.object(lab.ce_lab, "empty", return_value=True), \
+                patch.object(lab.ce_lab, "setup", return_value=({}, "target")) as setup:
+            relay.return_value.__enter__.return_value.server_address = ("127.0.0.1", 12345)
+            with lab.disposable_ce(repository_storage=True):
+                compose = setup.call_args.args[0]
+                project = compose[compose.index("-p") + 1]
+                self.assertEqual(setup.call_args.kwargs["named_project"], project)
+                overlay = json.loads(Path(compose[-1]).read_text())
+                self.assertEqual(overlay["networks"], {"default": {"internal": True}})
+                self.assertEqual(overlay["services"]["gitlab"]["container_name"], "gitlab")
+                self.assertNotIn("ports", overlay["services"]["gitlab"])
+            self.assertEqual(command.call_args.args, (*compose, "down", "-v", "--timeout", "30"))
+
+    def test_foreign_name_or_project_is_rejected_before_setup(self):
+        cid = "a" * 64
+        for name, project in (("/gitlab", "other"), ("/other", "ours")):
+            container = {"Name": name, "Config": {"Labels": {"com.docker.compose.project": project}}}
+            with self.subTest(name=name), patch.object(lab.ce_lab, "run",
+                                                        side_effect=[cid, json.dumps([container])]) as commands:
+                with self.assertRaises(ValueError):
+                    lab.ce_lab.setup(["docker", "compose"], None, False, False, named_project="ours")
+                self.assertEqual(commands.call_count, 2)
+
     def test_ce_cannot_start_on_a_public_service_network(self):
         with patch.object(lab.ce_lab, "run", return_value='[{"Internal": false}]') as command:
             with self.assertRaises(ValueError), lab.ce_lab.disposable(ce_network="internal-test"):

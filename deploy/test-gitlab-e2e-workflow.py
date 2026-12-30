@@ -45,6 +45,8 @@ class Workflow(unittest.TestCase):
             for event, ref, requested, expected in (
                 ("pull_request", "pull/1/merge", "all", ("gitcrab", "ordinary")),
                 ("push", "heads/main", "all", ("gitcrab", "ordinary")),
+                ("push", "heads/cleanup/gitlab-e2e", "all", ("both", "orchestrated")),
+                ("workflow_dispatch", "heads/cleanup/gitlab-e2e", "orchestrated", None),
                 ("schedule", "heads/main", "ordinary", ("both", "all")),
                 ("workflow_dispatch", "heads/main", "smtp", ("both", "smtp")),
                 ("workflow_dispatch", "heads/main", "smtp\ntarget=both", None),
@@ -62,6 +64,36 @@ class Workflow(unittest.TestCase):
                     if expected:
                         selected = dict(line.split("=", 1) for line in out.read_text().splitlines())
                         self.assertEqual((selected["target"], selected["suite"]), expected)
+
+    def matrix(self, suite):
+        plan = next(s["run"] for s in self.jobs["plan"]["steps"] if s.get("id") == "plan")
+        root = WORKFLOW.parents[2]
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp, "options")
+            env = dict(os.environ, GITHUB_EVENT_NAME="push", GITHUB_REF="refs/heads/cleanup/gitlab-e2e",
+                       GITHUB_SHA=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip(),
+                       GITHUB_OUTPUT=str(out), TARGET="both", SUITE=suite, SHARD_COUNT="12",
+                       QA_BROWSER="chrome", QA_SEED="20261")
+            subprocess.run(["bash", "-c", plan], cwd=root, env=env, check=True)
+            data = dict(line.split("=", 1) for line in out.read_text().splitlines())
+            return data["build"], json.loads(data["matrix"])["include"]
+
+    def test_storage_skips_only_the_unavailable_candidate(self):
+        build, jobs = self.matrix("repository_storage")
+        self.assertEqual(build, "false")
+        self.assertEqual({job["target"] for job in jobs}, {"gitlab", "gitcrab"})
+        self.assertEqual({job["target"] for job in jobs if job["prepare"]}, {"gitlab"})
+
+    def test_orchestrated_pairs_services_and_runs_migrations(self):
+        build, jobs = self.matrix("orchestrated")
+        self.assertEqual(build, "true")
+        for target in ("gitlab", "gitcrab"):
+            side = [job for job in jobs if job["target"] == target]
+            self.assertFalse({"ordinary", "pending"} & {job["profile"] for job in side})
+            active = [job["profile"] for job in side if job["prepare"]]
+            self.assertEqual(active.count("migrations"), 2)
+            self.assertTrue({"smtp", "webhooks", "metrics", "service_ping_disabled"} <= set(active))
+            self.assertEqual("repository_storage" in active, target == "gitlab")
 
     def test_offline_checks_run_independently(self):
         unit = self.jobs["unit"]
