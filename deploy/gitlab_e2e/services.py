@@ -129,7 +129,7 @@ def nss_library():
 
 
 def write_hosts(network, path):
-    lines = [Path("/etc/hosts").read_text().rstrip()]
+    lines = ["127.0.0.1 localhost"]
     for item in inspect(network)["Containers"].values():
         if SMOCKER.fullmatch(item["Name"]):
             address = private_ip(item["IPv4Address"])

@@ -98,6 +98,24 @@ class Services(unittest.TestCase):
             smtp.return_value.__enter__.return_value.sendmail.assert_called_once_with(
                 "gitlab@example.invalid", ["qa@example.invalid"], raw)
 
+    def test_smocker_hosts_only_publish_loopback_and_live_service(self):
+        hosts = self.root / "hosts"
+        loopback = "127.0.0.1 localhost\n"
+        self.containers["other"] = dict(Name="unrelated", IPv4Address="172.20.0.3/16")
+        with patch.object(services, "Path") as system_path:
+            system_path.return_value.read_text.return_value = loopback + "192.0.2.1 runner.example.invalid\n"
+            services.write_hosts("qa-test", hosts)
+            self.assertEqual(hosts.read_text(), loopback)
+            with hosts.open() as previous:
+                self.containers[CID] = dict(Name=SMOCKER, IPv4Address=HOST + "/16")
+                services.write_hosts("qa-test", hosts)
+                self.assertEqual(previous.read(), loopback)
+                self.assertEqual(hosts.read_text(), f"{loopback}{HOST} {SMOCKER}.qa-test\n")
+            del self.containers[CID]
+            services.write_hosts("qa-test", hosts)
+            self.assertEqual(hosts.read_text(), loopback)
+            system_path.return_value.read_text.assert_not_called()
+
     def test_webhooks_resolve_only_real_smocker_and_teardown_its_container(self):
         @contextmanager
         def watch(network, path):
