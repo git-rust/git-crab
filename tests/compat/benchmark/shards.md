@@ -268,7 +268,9 @@ successfully before the controller links its output into
 A prior delivery from an identical schedule fails this check. The collector
 validates each slot and the controller checks each accepted file digest
 against its own completed children. The controller reopens the sealed
-collection with the verifier above before issuing its final receipt.
+collection with the verifier above before issuing its final receipt. It
+also rebuilds each child's expected blocked output, checks the delivery
+hash and verifies the original hard links.
 
 A trusted supervisor can additionally bind the exercise to an F03 pair
 through the [in-process interface](fixtures.md#supervisor-contract).
@@ -297,6 +299,40 @@ and replace a real directory between waves.
 * Inspect `workers/` for partial writes and `collection/status.json` for
   accepted digests and unaccepted cases. Keep failed attempts. A complete
   collector status alone cannot confirm a successful owned exercise.
+
+### Verify the original worker outputs
+
+Keep the private rehearsal directory on the same local filesystem from
+each worker's handoff until independent verification finishes. Leave
+both names of each worker file in place, one under `workers/` and one
+under `collection/incoming/`. Stop all writers before verifying. Save the
+printed `owner_receipt` outside this directory as `OWNER_SHA256`.
+
+```bash
+python3 -B "$b/shard_owned.py" --run "$RUN" --scope "$SCOPE" \
+  --profile "$PROFILE" --bindings "$BINDINGS" --parallel 3 \
+  --schedule-sha256 "$FULL_SHA256" --out "$NEW_PRIVATE_DIR" \
+  --verify-owner "$OWNER_SHA256"
+```
+
+Use the original inputs and parallelism. The command checks the saved
+receipt, schedule, entire collection and ledger without launching workers
+or writing files. It recomputes each job's wave, slots, successful exit
+and blocked observations with the recorded owner digest. Each job in
+`owner.json` also has a `handoff_sha256` over the device, inode, size and
+nanosecond modification and change times recorded when linking the file.
+Both names must still refer to that regular file with exactly two links.
+A missing original, an extra output or a copy with identical bytes fails
+verification with exit 2. Older receipts lacking handoff digests can
+still undergo the separate collection check.
+
+Exit 0 with `verified=true` confirms consistency at the time of the
+checks. Initial execution prints `verified=false`. The checks cannot
+exclude concurrent changes or attest files after their last read.
+For a supervisor-bound rehearsal, use `shard_owned.verify` with the same
+inputs, `owner_receipt` and the original independent `lease_sha256`.
+This checks the recorded lease pin without contacting live services.
+The CLI accepts only rehearsals without leases.
 
 This exercises process ownership, deadlines and private handoff. Live
 paired drivers, a protected release trigger, dedicated performance hosts
