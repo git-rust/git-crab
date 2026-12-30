@@ -20,6 +20,7 @@ import rest_labels as labels
 import rest_milestones as milestones
 import rest_boards as boards
 import rest_group_members as group_members
+import rest_transfer_locations as locations
 import rest_hierarchy as hierarchy
 import rest_integrations as integrations
 import rest_variables as variables
@@ -390,13 +391,13 @@ def resource_reader(origin, credentials, users, contract, *, template_catalog=No
 def diagnostic(output, binary, *, tag_pages=False, unsigned=False, file_head=False,
                commit_statuses=False, markdown_uploads=False, group_uploads=False, trigger_scope=False, badge_scope=False, label_scope=False,
                milestone_scope=False, board_scope=False, schedule_scope=False, integration_scope=False,
-               hierarchy_scope=False, member_scope=False,
+               hierarchy_scope=False, member_scope=False, location_scope=False,
                variable_scope=False, snippet_scope=False, note_scope=False, template_catalog=None, work_scope=False, validation_scope=False,
                rule_scope=False, audience_scope=False, time_scope=False, delivery_scope=False, award_scope=False, thread_scope=False, protection_scope=False, subscription_scope=False, nuget_scope=False, nuget_group_scope=False, terraform_scope=False, pypi_scope=False, pypi_group_scope=False, helm_scope=False, composer_scope=False, conan_scope=False, maven_scope=False, maven_secondary=False, archive_scope=False, artifact_scope=False, report_scope=False, queue_scope=False, attempt_scope=False, cleanup_scope=False, registry_schemas=None, npm_scope=False, approval_scope=False, write_scope=False, action_scope=False, cancellation_scope=False, draft_scope=False, index_scope=False):
     require(sum((tag_pages, unsigned, file_head, commit_statuses, markdown_uploads, group_uploads, badge_scope,
                  trigger_scope,
                  label_scope, milestone_scope, board_scope, schedule_scope, integration_scope, variable_scope, snippet_scope,
-                 hierarchy_scope, member_scope,
+                 hierarchy_scope, member_scope, location_scope,
                  note_scope, template_catalog is not None, work_scope, validation_scope, rule_scope, audience_scope, time_scope, delivery_scope, award_scope, thread_scope, protection_scope, subscription_scope, nuget_scope, nuget_group_scope, terraform_scope, pypi_scope, pypi_group_scope, helm_scope, composer_scope, conan_scope, maven_scope, maven_secondary, archive_scope, artifact_scope, report_scope, queue_scope, attempt_scope, cleanup_scope, npm_scope, approval_scope, write_scope, action_scope, cancellation_scope, draft_scope, index_scope)) <= 1)
     reader = files.read if file_head else refs.read if unsigned else tags.read if tag_pages else read
     tag_pages = tag_pages or unsigned
@@ -449,7 +450,7 @@ def diagnostic(output, binary, *, tag_pages=False, unsigned=False, file_head=Fal
                 token = smoke.run(binary, "create-user", resource.GUEST, env=env).stdout.decode().strip()
                 require(token and token not in credentials.values())
                 credentials["guest"] = token
-            if hierarchy_scope:
+            if hierarchy_scope or location_scope:
                 token = smoke.run(binary, "create-user", hierarchy.fixture.DEVELOPER, env=env).stdout.decode().strip()
                 require(token and token not in credentials.values())
                 credentials["developer"] = token
@@ -470,6 +471,9 @@ def diagnostic(output, binary, *, tag_pages=False, unsigned=False, file_head=Fal
                     reader = group_reader(origin, credentials, fixture[0])
                 if markdown_uploads:
                     reader = partial(uploads.read, actor=fixture[0]["reporter"], files={})
+                if location_scope:
+                    ids, actors = locations.seed(api, origin, credentials, fixture[0])
+                    reader = partial(locations.read, api=api, ids=ids, actors=actors)
                 if member_scope:
                     handles = group_members.seed(api, origin, credentials, fixture[0])
                     reader = partial(group_members.read, api=api, actors=fixture[0], handles=handles)
@@ -549,6 +553,7 @@ def main():
     mode.add_argument("--ci-variables", action="store_true", help="check scoped CI variable lifecycles")
     mode.add_argument("--task-integrations", action="store_true", help="check task integrations and legacy service aliases")
     mode.add_argument("--schedules", action="store_true", help="check inactive pipeline schedules")
+    mode.add_argument("--transfer-locations", action="store_true", help="check group and project transfer destinations")
     mode.add_argument("--group-members", action="store_true", help="check direct and inherited group memberships")
     mode.add_argument("--group-hierarchy", action="store_true", help="check group trees and shared projects")
     mode.add_argument("--boards", action="store_true", help="check group and project boards and list ordering")
@@ -647,6 +652,8 @@ def main():
         output.update(request_plan_sha256=integrations.digest(), mode=integrations.MODE, routes=list(integrations.ROUTES))
     elif args.schedules:
         output.update(request_plan_sha256=schedules.digest(), mode=schedules.MODE, routes=list(schedules.ROUTES))
+    elif args.transfer_locations:
+        output.update(request_plan_sha256=locations.digest(), mode=locations.MODE, routes=list(locations.ROUTES))
     elif args.group_members:
         output.update(request_plan_sha256=group_members.digest(), mode=group_members.MODE, routes=list(group_members.ROUTES))
     elif args.group_hierarchy:
@@ -768,6 +775,8 @@ def main():
             integrations.check_ce(args.ce_source)
         elif args.schedules:
             schedules.check_ce(args.ce_source)
+        if args.transfer_locations:
+            locations.check_ce(args.ce_source)
         if args.group_members:
             group_members.check_ce(args.ce_source)
         if args.group_hierarchy:
@@ -788,7 +797,7 @@ def main():
                    file_head=args.file_head, commit_statuses=args.commit_statuses,
                    markdown_uploads=args.markdown_uploads, group_uploads=args.group_uploads, trigger_scope=args.trigger_jobs, badge_scope=args.badges,
                    label_scope=args.labels, milestone_scope=args.milestones, board_scope=args.boards,
-                   hierarchy_scope=args.group_hierarchy, member_scope=args.group_members,
+                   hierarchy_scope=args.group_hierarchy, member_scope=args.group_members, location_scope=args.transfer_locations,
                    schedule_scope=args.schedules, integration_scope=args.task_integrations,
                    variable_scope=args.ci_variables, snippet_scope=args.snippet_files, note_scope=args.snippet_notes,
                    template_catalog=template_catalog, work_scope=args.work_items, validation_scope=args.integration_validation,

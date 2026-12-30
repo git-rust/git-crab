@@ -434,6 +434,41 @@ entities, finder and pagination code and request specs. Page zero assumes
 removes both trees with the disposable database. All six paired legs still
 require an isolated CE run.
 
+## Group and project transfer destinations (W02)
+
+Pass `--transfer-locations` to `rest_local.py` and to the write and verify
+commands of `rest_tag_bindings.py`. Run the offline controls with
+`python3 -B scripts/compat.py run compat.benchmark.test_rest_transfer_locations --timeout 120`.
+
+The [destination plan](rest_transfer_locations.py) creates seven private
+groups and a private project. The source subgroup and the project share
+the parent `zulu`. The Owner can transfer the subgroup to its sibling
+`zulu/delta` or to `mu`. The parent, the subgroup itself and its descendant
+are excluded. The project can move to any of the parent's three descendants,
+to `mu` and to the Maintainer destination `lima`. The Guest destination
+`nova` is excluded from both lists. No transfer is submitted.
+
+Run 39 GET requests before a restart and repeat them on the new process.
+Use numeric IDs and encoded paths. Check the Owner's full lists against
+single-item pages through the first empty page. An inherited Developer
+must receive 403. Check private resource denials for an authenticated
+outsider and an anonymous caller, plus missing IDs for the Owner.
+Recheck group details, grants, project path and inherited access around
+each read batch. Keep raw replies in memory.
+
+CE 19.6.2 declares the routes at `lib/api/groups.rb:730` and
+`lib/api/projects.rb:1304`. Its default order uses the short path and ID
+(`app/finders/groups/base.rb:8`). Short queries such as `al` require an
+exact match, while `alp` can match Alpha (`lib/gitlab/sql/pattern.rb:48-83`).
+Verify all six fields exposed by `Entities::PublicGroupDetails` and its
+base, including the nullable avatar. Check counts, previous and next page
+numbers, and the complete Link relations including filters and resource ID.
+
+Known local order, substring, entity, pagination and denial variants
+remain visible as differences. Unknown shapes, inconsistent pages,
+unstable captures or changed source pins block a proposal. The two routes
+yield eight planned role cases. All six paired legs remain outstanding.
+
 ## Direct and inherited group members (W02)
 
 Pass `--group-members` to `rest_local.py` and both `rest_tag_bindings.py`
