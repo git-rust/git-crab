@@ -125,5 +125,69 @@ class Settings(unittest.TestCase):
                 probe.verify(origin(), "fixture", 7, 11)
 
 
+class SuccessGate(unittest.TestCase):
+    def collect(self, responses=None, reads=None):
+        rest = []
+        graphql = []
+        for index, (_, method, wanted) in enumerate(probe.GATE_STEPS):
+            status, value = (responses or {}).get(index, (200, wanted))
+            project = dict(id=11, path_with_namespace=setting.PROJECT)
+            if value != "absent":
+                project[probe.GATE] = value
+            rest.append((status, {"content-type": "application/json"}, ledger.encode(project)))
+            if method == "GET":
+                fields = {"fullPath": setting.PROJECT, probe.SUCCESS: wanted, setting.SETTINGS: {setting.FIELD: True}}
+                body = (reads or {}).get(index, dict(data=dict(project=fields)))
+                graphql.append((200, "application/json", body))
+
+        rows = []
+        with patch.object(probe.client, "resource_exchange", side_effect=rest) as exchange, \
+                patch.object(probe.wire, "send", side_effect=graphql) as send:
+            for phase in probe.STEPS:
+                probe.gate_requests(origin(), "fixture", 11, phase, rows)
+        self.assertEqual(send.call_count, 4)
+        self.assertEqual([(c.args[2], c.args[3], c.args[4]) for c in exchange.call_args_list], [
+            (method, "/api/v4/projects/11", {probe.GATE: value} if method == "PUT" else None)
+            for method, value in (("GET", False), ("PUT", True), ("GET", True),
+                                  ("GET", True), ("PUT", False), ("GET", False))])
+        return rows
+
+    def test_exact_roundtrip_and_three_dependent_examples(self):
+        self.assertEqual(probe.gate_verdict(self.collect()), "local_match")
+        self.assertEqual([setting.family.MAPPING[k][0] for k in probe.GATE_IDS], [77, 141, 188])
+        self.assertLess(set(probe.GATE_IDS), set(setting.DEPENDENTS))
+
+    def test_helper_200_alone_does_not_confirm_any_phase(self):
+        for index, (_, _, wanted) in enumerate(probe.GATE_STEPS):
+            for value in (not wanted, int(wanted), None, "absent", "private error detail"):
+                rows = self.collect({index: (200, value)})
+                self.assertNotIn("private error detail", str(rows))
+                self.assertEqual(probe.gate_verdict(rows), "difference")
+
+    def test_rejected_write_blocks_even_when_reads_agree(self):
+        for index in (1, 4):
+            for status in (400, 422):
+                rows = self.collect({index: (status, "absent")})
+                self.assertEqual(probe.gate_verdict(rows), "difference")
+        with self.assertRaises(ValueError):
+            self.collect({1: (503, "absent")})
+
+    def test_persisted_graphql_must_bind_project_and_both_settings(self):
+        project = {"fullPath": setting.PROJECT, probe.SUCCESS: True, setting.SETTINGS: {setting.FIELD: True}}
+        for change in ({"fullPath": "elsewhere"}, {probe.SUCCESS: 1}, {probe.SUCCESS: False},
+                       {setting.SETTINGS: {setting.FIELD: False}}, {setting.SETTINGS: None}):
+            self.assertEqual(probe.gate_verdict(self.collect(reads={
+                3: {"data": {"project": project | change}}})), "difference")
+        rows = self.collect(reads={3: dict(data=dict(project=project), errors=[dict(message="private detail")])})
+        self.assertEqual(probe.gate_verdict(rows), "difference")
+        self.assertNotIn("private detail", str(rows))
+
+    def test_incomplete_reordered_or_repeated_reads(self):
+        rows = self.collect()
+        for candidate in (rows[:-1], rows[::-1], rows[:3] + rows[2:]):
+            with self.assertRaises(ValueError):
+                probe.gate_verdict(candidate)
+
+
 if __name__ == "__main__":
     unittest.main()

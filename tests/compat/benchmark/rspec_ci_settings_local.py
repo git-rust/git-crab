@@ -22,6 +22,58 @@ STEPS = {
     "restart": (("owner_restart", "control", None), ("persisted", "read", True),
                 ("disable", "write", False), ("restored", "read", False)),
 }
+GATE = "only_allow_merge_if_pipeline_succeeds"
+SUCCESS = "onlyAllowMergeIfPipelineSucceeds"
+GATE_QUERY = ('query { project(fullPath: "' + setting.PROJECT + '") { fullPath '
+              + SUCCESS + ' ciCdSettings { ' + setting.FIELD + ' } } }')
+GATE_IDS = [key for key, (_, _, _, skip, expected) in setting.family.MAPPING.items()
+            if skip and isinstance(expected, str)]
+GATE_STEPS = (("default", "GET", False), ("enable", "PUT", True), ("enabled", "GET", True),
+              ("persisted", "GET", True), ("disable", "PUT", False), ("restored", "GET", False))
+
+
+def boolean(node, key):
+    if not isinstance(node, dict) or key not in node:
+        return "absent"
+    value = node[key]
+    return value if type(value) is bool else "wrong_type"
+
+
+def gate_requests(origin, token, pid, phase, rows):
+    # Hold the skip setting on while testing the additional success requirement.
+    for name, method, wanted in (GATE_STEPS[:3] if phase == "initial" else GATE_STEPS[3:]):
+        payload = {GATE: wanted} if method == "PUT" else None
+        status, headers, raw = client.resource_exchange(origin, token, method, f"/api/v4/projects/{pid}", payload)
+        node = ledger.decode(raw)
+        ledger.require(isinstance(node, dict) and headers.get("content-type", "").partition(";")[0] == "application/json"
+                       and (status == 200 or (method == "PUT" and status in (400, 422))), "unavailable project API")
+        row = dict(step=name, method=method, wanted=wanted, status=status, rest=boolean(node, GATE),
+                   project=type(node.get("id")) is int and node["id"] == pid
+                   and node.get("path_with_namespace") == setting.PROJECT)
+        if method == "GET":
+            client.endpoint(origin)
+            code, media, body = wire.send(origin.base, token, ledger.encode(dict(query=GATE_QUERY)))
+            ledger.require(code == 200 and isinstance(body, dict) and (media or "").partition(";")[0]
+                           in ("application/json", "application/graphql-response+json"), "unavailable GraphQL endpoint")
+            data = body.get("data")
+            project = data.get("project") if isinstance(data, dict) else None
+            project = project if isinstance(project, dict) else {}
+            row.update(graphql=boolean(project, SUCCESS), skip=boolean(project.get(setting.SETTINGS), setting.FIELD),
+                       valid=body.get("errors", []) == [] and project.get("fullPath") == setting.PROJECT)
+        rows.append(row)
+
+
+def gate_verdict(rows):
+    ledger.require(len(rows) == len(GATE_STEPS), "incomplete success requirement")
+    matches = True
+    for row, (name, method, wanted) in zip(rows, GATE_STEPS, strict=True):
+        ledger.require(row["step"] == name and row["method"] == method and row["wanted"] is wanted,
+                       "unexpected success setting step")
+        if row["status"] != 200 or row["project"] is not True or row["rest"] is not wanted:
+            matches = False
+        if method == "GET" and (row["valid"] is not True or row["graphql"] is not wanted or row["skip"] is not True):
+            matches = False
+    return "local_match" if matches else "difference"
 
 
 def actor(origin, token):
@@ -106,13 +158,26 @@ def run(report, binary, queries):
                     report["stage"] = phase + "_owner"
                     verify(origin, token, uid, pid)
                     report["stage"] = phase + "_graphql"
-                    requests(origin, token, queries, phase, report["rows"])
+                    if phase == "initial":
+                        requests(origin, token, queries, phase, report["rows"])
+                    if "success" in report:
+                        report["stage"] = phase + "_success"
+                        gate_requests(origin, token, pid, phase, report["success"]["rows"])
+                    if phase == "restart":
+                        report["stage"] = phase + "_graphql"
+                        requests(origin, token, queries, phase, report["rows"])
                     report["stage"] = phase + "_idle"
                     verify(origin, token, uid, pid)
                     report["idle_checks"].append(phase)
                 ledger.require(child.poll() is not None, "receiver still running")
     ledger.require(report["idle_checks"] == list(STEPS), "unverified idle state")
-    report.update(stage="done", outcome=verdict(report["rows"]))
+    outcome = verdict(report["rows"])
+    if "success" in report:
+        gate = report["success"]
+        gate["outcome"] = gate_verdict(gate["rows"])
+        if gate["outcome"] != "local_match":
+            outcome = "difference"
+    report.update(stage="done", outcome=outcome)
 
 
 def main():
@@ -121,6 +186,8 @@ def main():
         parser.add_argument("--" + name, type=Path, required=True)
     for name in ("source-sha", "binary-sha256"):
         parser.add_argument("--" + name, required=True)
+    parser.add_argument("--require-success", action="store_true",
+                        help="also exercise the mandatory pipeline setting for the three MR gating examples")
     args = parser.parse_args()
     if (args.out.is_symlink() or args.out.exists() or any(
             args.out.resolve().is_relative_to(root.resolve()) for root in (ledger.ROOT, args.scope, args.ce_source))
@@ -142,6 +209,11 @@ def main():
                       scope_approved=scope["approved"], scope_gitcrab_sha=scope["gitcrab_sha"],
                       driver_sha256=ledger.digest(Path(__file__).read_bytes()),
                       helper_sha256=ledger.digest(Path(setting.__file__).read_bytes()))
+        if args.require_success:
+            ledger.require(len(GATE_IDS) == 3 and set(GATE_IDS) < set(setting.DEPENDENTS), "gate selection drift")
+            report["success"] = dict(dependent_ids=GATE_IDS, rows=[], outcome="blocked", mr_attempts=0,
+                                     document_sha256=ledger.digest(GATE_QUERY.encode()),
+                                     resource=setting.RESOURCE+"#L379", field=GATE)
         run(report, binary, queries)
     except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError,
             http.client.HTTPException) as error:
