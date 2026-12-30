@@ -5,12 +5,51 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import time
 
 import lab_driver as driver
 import ledger
 import samples
 
 ERRORS = (*driver.ERRORS, RuntimeError, AssertionError, StopIteration)
+
+# Discard fixture notifications locally. Without a private sendmail, the
+# restarted worker can inherit pending retries or contact the host's MTA.
+SINK = '''from email.parser import BytesParser
+import sys
+raw = sys.stdin.buffer.read(32769)
+mail = BytesParser().parsebytes(raw, headersonly=True)
+if (len(raw) > 32768 or sys.argv[1:] != ["-i", "-t"] or mail.defects
+        or mail.get_all("To") not in (["swapowner@example.org"], ["swapreader@example.org"])
+        or "Cc" in mail or "Bcc" in mail or mail.get_all("Auto-Submitted") != ["auto-generated"]):
+    sys.exit(65)
+'''
+
+
+def mail_sink(root):
+    ledger.require(sys.executable.startswith("/") and not any(c.isspace() for c in sys.executable),
+                   "unsupported interpreter path")
+    path = root / "sendmail"
+    with path.open("x") as stream:
+        stream.write(f"#!{sys.executable} -I\n" + SINK)
+    path.chmod(0o700)
+    return path
+
+
+def mail_receipts(env):
+    sql = """
+        SELECT count(*), count(*) FILTER (WHERE d.sent_at IS NOT NULL AND d.next_attempt IS NULL
+            AND d.attempts=1 AND e.part=0 AND e.state='delivered' AND e.receipt='sendmail')
+        FROM notification_deliveries d FULL JOIN
+            (SELECT * FROM delivery_effects WHERE destination='mail') e ON e.queue_id=d.id
+    """
+    with driver.lab.readiness_timer("local mail", 10):
+        for _ in range(40):
+            total, accepted = map(int, driver.runtime_probe.query(env, sql).split(b"|"))
+            if total == accepted and total > 0:
+                return total
+            time.sleep(0.1)
+    raise TimeoutError("incomplete local mail receipts")
 
 
 def expected():
@@ -82,6 +121,7 @@ def restart(args, native, env, work, original, admin, credentials, plan):
         pg = original["postgres"]
         runtime = driver.runtime_probe.native(env, ssh, base, expected=pg["cluster_sha256"])
         ledger.require(ledger.encode(runtime["postgres"]) == ledger.encode(pg), "changed database catalog")
+        before = mail_receipts(env)
         runtime["workers"] = driver.runtime_probe.workers(base, "rust", admin)
         target["started"] = True
         session = bench.client.Client(base, credentials, ssh, target)
@@ -90,6 +130,8 @@ def restart(args, native, env, work, original, admin, credentials, plan):
         bench.workload.run(session, work, "replay", replay_blocks=blocks)
         if session.upstream:
             bench.upstream.check(session, bench.upstream.root())
+        after = mail_receipts(env)
+        ledger.require(after >= before, "lost local mail receipts")
         runtime["repository_host_key_sha256"] = driver.runtime_probe.repository_host_key(repos, created, env, ssh, startup)
         ledger.require(proc.poll() is None and runtime["repository_host_key_sha256"] == key, "changed server")
     for name in ("app.log", "pg.log"):
@@ -97,7 +139,7 @@ def restart(args, native, env, work, original, admin, credentials, plan):
     result = assess_focus(target, plan)
     path = args.out / "replay-runtime.json"
     driver.save(path, runtime)
-    return dict(result, runtime_sha256=driver.digest(path))
+    return dict(result, runtime_sha256=driver.digest(path), local_mail_before=before, local_mail_after=after)
 
 
 def run(args, scratch):
@@ -121,6 +163,8 @@ def run(args, scratch):
     work.mkdir(mode=0o700)
     env = bench.native_environment()
     env.update(HOME=str(native), TMPDIR=str(scratch), TZ="UTC", LC_ALL="C")
+    if plan is not None:
+        env["FORGE_SENDMAIL"] = str(mail_sink(scratch))
     target = bench.record("seed") | {"target": "rust"}
     with bench.smoke.cluster(native, env) as dsn:
         env["DATABASE_URL"] = dsn

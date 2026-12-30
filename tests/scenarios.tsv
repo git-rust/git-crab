@@ -650,7 +650,7 @@ compat.benchmark.test_lab_interruption	tests/compat/benchmark/test_lab_interrupt
 compat.benchmark.test_lab_isolation	tests/compat/benchmark/test_lab_isolation.py	pr	39	database-exchange	fixture	python	-	-
 compat.benchmark.test_lab_build	tests/compat/benchmark/test_lab_build.py	pr	10	database-exchange	fixture	python	-	-
 compat.benchmark.seed	tests/compat/benchmark/seed.py	manual	1	database-exchange	files	python	-	--help
-compat.benchmark.test_seed	tests/compat/benchmark/test_seed.py	pr	9	database-exchange	fixture	python	-	-
+compat.benchmark.test_seed	tests/compat/benchmark/test_seed.py	pr	11	database-exchange	fixture	python	-	-
 compat.db_swap.runtime_probe	tests/compat/db_swap/runtime_probe.py	helper	0	database-exchange	fixture	python	compat.db_swap.bench	-
 compat.db_swap.test_runtime_probe	tests/compat/db_swap/test_runtime_probe.py	pr	38	database-exchange	fixture	python	-	-
 compat.db_swap.lab	tests/compat/db_swap/lab.py	helper	0	database-exchange	fixture	python	compat.db_swap.bench	-

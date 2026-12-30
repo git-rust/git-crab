@@ -81,6 +81,13 @@ reads the original merge request. For issue notes use
 Only the selected blocks and their prerequisites run after restart.
 Omitting issues also suppresses the paired driver's fallback issue write.
 
+Use an executable temporary filesystem for this mode. The runner installs
+a temporary `FORGE_SENDMAIL` program for both launches. It accepts only
+synthetic owner and reader notifications and discards them without forwarding.
+Before and after replay, the runner counts local single-attempt receipts
+in PostgreSQL. An outstanding retry, failed or ambiguous handoff blocks
+the diagnostic. These counts do not attest to external delivery.
+
 The sample count applies to the seed. The native restart has no paired
 measurement leg, so selecting `perf.success` exits 2 before provisioning.
 Missing or mismatched preview pins also exit 2. Exit 1 indicates failed

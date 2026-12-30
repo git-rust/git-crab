@@ -2,7 +2,11 @@
 from contextlib import redirect_stdout
 import io
 import json
+from pathlib import Path
+import subprocess
+import tempfile
 import unittest
+from unittest.mock import patch
 
 import ledger
 import seed
@@ -120,6 +124,27 @@ class Focus(unittest.TestCase):
         self.assertEqual(report["invalid"], ["issues.note.list"])
         self.assertEqual(report["unexpected"], 1)
         self.assertNotIn("sensitive", json.dumps(report))
+
+    def test_mail_never_leaves_the_disposable_fixture(self):
+        with tempfile.TemporaryDirectory() as directory:
+            adapter = seed.mail_sink(Path(directory))
+            for recipient, status in ((b"swapreader@example.org", 0), (b"swapowner@example.org", 0),
+                                      (b"other@example.org", 65), (b"swapreader@example.org\nBcc: other", 65),
+                                      (b"swapowner@example.org\nTo: other", 65)):
+                with self.subTest(recipient=recipient):
+                    body = b"To: " + recipient + b"\nAuto-Submitted: auto-generated\n\nsensitive"
+                    result = subprocess.run([adapter, "-i", "-t"], input=body, capture_output=True, timeout=5)
+                    self.assertEqual((result.returncode, result.stdout, result.stderr), (status, b"", b""))
+            self.assertEqual(list(Path(directory).iterdir()), [adapter])
+
+    def test_mail_receipts_must_be_complete_before_replay(self):
+        with patch.object(seed.driver.runtime_probe, "query", side_effect=[b"6|5\n", b"6|6\n"]):
+            with patch.object(seed.time, "sleep"):
+                self.assertEqual(seed.mail_receipts({}), 6)
+        for row in (b"6|5\n", b"0|0\n"):
+            with patch.object(seed.driver.runtime_probe, "query", return_value=row), patch.object(seed.time, "sleep"):
+                with self.subTest(row=row), self.assertRaises(TimeoutError):
+                    seed.mail_receipts({})
 
 
 if __name__ == "__main__":

@@ -361,7 +361,7 @@ the saved reports and independent receipts. The offline tests simulate Docker.
 
 This first profile accepts only newly provisioned pairs. Dedicated object, registry and callback
 fixtures, independent job delivery, complete extension and service inventories, reproducible
-builds, execution of focused replays, checkpoint resume, owned URL diagnostics, E8 conversion and ledger
+builds, paired execution of focused replays, checkpoint resume, owned URL diagnostics, E8 conversion and ledger
 integration are pending. The host supplies network isolation. Offline controls use a
 Docker double for two distinct launches, a failed B with C observed, a mid-create
 interrupt, a changed container label and an altered report. The cancellation
