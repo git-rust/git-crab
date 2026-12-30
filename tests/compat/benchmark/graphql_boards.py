@@ -206,9 +206,9 @@ def expected(ids, phase, name, scope, role):
 def observe(name, scope, base, status, media, body):
     key = field(name, scope)
     if name in ("boardsGetGroupProjects", "BoardListsEE"):
-        body = deepcopy(body)
+        normalized = deepcopy(body)
         try:
-            root = body["data"][key]
+            root = normalized["data"][key]
             if name == "boardsGetGroupProjects":
                 page = root["projects"]["pageInfo"]
                 cursor = page["endCursor"]
@@ -223,7 +223,8 @@ def observe(name, scope, base, status, media, body):
                     if isinstance(issues["nodes"], list):
                         issues["nodes"] = [search.relative(issue, base) for issue in issues["nodes"]]
         except (KeyError, TypeError):
-            pass
+            return reads.observe(key, status, media, body, None)
+        body = normalized
     return reads.observe(key, status, media, body, None)
 
 

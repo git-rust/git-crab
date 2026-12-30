@@ -180,6 +180,18 @@ class Boards(unittest.TestCase):
             self.assertNotIn(b"opaque", ledger.encode(seen))
             self.assertNotIn(b"http://local", ledger.encode(seen))
 
+    def test_malformed_later_list_keeps_the_entire_original_digest(self):
+        for invalid in ({}, None):
+            body = self.value("BoardListsEE")
+            lists = body["board"]["lists"]["nodes"]
+            lists[0]["issues"]["pageInfo"]["endCursor"] = "opaque"
+            lists.append(invalid)
+            original = ledger.encode(body)
+            seen = self.observation("BoardListsEE", body)
+            self.assertEqual(seen["value_sha256"], ledger.digest(original))
+            self.assertNotIn(b"opaque", ledger.encode(seen))
+            self.assertEqual(ledger.encode(body), original)
+
     def test_error_or_wrong_alias_does_not_count_as_hidden(self):
         for body in (dict(data=None), dict(data={}), dict(data={"project": None}),
                      dict(data={"namespace": None, "group": None}), dict(data={"namespace": None}, errors=[{}])):
