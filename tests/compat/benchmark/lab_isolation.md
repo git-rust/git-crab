@@ -49,6 +49,11 @@ three preflights must record that exact digest. A missing or different
 digest blocks review. Run the builder's verify command separately to
 check the original binary and log.
 
+Each preflight needs the same Docker Engine version, Linux platform,
+architecture and total memory. Changing the daemon settings while keeping
+the CLI version and image ID fixed can change these measurements. Older
+captures without `facts.docker_engine` require a fresh run.
+
 For a pinned set, keep the SHA-256 from the first `preflight --pin`
 independently. Pass it to each `run --expect-launch` and the verifier.
 The verifier recomputes it from each plan, validated preflight facts and

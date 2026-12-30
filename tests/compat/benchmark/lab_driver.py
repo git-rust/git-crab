@@ -328,6 +328,26 @@ def check_capacity(env, facts):
     return None
 
 
+def verify_engine(engine):
+    ledger.fields(engine, ("os", "arch", "version", "memory_bytes"))
+    ledger.require(engine["os"] == "linux" and engine["arch"] in ("amd64", "x86_64"),
+                   "unsupported Docker platform")
+    ledger.require(isinstance(engine["version"], str)
+                   and re.fullmatch(r"[0-9]+(?:\.[0-9]+)+(?:[-+][A-Za-z0-9.+~-]+)?", engine["version"]),
+                   "invalid Docker server version")
+    ledger.require(type(engine["memory_bytes"]) is int and engine["memory_bytes"] >= 0,
+                   "invalid Docker memory")
+
+
+def engine_info(env):
+    query = ('{"root":{{json .DockerRootDir}},"engine":{"os":{{json .OSType}},"arch":{{json .Architecture}},'
+             '"version":{{json .ServerVersion}},"memory_bytes":{{json .MemTotal}}}}')
+    info = ledger.decode(probe(env, "docker", "info", "--format", query))
+    ledger.fields(info, ("root", "engine"))
+    verify_engine(info["engine"])
+    return info["root"], info["engine"]
+
+
 def check_engine(env, facts):
     if not SOCKET.is_socket():
         return "docker_socket"
@@ -346,10 +366,13 @@ def check_engine(env, facts):
         return "ce_image"
     facts["image_id"] = lab.DIGEST
     try:
-        root = probe(env, "docker", "info", "--format", "{{.DockerRootDir}}")
-    except (OSError, subprocess.SubprocessError):
+        root, engine = engine_info(env)
+    except (OSError, ValueError, subprocess.SubprocessError):
         return "docker_info_probe"
-    if not Path(root).is_absolute():
+    facts["docker_engine"] = engine
+    if engine["memory_bytes"] < MIN_MEMORY:
+        return "docker_memory"
+    if not isinstance(root, str) or not Path(root).is_absolute():
         return "docker_storage"
     try:
         facts["free_docker"] = shutil.disk_usage(root).free
@@ -405,12 +428,14 @@ def normalized_facts(args, measured):
                    and clients["json_schemer"] == "2.4.0", "client versions")
     verify_pg_clients(facts["pg_clients"], clients)
     verify_git_clients(facts["git_clients"], clients["git"])
+    verify_engine(facts["docker_engine"])
+    ledger.require(facts["docker_engine"]["memory_bytes"] >= MIN_MEMORY, "insufficient Docker memory")
     ledger.hexadecimal(facts["migrations_tree"], 40)
     ledger.hexadecimal(facts["validator"], 40)
     ledger.require(type(facts["migrations"]) is int and facts["migrations"] > 0, "missing migrations")
     expected = dict(gitcrab=args.candidate, binary_sha256=args.binary_sha256, arch="x86_64", locale="C",
                     timezone="UTC", image_id=lab.DIGEST, clients=clients, migrations=facts["migrations"],
-                    git_clients=facts["git_clients"], pg_clients=facts["pg_clients"],
+                    git_clients=facts["git_clients"], pg_clients=facts["pg_clients"], docker_engine=facts["docker_engine"],
                     migrations_tree=facts["migrations_tree"], validator=facts["validator"],
                     sqlx_sha256=sqlx_digest(args.candidate),
                     scratch_shortfall=0, memory_shortfall=0, docker_shortfall=0)
@@ -590,7 +615,8 @@ def execute(args, scratch):
             status["blockers"].append("child_cleanup_unverified")
         if status["container"] != "stopped":
             status["blockers"].append("container_" + status["container"])
-        for key, inspect in (("git_clients", git_clients), ("pg_clients", pg_clients)):
+        for key, inspect in (("git_clients", git_clients), ("pg_clients", pg_clients),
+                             ("docker_engine", lambda env: engine_info(env)[1])):
             try:
                 if inspect(env) != checks["facts"][key]:
                     status["blockers"].append(key + "_changed")
