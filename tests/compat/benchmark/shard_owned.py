@@ -21,6 +21,7 @@ import shard_watch as watch
 import shards
 
 SLOT_LIMIT = 100_000
+JOB_LIMIT = 4096
 
 
 def lease_digest(trusted, origins):
@@ -37,7 +38,7 @@ def size(job):
 
 def budget(plan):
     """Count the pinned workload without expanding trials, starting workers or naming cases."""
-    limits = dict(jobs=4096, slots=SLOT_LIMIT, per_job=4096, deadline_s=86400)
+    limits = dict(jobs=JOB_LIMIT, slots=SLOT_LIMIT, per_job=4096, deadline_s=86400)
     waves = plan["waves"]
     counts = [[size(job) for job in wave] for wave in waves]
     required = dict(jobs=sum(map(len, counts)), slots=sum(map(sum, counts)),
