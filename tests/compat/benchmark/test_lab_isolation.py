@@ -260,6 +260,16 @@ class PinnedIsolation(Captures):
 
 
 class Isolation(Captures):
+    def test_focused_plan_cannot_replace_full_even_when_no_cases_are_omitted(self):
+        focused = driver.focus_plan(100, ["perf.success"])
+        self.assertEqual(focused["omitted"], [])
+
+        def replace(plan):
+            plan.clear()
+            plan.update(focused)
+
+        self.alter(0, "plan.json", replace)
+
     def test_receipts_survive_subsequent_runs_and_preserve_b_and_c(self):
         before = list(self.docker.call_args_list)
         result = self.audit(0)
