@@ -868,6 +868,42 @@ different ZIP layouts visible as differences even when the contents match.
 The local capture contains only the projected checks. CE and transfer runs
 and a Composer CLI installation against the private registry remain outstanding.
 
+## Project Conan revisions, manifests and files (W08)
+
+Use `--conan` with `rest_local.py` and both `rest_tag_bindings.py` commands.
+Run `python3 -B scripts/compat.py run compat.benchmark.test_rest_conan --timeout 90`
+for the offline controls. The [plan](rest_conan.py) covers 31 project
+routes across v1 and v2. Use HTTP Basic in a private project with an owner,
+Maintainer, Developer, Reporter and authenticated nonmember. Repeat without
+credentials. Use the pinned CE defaults with FIPS disabled and
+`conan_structured_error_responses` off.
+
+Request the v1 capability header and upload URL maps. Check each URL
+against a local path. Never follow a returned URL. Upload deterministic
+recipe and binary files with the manifest last. Send an identical file
+again and check the original receipt. Exercise v1 checksum probes, v2
+conflicting data, denied writes and deletion of disposable revisions.
+After each PUT or DELETE a Reporter checks exact file bytes. After deletion
+the retained file must still be available. Verify the deleted revision
+has disappeared and that the previous latest revision is visible.
+
+The 124 independent readbacks contribute to their write verdicts only.
+`file_ok` checks the expected file, `ready_ok` checks the latest revision
+and `alternate_ok` requires every readback to match. Check `latest` before
+and after the manifest because CE excludes revisions still in processing.
+Keep two recipe revisions and two binary revisions on the newer recipe.
+Distinguish shared search across all references from revision-specific
+metadata. Check the v2 fallback to revision zero for v1 files. Both
+default revisions use the package creation timestamp in CE.
+
+Repeat 174 GET requests after restart. Compare file contents, available
+checksums, grant outcomes, revision order, timestamps, search results
+and URL maps. MD5 and SHA-1 are Conan wire fields. Fixtures include
+opaque tarballs and inert recipe text. No downloaded recipe runs.
+CE uses an asynchronous worker for conaninfo.txt. Wait for extraction
+before paired metadata comparisons. CE, transfer, Conan CLI, user-token
+endpoints, internal Workhorse authorization and instance routes remain open.
+
 ## PyPI simple indexes and wheels (W08)
 
 Use `--pypi` with `rest_local.py` and both `rest_tag_bindings.py` commands.
