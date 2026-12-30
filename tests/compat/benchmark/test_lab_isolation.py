@@ -388,6 +388,39 @@ class Isolation(Captures):
         (self.out / "plan.json").write_bytes((self.out / "plan.json").read_bytes()+b" ")
         self.audit()
 
+    def change_during_review(self, change):
+        preflight = isolation.preflight
+
+        def intervene(args, raw):
+            facts = preflight(args, raw)
+            if "db_swap/results.json" not in raw:
+                change()
+            return facts
+
+        with patch.object(isolation, "preflight", side_effect=intervene):
+            self.audit()
+
+    def test_first_workload_must_still_match_its_receipt_after_review(self):
+        path = self.out / "db_swap/results.json"
+        original = path.read_bytes()
+        self.change_during_review(lambda: path.write_bytes(original + b" "))
+        self.assertNotEqual(receipt(self.out), self.args_cli[self.hashes[0]])
+        path.write_bytes(original)
+        self.audit(0)
+
+    def test_replacing_second_creator_during_review_invalidates_identical_bytes(self):
+        path = self.roots[1] / "journal.jsonl.cid"
+        replacement = self.root / "replacement"
+        replacement.write_bytes(path.read_bytes())
+        self.change_during_review(lambda: replacement.replace(path))
+        self.assertEqual(receipt(self.roots[1]), self.args_cli[self.hashes[1]])
+        self.assertFalse(replacement.exists())
+
+    def test_interrupted_workload_directory_must_stay_empty_through_review(self):
+        unexpected = self.roots[2] / "db_swap/results.json"
+        self.change_during_review(lambda: unexpected.write_text("{}"))
+        self.assertTrue(unexpected.is_file())
+
     def test_unrelated_reports_or_mixed_revisions_cannot_be_rehashed_into_the_set(self):
         self.alter(1, "db_swap/results.json", lambda row: row.update(origin_label="2"*24))
         self.alter(0, "plan.json", lambda row: row.update(samples=4))

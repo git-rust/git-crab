@@ -141,7 +141,15 @@ symlinks, changed receipts, missing stop evidence and forced termination all
 prevent confirmation. A sequential port reuse also fails this strict comparison.
 Only interruption exits 130 and 143 with a scoped stop before readiness qualify.
 
-The receipt checks detect changes to the captured files between observations.
-A hash calculated later cannot establish their original state. A scoped stop
-does not certify volume reclamation, database isolation or unrelated host
-writes. The verifier assigns zero behavioral passes and cannot authorize resume.
+Stop all writers before verification. After regenerating the reports, the
+verifier reopens all three captures and checks their receipts, directory
+contents, ownership and links again. Each directory and file must keep
+the same path, device, inode and change time throughout these checks.
+Replacing the creator file with an identical copy during review yields
+exit 2 even when the receipt still matches. Changes after the final read
+can go undetected. A hash calculated later cannot establish the original
+state of the files.
+
+A scoped stop does not certify volume reclamation, database isolation or
+unrelated host writes. The verifier assigns zero behavioral passes and
+cannot authorize resume.
