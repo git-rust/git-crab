@@ -42,7 +42,8 @@ class Prepared(fixture.Laboratory):
         self.sources.side_effect = lambda args, env, facts: facts.update(self.sources_data)
         self.capacity = dict(available_memory=driver.MIN_MEMORY, free_scratch=driver.MIN_DISK,
                              memory_shortfall=0, scratch_shortfall=0)
-        self.engine_data = dict(free_docker=driver.MIN_DISK, docker_shortfall=0, image_id=lab.DIGEST)
+        self.engine_data = dict(free_docker=driver.MIN_DISK, docker_shortfall=0, image_id=lab.DIGEST,
+                                docker_engine=fixture.ENGINE.copy())
         driver.check_capacity.side_effect = lambda env, facts: facts.update(self.capacity)
         driver.check_engine.side_effect = lambda env, facts: facts.update(self.engine_data)
 
@@ -136,6 +137,15 @@ class LaunchTests(Prepared):
             self.args[index] = "3"*len(previous)
             self.blocked("launch_changed", self.root / field)
             self.args[index] = previous
+
+    def test_same_client_and_image_do_not_cover_a_different_engine(self):
+        self.args.extend(["--expect-launch", self.pin()])
+        engine = self.engine_data["docker_engine"]
+        for key, value in (("version", "27.3.2"), ("memory_bytes", driver.MIN_MEMORY + 1)):
+            with patch.dict(engine, {key: value}):
+                self.blocked("launch_changed", self.root / key)
+        with patch.dict(engine, memory_bytes=driver.MIN_MEMORY - 1):
+            self.blocked("launch_unverified", self.root / "insufficient")
 
     def test_dropping_the_build_receipt_changes_the_launch(self):
         self.args.extend(["--build-receipt", "9"*64])
@@ -260,6 +270,12 @@ class PinnedIsolation(Captures):
 
 
 class Isolation(Captures):
+    def test_engine_evidence_required_for_each_completed_and_interrupted_run(self):
+        for i in range(3):
+            self.alter(i, "preflight.json", lambda r: r["facts"].pop("docker_engine"))
+            self.alter(i, "preflight.json", lambda r: r["facts"]["docker_engine"].update(version="27.3.2"))
+            self.alter(i, "preflight.json", lambda r: r["facts"]["docker_engine"].update(os="windows"))
+
     def test_focused_plan_cannot_replace_full_even_when_no_cases_are_omitted(self):
         focused = driver.focus_plan(100, ["perf.success"])
         self.assertEqual(focused["omitted"], [])

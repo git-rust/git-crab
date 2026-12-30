@@ -23,6 +23,11 @@ from test_runtime_probe import receipt, worker_receipt
 
 CID = "b" * 64
 REV = "a" * 40
+ENGINE = dict(os="linux", arch="x86_64", version="27.3.1", memory_bytes=driver.MIN_MEMORY)
+
+
+def engine_reply(root="/private-storage", **changes):
+    return json.dumps(dict(root=root, engine=ENGINE | changes))
 
 
 def git_tools():
@@ -57,7 +62,9 @@ class Laboratory(unittest.TestCase):
         self.tools = self.enterContext(patch.object(driver, "git_clients", side_effect=lambda env: git_tools()))
         self.enterContext(patch.object(driver, "check_runtime", side_effect=lambda env, facts: facts.update(
             clients=dict(git="2.40", postgres="17.3", initdb="17.3", pg_dump="17.3", pg_isready="17.3", psql="17.3"))))
-        self.enterContext(patch.object(driver, "check_engine", return_value=None))
+        self.enterContext(patch.object(driver, "check_engine",
+                                       side_effect=lambda env, facts: facts.update(docker_engine=ENGINE)))
+        self.info = self.enterContext(patch.object(driver, "engine_info", return_value=("/private-storage", ENGINE)))
         self.enterContext(patch.object(driver, "sqlx_digest", return_value="e"*64))
         self.sources = self.enterContext(patch.object(driver, "check_sources",
                                          side_effect=lambda args, env, facts: facts.update(sqlx_sha256="e"*64)))
@@ -296,6 +303,17 @@ class Fixture(Laboratory):
         self.docker.assert_not_called()
         self.popen.assert_not_called()
         self.assertNotIn("private executable", (self.out/"preflight.json").read_text())
+
+    def test_changed_engine_or_unavailable_probe_after_stop_blocks_success(self):
+        self.info.side_effect = [("/private-storage", dict(ENGINE, version="27.3.2")), OSError("private")]
+        with patch.object(driver, "supervise", side_effect=self.child):
+            trials = (("docker_engine_changed", self.lab), ("docker_engine_unverified", lab.Lab()))
+            for reason, origin in trials:
+                self.lab = origin
+                code, status = self.cli(out=self.root / reason)
+                self.assertEqual((code, status["blockers"]), (2, [reason]))
+                self.assertEqual(status["container"], "stopped")
+                self.assertNotIn("private", str(status))
 
     def test_replaced_client_blocks_a_success_after_scoped_stop(self):
         after = git_tools()
@@ -836,9 +854,47 @@ class Preflight(unittest.TestCase):
             with self.subTest(tool=name), self.assertRaises(ValueError):
                 driver.verify_git_clients(tools, "2.40")
 
+    def test_engine_platform_version_and_total_memory_are_distinct_from_local_client(self):
+        for arch in ("amd64", "x86_64"):
+            facts = {}
+            self.probe.side_effect = [lab.DIGEST, engine_reply(arch=arch, version="27.3.1-0ubuntu1~22.04.1")]
+            with patch.object(Path, "is_socket", return_value=True), patch.object(
+                    driver.shutil, "disk_usage", return_value=SimpleNamespace(free=driver.MIN_DISK)) as disk:
+                self.assertIsNone(driver.check_engine({}, facts))
+            self.assertEqual(facts["docker_engine"], dict(ENGINE, arch=arch, version="27.3.1-0ubuntu1~22.04.1"))
+            self.assertEqual(self.probe.call_args.args[:4], ({}, "docker", "info", "--format"))
+            query = self.probe.call_args.args[-1]
+            for field in ("DockerRootDir", "OSType", "Architecture", "ServerVersion", "MemTotal"):
+                self.assertIn("{{json ." + field + "}}", query)
+            disk.assert_called_once_with("/private-storage")
+            self.assertNotIn("private-storage", str(facts))
+
+    def test_daemon_with_too_little_memory_blocks_even_on_a_large_worker(self):
+        facts = dict(available_memory=driver.MIN_MEMORY * 2)
+        self.probe.side_effect = [lab.DIGEST, engine_reply(memory_bytes=driver.MIN_MEMORY - 1)]
+        with patch.object(Path, "is_socket", return_value=True), patch.object(
+                driver.shutil, "disk_usage", side_effect=AssertionError):
+            self.assertEqual(driver.check_engine({}, facts), "docker_memory")
+        self.assertEqual(facts["docker_engine"]["memory_bytes"], driver.MIN_MEMORY - 1)
+        self.assertNotIn("free_docker", facts)
+
+    def test_unusable_engine_metadata_never_attests_capacity(self):
+        bad = [engine_reply(**changes) for changes in (
+            dict(arch="arm64"), dict(os="windows"), dict(version="server 27.3.1"),
+            dict(memory_bytes=True), dict(memory_bytes=float(driver.MIN_MEMORY)),
+            dict(memory_bytes=str(driver.MIN_MEMORY)), dict(unexpected="private"))]
+        bad.extend(["not JSON", '{"root":"/private-storage"}', '{"root":"a","root":"b","engine":{}}'])
+        for reply in bad:
+            self.probe.side_effect = [lab.DIGEST, reply]
+            facts = {}
+            with self.subTest(reply=reply), patch.object(Path, "is_socket", return_value=True), patch.object(
+                    driver.shutil, "disk_usage", side_effect=AssertionError):
+                self.assertEqual(driver.check_engine({}, facts), "docker_info_probe")
+            self.assertEqual(facts, dict(image_id=lab.DIGEST))
+
     def test_private_docker_root_does_not_hide_verified_image(self):
         facts = {}
-        self.probe.side_effect = [lab.DIGEST, "/private-storage"]
+        self.probe.side_effect = [lab.DIGEST, engine_reply()]
         with patch.object(Path, "is_socket", return_value=True), patch.object(
                 driver.shutil, "disk_usage", side_effect=PermissionError("private-storage")):
             self.assertEqual(driver.check_engine({}, facts), "docker_storage_permission")
@@ -848,7 +904,7 @@ class Preflight(unittest.TestCase):
 
     def test_missing_storage_and_engine_failure_never_attest_space(self):
         with patch.object(Path, "is_socket", return_value=True):
-            self.probe.side_effect = [lab.DIGEST, "/missing"]
+            self.probe.side_effect = [lab.DIGEST, engine_reply("/missing")]
             with patch.object(driver.shutil, "disk_usage", side_effect=FileNotFoundError):
                 self.assertEqual(driver.check_engine({}, {}), "docker_storage_unavailable")
             facts = {}
@@ -931,7 +987,7 @@ class Preflight(unittest.TestCase):
         with patch.object(Path, "is_socket", return_value=True):
             self.probe.return_value = "sha256:" + CID
             self.assertEqual(driver.check_engine({}, {}), "ce_image")
-            self.probe.side_effect = [lab.DIGEST, "/isolated-storage"]
+            self.probe.side_effect = [lab.DIGEST, engine_reply("/isolated-storage")]
             with patch.object(driver.shutil, "disk_usage", return_value=SimpleNamespace(free=0)):
                 self.assertEqual(driver.check_engine({}, {}), "docker_space")
         for call in self.probe.call_args_list:

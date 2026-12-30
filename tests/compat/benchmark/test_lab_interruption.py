@@ -66,6 +66,7 @@ def supervisor(mode, metadata, output):
         return supervise(target, env, timeout)
 
     with (patch.object(driver, "preflight", return_value=checks),
+          patch.object(driver, "engine_info", return_value=("/private-storage", checks["facts"]["docker_engine"])),
           patch.object(driver, "pg_clients", return_value=checks["facts"]["pg_clients"]),
           patch.object(driver, "git_clients", return_value=checks["facts"]["git_clients"]),
           patch.object(driver, "supervise", side_effect=launch)):

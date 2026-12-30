@@ -66,6 +66,20 @@ during the probe yield `capacity_probe`. The output omits cgroup paths.
 The measurement cannot reserve memory or detect limits outside the
 worker's visible hierarchy.
 
+After confirming the pinned image ID, preflight queries the local Docker
+Engine. The Engine must report Linux on `x86_64` or `amd64` with at least
+8 GiB of total memory. This check catches an undersized engine even
+when the worker has sufficient memory. It cannot measure free memory
+inside a container. The launch pin includes the exact server version,
+OS, architecture and total bytes under `facts.docker_engine`. The Docker
+CLI version remains in `facts.clients.docker`.
+
+The driver checks the Engine metadata again after the child exits.
+A change adds `docker_engine_changed` and a failed probe adds
+`docker_engine_unverified`. Either blocks success. These two observations
+cannot identify a daemon replacement with identical metadata or guarantee
+that resources remained available during the run.
+
 Use a clean checkout with the pinned `tools/ce` submodule and an unchanged GitLab FOSS checkout
 at `1d622aeef067af01274e9569ac3760c8c15c7e1d`. The FOSS checkout may be sparse with the
 REST schemas under `spec/fixtures/api/schemas`. Use only a trusted checkout,
@@ -392,7 +406,9 @@ missing-image message for the pinned reference, exit 1 and no image data.
 `docker_image_timeout` means inspection exceeded 30 seconds. Other failures,
 including ambiguous replies, give `docker_image_probe`. All three block
 launch before the Docker storage probe. Preflight never pulls images.
-`docker_info_probe` means the Docker metadata query failed.
+`docker_info_probe` means the Docker metadata query failed or reported
+invalid data or an unsupported platform. `docker_memory` means the Engine
+reported fewer than 8 GiB of total memory. Both stop the storage check.
 `docker_storage_permission` means the runner cannot obtain space statistics
 for the Docker data root. `docker_storage_unavailable` means the location
 could not otherwise be measured. Neither permits startup. These results omit
