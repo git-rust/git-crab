@@ -1,0 +1,67 @@
+name: E8 schema checks
+
+on:
+  pull_request:
+    paths:
+      - .github/actions/server-cache/action.yml
+      - .github/workflows/e8-schema.yml
+      - Cargo.lock
+      - Cargo.toml
+      - rust-toolchain.toml
+      - 'migrations/**'
+      - 'src/import/**'
+      - 'src/import*.rs'
+      - src/main.rs
+      - src/schema.rs
+      - 'tools/e8/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e8-schema-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  schema:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/server-cache
+        with:
+          graph: integration
+      - name: Build the checkout's server
+        run: cargo build --locked --bin forge-server --jobs 2
+      - name: Prepare PostgreSQL 17 tools
+        run: |
+          docker build --tag gitcrab-e8-schema - <<'DOCKERFILE'
+          FROM postgres:17-trixie
+          RUN apt-get update -qq \
+              && apt-get install -y --no-install-recommends curl git jq python3 \
+              && rm -rf /var/lib/apt/lists/*
+          USER postgres
+          DOCKERFILE
+      - name: Run E8 checks on disposable fixtures
+        shell: bash
+        run: |
+          revision=$(git rev-parse HEAD)
+          docker run --rm --interactive --network none \
+            --mount "type=bind,src=$GITHUB_WORKSPACE,dst=/src,readonly" --workdir /src \
+            --env "E8_FORGE_SHA=$revision" --env FORGE_BIN=/src/target/debug/forge-server \
+            --env GIT_CONFIG_COUNT=1 --env GIT_CONFIG_KEY_0=safe.directory --env GIT_CONFIG_VALUE_0=/src \
+            --entrypoint bash gitcrab-e8-schema -seuo pipefail <<'BASH'
+          postgres --version | grep -E '^postgres \(PostgreSQL\) 17\.'
+          bash tools/e8/paired.sh --check-candidate
+          bash tools/e8/test-paired-schema.sh
+          bash tools/e8/test-schema.sh
+          bash tools/e8/test-late-identity.sh
+          bash tools/e8/test-reverse-identities.sh
+          BASH

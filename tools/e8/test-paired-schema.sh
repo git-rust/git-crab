@@ -15,7 +15,7 @@ echo 'exit 42' > tools/e8/require-ce.sh
 
 # 312 through 314 have no SQLx files. The next unsupported migration adds daily fetch counts.
 source tools/e8/reverse/schema.sh
-for version in 312 313 314 321 {383..386} {388..395}; do
+for version in 312 313 314 321 {383..386} {388..394} 396; do
     if check_schema_version "$version" 2>error; then exit 1; fi
     grep -Fxq "Unsupported SQLx migration $version" error
     grep -Fq '284-311 or 315-320' error
@@ -43,6 +43,18 @@ grep -Fxq 'Expected 285 migrations through 311, found 284.' error
 if check_schema_version '' 2>error; then exit 1; fi
 grep -Fxq 'No valid SQLx migration version found.' error
 
+# Model a restored ledger that agrees with the checkout even after a substitution.
+check_pinned_history() (
+    local version=$1 count=$2 file=$3
+    source_sql() {
+        LC_ALL=C sha384sum migrations/*.sql | awk -F '[ /]+' '{print $3+0, $1}'
+    }
+    [[ $(check_sqlx_history migrations "$version") -eq $count ]]
+    printf '\n' >>"$file"
+    if check_sqlx_history migrations "$version" 2>error; then exit 1; fi
+    grep -Fxq "Unexpected SQLx $version checksums" error
+)
+
 # Use tree IDs for candidate histories and a separate commit for the driver.
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR
 git init -q --object-format=sha1
@@ -53,7 +65,7 @@ done
 git add migrations
 pinned=$(git write-tree)
 check_candidate_schema "$pinned" --require-local
-printf '\n' >>migrations/0387_project_shared_runners.sql
+check_pinned_history 387 336 migrations/0387_project_shared_runners.sql
 git add migrations
 if check_candidate_schema "$(git write-tree)" --require-local 2>error; then exit 1; fi
 grep -Fxq 'Unexpected SQLx 387 migration tree' error
@@ -99,6 +111,17 @@ git restore --source="$pinned" --staged --worktree -- migrations
 cp "$driver"/../../migrations/*.sql migrations/
 git add migrations
 current=$(git write-tree)
+check_candidate_schema "$current" --require-local
+check_pinned_history 395 343 migrations/0395_ci_job_retry_remaining.sql
+git add migrations
+altered=$(git write-tree)
+if check_candidate_schema "$altered" --require-local 2>error; then exit 1; fi
+grep -Fxq 'Unexpected SQLx 395 migration tree' error
+git restore --source="$current" --staged --worktree -- migrations
+touch migrations/0396_future.sql
+git add migrations
+future=$(git write-tree)
+git restore --source="$current" --staged --worktree -- migrations
 git -c user.name=Fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -qm driver
 saved=$E8_LAB/a/results/input.json
 
@@ -120,14 +143,15 @@ record_server() {
     jq -n --arg driver "$(git rev-parse HEAD)" --arg revision "$1" --arg digest "$2" \
         '{environment:{driver_revision:$driver,forge:{revision:$revision,sha256:$digest}}}' > "$saved"
 }
-record_server "$older" "$digest"
-
 for mode in '' --from-checkpoint; do
     args=()
     if [[ -n $mode ]]; then args+=("$mode"); fi
-    status=0
-    E8_FORGE_SHA=$older bash "$driver/paired.sh" "${args[@]}" || status=$?
-    [[ $status == 42 ]]
+    for revision in "$older" "$pinned" "$current"; do
+        record_server "$revision" "$digest"
+        status=0
+        E8_FORGE_SHA=$revision bash "$driver/paired.sh" "${args[@]}" || status=$?
+        [[ $status == 42 ]]
+    done
     status=0
     E8_FORGE_SHA=$sparse bash "$driver/paired.sh" "${args[@]}" 2>error || status=$?
     [[ $status == 1 ]]
@@ -140,17 +164,24 @@ for mode in '' --from-checkpoint; do
         exit 1
     fi
     status=0
-    E8_FORGE_SHA=$current bash "$driver/paired.sh" "${args[@]}" 2>error || status=$?
+    E8_FORGE_SHA=$altered bash "$driver/paired.sh" "${args[@]}" 2>error || status=$?
     [[ $status == 1 ]]
-    grep -Fxq 'Unsupported SQLx migration 395' error
+    grep -Fxq 'Unexpected SQLx 395 migration tree' error
+    status=0
+    E8_FORGE_SHA=$future bash "$driver/paired.sh" "${args[@]}" 2>error || status=$?
+    [[ $status == 1 ]]
+    grep -Fxq 'Unsupported SQLx migration 396' error
 done
 status=0
 E8_FORGE_SHA=0000000000000000000000000000000000000000 bash "$driver/paired.sh" 2>error || status=$?
 [[ $status == 42 ]]
 grep -q 'Schema check deferred' error
 
+for revision in "$older" "$pinned" "$current"; do
+    E8_FORGE_SHA=$revision bash "$driver/paired.sh" --check-candidate
+done
 export E8_FORGE_SHA=$older
-bash "$driver/paired.sh" --check-candidate
+record_server "$older" "$digest"
 cat > tools/e8/capacity_sample.py <<'PYTHON'
 import sys
 assert sys.argv[1:] == ['--check-host']
@@ -200,7 +231,10 @@ grep -Fq 'server build' error
 cp original-server "$FORGE_BIN"
 E8_FORGE_SHA=$sparse reject_candidate
 E8_FORGE_SHA=$newer reject_candidate
-E8_FORGE_SHA=$current reject_candidate
+E8_FORGE_SHA=$altered reject_candidate
+grep -Fxq 'Unexpected SQLx 395 migration tree' error
+E8_FORGE_SHA=$future reject_candidate
+grep -Fxq 'Unsupported SQLx migration 396' error
 E8_FORGE_SHA=0000000000000000000000000000000000000000 reject_candidate
 grep -Fq 'Candidate migrations unavailable locally. Fetch the server revision' error
 

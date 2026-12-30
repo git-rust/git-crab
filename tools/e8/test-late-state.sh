@@ -1,8 +1,8 @@
 # shellcheck shell=bash
-# Sourced by test-schema.sh in the isolated database migrated through 387.
+# Sourced by test-schema.sh for the isolated 387 and 395 databases.
 set -euo pipefail
 [[ ${BASH_SOURCE[0]} != "$0" ]] || exit 2
-[[ $PGDATABASE == late_state && $(source_sql -c 'SHOW data_directory') == "${root:?}/db" ]]
+[[ ( $PGDATABASE == late_state || $PGDATABASE == current_state ) && $(source_sql -c 'SHOW data_directory') == "${root:?}/db" ]]
 source_sql <<'SQL'
 INSERT INTO accounts(username,token_digest) VALUES ('reader',sha256(gen_random_uuid()::text::bytea));
 INSERT INTO projects(id,owner,name,ready) VALUES (gen_random_uuid(),'tester','e7aabbccdd-git',true);
@@ -34,6 +34,23 @@ INSERT INTO ci_pipelines(iid,project_id,sha,branch,actor,status,source,checkout_
 SELECT 1,id,repeat('c',40),'main','tester','success','api',gen_random_uuid()
 FROM projects WHERE name='e7aabbccdd-ci';
 SQL
+export CHECKPOINT=$root
+export E7_LABEL=e7aabbccdd
+journal=$(source_sql -c 'SELECT request_data FROM project_webhook_events' | jq -ceS . | sha256sum)
+source_sql -v journal="${journal%% *}" >"$root/forge-deliveries.json" <<'SQL'
+SELECT json_agg(json_build_object('object_kind',object_kind,'object_id',object_id,'source_id',source_id,
+    'project_id',p.api_id,'payload_sha256',encode(payload_sha256,'hex'),
+    'journal_sha256',CASE WHEN queue_id=1 THEN :'journal' END,
+    'commit_sha',CASE WHEN queue_id=2 THEN repeat('c',40) END) ORDER BY queue_id)
+FROM delivery_effects JOIN projects p ON p.name=CASE WHEN queue_id=2 THEN 'e7aabbccdd-ci' ELSE 'e7aabbccdd-git' END;
+SQL
+git_id=$(source_sql -c "SELECT id FROM projects WHERE name='e7aabbccdd-git'")
+wiki_head=$(source_sql -c 'SELECT sha FROM wiki_commits')
+if [[ $PGDATABASE == current_state ]]; then
+    source tools/e8/test-current-state.sh
+    return
+fi
+
 # Check both catalog and data on a restored copy of the real migrated fixture.
 source_sql -d template1 -c 'CREATE DATABASE late_copy TEMPLATE template0'
 pg_dump --no-owner --no-acl -d late_state | source_sql -d late_copy >/dev/null
@@ -50,19 +67,8 @@ for bad_index in 'DROP INDEX pending_removals_due' \
     fi
     grep -Eq 'Missing or changed index|Wrong predicate for' "$root/error"
 done
-export CHECKPOINT=$root
-export E7_LABEL=e7aabbccdd
-journal=$(source_sql -c 'SELECT request_data FROM project_webhook_events' | jq -ceS . | sha256sum)
-source_sql -v journal="${journal%% *}" >"$root/forge-deliveries.json" <<'SQL'
-SELECT json_agg(json_build_object('object_kind',object_kind,'object_id',object_id,'source_id',source_id,
-    'project_id',p.api_id,'payload_sha256',encode(payload_sha256,'hex'),
-    'journal_sha256',CASE WHEN queue_id=1 THEN :'journal' END,
-    'commit_sha',CASE WHEN queue_id=2 THEN repeat('c',40) END) ORDER BY queue_id)
-FROM delivery_effects JOIN projects p ON p.name=CASE WHEN queue_id=2 THEN 'e7aabbccdd-ci' ELSE 'e7aabbccdd-git' END;
-SQL
-git_id=$(source_sql -c "SELECT id FROM projects WHERE name='e7aabbccdd-git'")
-wiki_head=$(source_sql -c 'SELECT sha FROM wiki_commits')
 [[ $(check_schema migrations 387 "$git_id" "$wiki_head") == 336 ]]
+source_sql -f tools/e8/reverse-ci.sql | jq -e '.pipelines==1 and .jobs==0' >/dev/null
 
 deny_late() {
     local expected=$1 change=$2 restore=$3
