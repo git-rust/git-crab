@@ -507,6 +507,17 @@ Write a different issue and branch in the restored installation. Restart
 it, then reopen the original separately. Each owner must see only its own
 branch and the expected issue title, even if both databases allocated the
 same issue IID. Recheck unaffected shards and the checkpoint bytes.
+
+Each copy keeps its own marker alongside the original issues. Validate
+the new issue against the owner's POST and its request time window. At
+all six phases, including both restarts, the owner reads every issue
+page through the first empty page and checks each detail against the
+creation response. Verify ID, IID, project, author, title, open state,
+creation and update times. A change to an older issue's update time
+blocks the run even when the marker and Git history still match.
+These live checks precede any optional Git writes in that phase. Offline
+replay cannot repeat the issue reads or recover individual timestamps.
+
 The private version 6 report binds six access observations to the two
 cluster identities. Its `source_isolation` record contains the two
 checks of the stopped source. It stores no credentials, account IDs or

@@ -332,18 +332,22 @@ class Tenant:
                 and row["author"]["id"] == self.ids["users"]["owner"], "wrong issue")
         return row["iid"], parse_time(row.get("created_at")), parse_time(row.get("updated_at"), "update")
 
+    def create_issue(self, index, seen):
+        title = self.graph["issues"][index]
+        data = self.request("owner", "POST", self.project+"/issues", {"title": title}, status=201)
+        self.assign("issues", index, data)
+        iid, created, updated = self.issue_record(index, data)
+        require(iid not in seen, "repeated issue IID")
+        earliest, latest = self.creation_window()
+        require(earliest <= created <= latest, "clock outside issue creation window")
+        require(created <= updated <= latest, "issue update time outside creation window")
+        seen.add(iid)
+        self.issue_records[index] = iid, created, updated
+
     def issues(self):
         seen = set()
-        for index, title in enumerate(self.graph["issues"]):
-            data = self.request("owner", "POST", self.project+"/issues", {"title": title}, status=201)
-            self.assign("issues", index, data)
-            iid, created, updated = self.issue_record(index, data)
-            require(iid not in seen, "repeated issue IID")
-            earliest, latest = self.creation_window()
-            require(earliest <= created <= latest, "clock outside issue creation window")
-            require(created <= updated <= latest, "issue update time outside creation window")
-            seen.add(iid)
-            self.issue_records[index] = iid, created, updated
+        for index in range(len(self.graph["issues"])):
+            self.create_issue(index, seen)
 
     def issue_readback(self):
         remaining = {ident: index for index, ident in self.ids["issues"].items()}
