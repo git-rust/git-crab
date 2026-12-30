@@ -25,7 +25,7 @@ def capture(source, interrupted, identities):
             stat = path.lstat()
             key = stat.st_dev, stat.st_ino
             ledger.require(stat.st_uid == os.getuid() and key not in identities, "unowned or shared evidence")
-            identities.add(key)
+            identities[key] = (path, stat.st_ctime_ns)
             if path == folder:
                 ledger.require(not stat.st_mode & 0o077, "non-private evidence")
             else:
@@ -84,9 +84,11 @@ def check(args):
     ledger.hexadecimal(args.candidate, 40)
     ledger.hexadecimal(args.binary_sha256)
     ledger.require(args.samples >= 4 and args.samples % 4 == 0, "invalid samples")
-    identities, labels, cids, ports, metadata, runtimes = (set() for _ in range(6))
+    sources = ((args.first, False), (args.second, False), (args.interrupted, True))
+    identities = {}
+    labels, cids, ports, metadata, runtimes = (set() for _ in range(5))
     runs, worker_digests, clusters, repositories = [], [], set(), set()
-    for source, interrupted in ((args.first, False), (args.second, False), (args.interrupted, True)):
+    for source, interrupted in sources:
         raw = capture(source, interrupted, identities)
         facts = preflight(args, raw)
         metadata.add(ledger.digest(ledger.encode(facts)))
@@ -114,6 +116,11 @@ def check(args):
                        "inconsistent shutdown")
     ledger.require(len(labels) == len(cids) == 3 and len(ports) == 6, "reused CE identity")
     ledger.require(len(metadata) == len(runtimes) == 1, "different environments")
+    # A receipt pins bytes but cannot distinguish an identical copy swapped in during review.
+    confirmed = {}
+    for source, interrupted in sources:
+        capture(source, interrupted, confirmed)
+    ledger.require(confirmed == identities, "capture replaced during review")
     report = dict(kind="lab_isolation", candidate=args.candidate, samples=args.samples, behavioral_passes=0,
                   completed=runs, interrupted=interruption, preflight_sha256=metadata.pop(),
                   runtime_sha256=runtimes.pop(), worker_samples_sha256=worker_digests,

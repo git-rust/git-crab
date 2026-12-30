@@ -699,7 +699,7 @@ compat.benchmark.lab_isolation	tests/compat/benchmark/lab_isolation.py	manual	1	
 compat.benchmark.lab_build	tests/compat/benchmark/lab_build.py	manual	1	database-exchange	files	python	-	--help
 compat.benchmark.test_lab_checkpoints	tests/compat/benchmark/test_lab_checkpoints.py	pr	14	database-exchange	fixture	python	-	-
 compat.benchmark.test_lab_interruption	tests/compat/benchmark/test_lab_interruption.py	pr	4	database-exchange	fixture	python	-	-
-compat.benchmark.test_lab_isolation	tests/compat/benchmark/test_lab_isolation.py	pr	39	database-exchange	fixture	python	-	-
+compat.benchmark.test_lab_isolation	tests/compat/benchmark/test_lab_isolation.py	pr	42	database-exchange	fixture	python	-	-
 compat.benchmark.test_lab_build	tests/compat/benchmark/test_lab_build.py	pr	10	database-exchange	fixture	python	-	-
 compat.benchmark.seed	tests/compat/benchmark/seed.py	manual	1	database-exchange	files	python	-	--help
 compat.benchmark.test_seed	tests/compat/benchmark/test_seed.py	pr	11	database-exchange	fixture	python	-	-
