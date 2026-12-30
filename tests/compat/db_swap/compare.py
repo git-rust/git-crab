@@ -142,17 +142,50 @@ def _observation(name, case):
     return summary, normalize(payload, "")
 
 
+def copy_error(label, witness):
+    """Check the database origin and the cold Git copy before crediting replay."""
+    if not isinstance(witness, dict) or not witness:
+        return "Missing or malformed copy witness"
+    if witness.get("git_contents_equal") is not True:
+        return "Git copy not confirmed by git_contents_equal"
+    for field in ("git_head_files", "tables", "projects", "issues", "merge_requests"):
+        value = witness.get(field)
+        if type(value) is not int or value <= 0:
+            return f"Expected positive integer {field} in copy witness"
+
+    from_ce = label == "B"
+    id_type, has_ledger = ("bigint", False) if from_ce else ("uuid", True)
+    if witness.get("project_id_type") != id_type:
+        return f"Expected project_id_type {id_type} in copy witness"
+    if witness.get("sqlx_table_before") is not has_ledger:
+        return "Wrong or missing sqlx_table_before for copy origin"
+    foreign = "source_postgres" if from_ce else "sqlx_table_after"
+    if foreign in witness:
+        return f"Unexpected {foreign} for copy origin"
+    if from_ce and type(witness.get("sqlx_table_after")) is not bool:
+        return "Expected boolean sqlx_table_after in copy witness"
+    versions = ("postgres",) if from_ce else ("postgres", "source_postgres")
+    for field in versions:
+        version = witness.get(field)
+        if not isinstance(version, str) or not re.fullmatch(r"[1-9][0-9]{4,5}", version):
+            return f"Expected PostgreSQL version string in {field}"
+    return None
+
+
 def _pair(phase, runs, expected, differences):
     left, right = PAIRS[phase]
     a, b = runs.get(left, {}), runs.get(right, {})
     counts = dict(passed=0, failed=0, skipped=0, missing=0, blocked=0)
     cases = {}
-    ready = a.get("started") is True and b.get("started") is True
+    eligible = {label for label, run in ((left, a), (right, b))
+                if run.get("started") is True
+                and (phase != "replay" or not copy_error(label, run.get("witness")))}
+    ready = len(eligible) == 2
     for name in sorted(set(expected) | a.get("cases", {}).keys() | b.get("cases", {}).keys()):
         record = {}
         values = []
         for label, run in ((left, a), (right, b)):
-            if run.get("started") is True:
+            if label in eligible:
                 record[label], value = _observation(name, run.get("cases", {}).get(name))
                 values.append(value)
             else:
@@ -210,10 +243,11 @@ def _run(run, phase):
         errors.append(f"Expected {phase} evidence")
     if metrics and (metrics.get("samples", 0) <= 0 or metrics.get("failures", 0)):
         errors.append("Incomplete or failed performance samples")
+    witness = run.get("witness")
     # Copy checks and isolated database probes can precede application startup.
     # They never count as completed workload assertions.
     return {"startup": startup, "counts": counts, "metrics": metrics, "errors": errors,
-            "witness": normalize(run.get("witness") or {}, ""),
+            "witness": normalize(witness, "") if isinstance(witness, dict) else {},
             "mr_preparation": _preparation(run),
             "upstream_checks": sum("upstream_schema" in c for c in run.get("cases", {}).values()),
             "probes": {op: [_clean(message) for message in messages]
@@ -378,7 +412,10 @@ def _markdown(result):
         yield f"\n### {phase.capitalize()}\n"
         if not pair["ready"]:
             unavailable = [label for label in (left, right) if result["runs"][label]["startup"] != "started"]
-            yield f"Comparison blocked by unavailable targets ({', '.join(unavailable)}).\n"
+            if unavailable:
+                yield f"Comparison blocked by unavailable targets ({', '.join(unavailable)}).\n"
+            else:
+                yield "Comparison blocked by unverified copies. See Errors.\n"
         if not pair["cases"]:
             yield "No paired cases recorded."
             continue
@@ -419,6 +456,9 @@ def report(data, outdir):
     differences = []
     raw = data["runs"]
     runs = {label: _run(raw.get(label, {}), phase) for phase, labels in PAIRS.items() for label in labels}
+    for label in PAIRS["replay"]:
+        if runs[label]["startup"] == "started" and (reason := copy_error(label, raw[label].get("witness"))):
+            runs[label]["errors"].append(reason)
     if runs["C"]["startup"] == "started" and not active_record_confirmed(raw["C"]):
         runs["C"]["errors"].append("ActiveRecord read and write probes must both complete")
     pairs = {phase: _pair(phase, raw, data.get("expected", {}).get(phase, []), differences)

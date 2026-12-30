@@ -1,7 +1,10 @@
 """Orchestration and safety checks. No Docker daemon or network required."""
+import copy
 import hashlib
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -11,8 +14,10 @@ import client
 import compare
 import exchange
 import lab
+import regression
 import scope
 import upstream
+from test_compare import copy_witness
 
 
 class ContractScope(unittest.TestCase):
@@ -20,6 +25,8 @@ class ContractScope(unittest.TestCase):
         plan = scope.read(scope.HERE / "cases.json")
         self.runs = {name: {"phase": phase, "started": phase == "seed", "cases": {}}
                      for phase, targets in compare.PAIRS.items() for name in targets}
+        for label in compare.PAIRS["replay"]:
+            self.runs[label]["witness"] = copy_witness(label)
         self.runs["C"]["probes"] = {"read": ["transaction completed"], "write": ["transaction completed"]}
         self.data = {"ce": lab.PIN, "image": lab.IMAGE, "version": "19.6.2", "source_dirty": False, "schemas": "offline",
                      "gitcrab": "a" * 40, "binary_sha256": "b" * 64, "expected": plan, "runs": self.runs}
@@ -293,17 +300,110 @@ class Orchestration(unittest.TestCase):
 
 
 class Regression(unittest.TestCase):
-    def test_incomplete_or_slower_cannot_pass(self):
-        import copy
-        import regression
+    def summary(self, mismatch=False):
+        runs = {target: dict(started=True, cases={"a": {"kind": "check", "ok": True}},
+                             metrics=dict(samples=100, failures=0, scope="PSS",
+                                          **dict.fromkeys(regression.MEASURES, 5)))
+                for target in compare.TARGETS}
+        for target in compare.PAIRS["replay"]:
+            runs[target]["witness"] = copy_witness(target)
+        runs["C"]["probes"] = {"read": ["transaction completed"], "write": ["transaction completed"]}
+        if mismatch:
+            runs["rust"]["cases"]["a"]["body"] = "changed"
+        data = dict(ce=lab.PIN, image=lab.IMAGE, schemas="full", version="19.6.2", runs=runs,
+                    gitcrab="a"*40, binary_sha256="b"*64, source_dirty=False)
+        with tempfile.TemporaryDirectory() as tmp:
+            return compare.report(data, tmp)
 
-        complete = dict(ce=lab.PIN, image=lab.IMAGE, schemas="full", gitcrab="revision", version="19.6.2",
-                        passed=True, differences=[],
-                        pairs={k: {"ready": True, "cases": {"a": {"result": "passed"}}} for k in compare.PAIRS},
-                        runs={target: {"metrics": dict(samples=100, failures=0, scope="PSS",
-                                                      **dict.fromkeys(regression.MEASURES, 5))}
-                              for target in compare.TARGETS})
-        complete["runs"]["C"]["probes"] = {"read": ["transaction completed"], "write": ["transaction completed"]}
+    def test_failed_candidate_is_comparable_but_not_verified(self):
+        complete = self.summary()
+        after = copy.deepcopy(complete)
+        after["pairs"]["seed"]["cases"]["a"]["result"] = "failed"
+        report = regression.compare_runs(complete, after)
+        self.assertTrue(report["phases"]["seed"]["comparable"])
+        self.assertEqual(report["phases"]["seed"]["changes"], {"a": ["passed", "failed"]})
+        self.assertFalse(report["verified"])
+
+    def test_inconsistent_candidate_evidence_cannot_pass(self):
+        complete = self.summary()
+        for path, value in (
+            ("passed", "false"), ("passed", 1), ("passed", None),
+            ("differences", None), ("differences", [{"phase": "seed", "case": "a", "path": "/body"}]),
+            ("totals", None), ("totals.failed", 1), ("totals.passed", 1), ("totals.startup_failed", False),
+            ("pairs.seed.passed", 1), ("pairs.seed.ready", "false"), ("pairs.seed.counts.passed", True),
+            ("pairs.seed.counts.missing", None), ("pairs.seed.cases.a.ce.result", "failed"),
+            ("pairs.seed.cases.a.differences", 1), ("pairs.replay.cases.a.C", None),
+            ("pairs.replay.cases.a.B.schema_errors", ["synthetic"]),
+            ("runs.B.errors", ["synthetic"]), ("runs.C.errors", None), ("runs.B.startup", "startup failed"),
+            ("runs.rust.counts.failed", 1), ("runs.ce.counts.passed", 1.0),
+        ):
+            with self.subTest(path=path, value=value):
+                after = copy.deepcopy(complete)
+                *keys, field = path.split(".")
+                row = after
+                for key in keys:
+                    row = row[key]
+                if value is None:
+                    del row[field]
+                else:
+                    row[field] = value
+                self.assertFalse(regression.compare_runs(complete, after)["verified"])
+
+    def test_saved_copy_evidence_is_required_on_both_sides(self):
+        complete = self.summary()
+        for target, peer in (("B", "C"), ("C", "B")):
+            for mode in ("missing", "null", "failed", "incomplete", "null run", "wrong direction"):
+                damaged = copy.deepcopy(complete)
+                run = damaged["runs"][target]
+                if mode == "missing":
+                    del run["witness"]
+                elif mode == "null":
+                    run["witness"] = None
+                elif mode == "failed":
+                    run["witness"]["git_contents_equal"] = False
+                elif mode == "incomplete":
+                    run["witness"]["project_id_type"] = None
+                elif mode == "null run":
+                    damaged["runs"][target] = None
+                else:
+                    run["witness"] = copy_witness(peer)
+                for before, after in ((damaged, complete), (complete, damaged)):
+                    with self.subTest(target=target, mode=mode, baseline=before is damaged):
+                        report = regression.compare_runs(before, after)
+                        self.assertFalse(report["verified"])
+                        self.assertFalse(report["phases"]["replay"]["comparable"])
+                        self.assertIsNone(report["metrics"][target])
+                        self.assertIsNotNone(report["metrics"][peer])
+                        self.assertTrue(report["phases"]["seed"]["comparable"])
+
+    def test_require_clean_source_on_both_sides(self):
+        complete = self.summary()
+        for value in (True, "false", 0, None):
+            with self.subTest(source_dirty=value):
+                other = {**complete, "source_dirty": value}
+                self.assertFalse(regression.compare_runs(complete, other)["verified"])
+                self.assertFalse(regression.compare_runs(other, complete)["verified"])
+
+    def test_cli_accepts_a_fixed_baseline_and_rejects_a_stale_pass(self):
+        fixed, failed = self.summary(), self.summary(mismatch=True)
+        self.assertFalse(failed["passed"])
+        with tempfile.TemporaryDirectory() as tmp:
+            before, after = Path(tmp)/"before", Path(tmp)/"after"
+            before.mkdir()
+            after.mkdir()
+            for old, new, code in ((failed, fixed, 0), (fixed, {**failed, "passed": True}, 1)):
+                (before/"diff.json").write_text(json.dumps(old))
+                (after/"diff.json").write_text(json.dumps(new))
+                result = subprocess.run([sys.executable, "-B", regression.__file__, before, after],
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, code, result.stderr)
+                report = json.loads(result.stdout)
+                self.assertIs(report["verified"], code == 0)
+                paths = "removed" if code == 0 else "added"
+                self.assertEqual(report["phases"]["seed"][paths], [["a", "/body"]])
+
+    def test_incomplete_or_slower_cannot_pass(self):
+        complete = self.summary()
         self.assertTrue(regression.compare_runs(complete, complete)["verified"])
         # Older summaries could set passed despite an incomplete or failed Phase C diagnostic.
         for probes in (None, {"read": ["transaction completed"], "write": ["probe error"]},
