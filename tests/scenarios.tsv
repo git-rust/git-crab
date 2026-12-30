@@ -442,6 +442,8 @@ compat.benchmark.rest_trigger_jobs	tests/compat/benchmark/rest_trigger_jobs.py	h
 compat.benchmark.test_rest_trigger_jobs	tests/compat/benchmark/test_rest_trigger_jobs.py	pr	15	benchmark-rest	fixture	git,python	-	-
 compat.benchmark.rest_badges	tests/compat/benchmark/rest_badges.py	helper	0	benchmark-rest	fixture	python	compat.benchmark.test_rest_badges	-
 compat.benchmark.test_rest_badges	tests/compat/benchmark/test_rest_badges.py	pr	12	benchmark-rest	fixture	python	-	-
+compat.benchmark.rest_group_members	tests/compat/benchmark/rest_group_members.py	helper	0	benchmark-rest	fixture	python	compat.benchmark.test_rest_group_members	-
+compat.benchmark.test_rest_group_members	tests/compat/benchmark/test_rest_group_members.py	pr	16	benchmark-rest	fixture	python	-	-
 compat.benchmark.rest_hierarchy_fixture	tests/compat/benchmark/rest_hierarchy_fixture.py	helper	0	benchmark-rest	fixture	python	compat.benchmark.test_rest_hierarchy	-
 compat.benchmark.rest_hierarchy	tests/compat/benchmark/rest_hierarchy.py	helper	0	benchmark-rest	fixture	python	compat.benchmark.test_rest_hierarchy	-
 compat.benchmark.test_rest_hierarchy	tests/compat/benchmark/test_rest_hierarchy.py	pr	19	benchmark-rest	fixture	python	-	-

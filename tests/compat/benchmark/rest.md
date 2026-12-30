@@ -434,6 +434,50 @@ entities, finder and pagination code and request specs. Page zero assumes
 removes both trees with the disposable database. All six paired legs still
 require an isolated CE run.
 
+## Direct and inherited group members (W02)
+
+Pass `--group-members` to `rest_local.py` and both `rest_tag_bindings.py`
+commands above. Run the offline controls with
+`python3 -B scripts/compat.py run compat.benchmark.test_rest_group_members --timeout 120`.
+
+The [membership plan](rest_group_members.py) creates a private parent,
+a private subgroup and a private project under that subgroup. The Owner
+gives one user Reporter access on the parent and Maintainer access on
+the child. A second user starts as a Developer on the child alone.
+The Owner attempts a past expiry and a downgrade below the inherited
+level, then promotes the Developer to Maintainer through 2099-12-31.
+Deleting the first user's direct grant must leave Reporter access
+through the parent. Retry the deletion once and try to edit the
+inherited grant. Both must return 404. The Reporter, authenticated
+outsider and anonymous caller also try to change the remaining grant.
+
+The four route IDs cover GET on direct and effective member details and
+PUT and DELETE on direct members. The 64 initial requests include 12
+write attempts. Repeat the final 46 GETs on a new process and fresh
+connections, using numeric group IDs and encoded paths. Check the user,
+grant creation time, expiry and effective access level, plus creator
+identity and the Owner's two-factor field. Cross-check direct and
+effective group lists and child project access before the writes and
+around both read batches. These checks add no route votes. Only stable
+readbacks with the expected grants and recognized response shapes can
+enter a proposal. Raw responses stay in memory and teardown removes the
+fixture. The 18 proposed cases still require all six paired legs.
+
+The pinned CE `lib/api/members.rb:99-132,188-229` distinguishes direct
+finds from the highest effective grant. The group creator service sets
+`created_by` in `app/services/members/creator_service.rb:254-259`.
+`lib/api/entities/member.rb:6-24` and
+`spec/requests/api/members_spec.rb:577-613,1253-1281` anchor inherited
+reads, visibility, owner-only fields and expiry behavior. The missing
+member PUT spec's title says 409, but its assertion expects 404.
+The child-only member's parent lookup expects 403 on the effective route.
+The direct route uses the same authorization check. Keep a direct 404
+with the missing-group message visible as both a status and a body
+difference. Missing creator and two-factor fields and differing error
+envelopes also remain differences. The offline stale-level control changes
+one Reporter's effective read after restart, checks the exact role and
+phase in the route gaps, and rejects it even if both reads are stale.
+
 ## Group and project badges
 
 Use the same private binary, FOSS 19.6.2 and F01 inputs as for group uploads.

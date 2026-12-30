@@ -16,6 +16,7 @@ import rest_badges as badges
 import rest_labels as labels
 import rest_milestones as milestones
 import rest_boards as boards
+import rest_group_members as group_members
 import rest_hierarchy as hierarchy
 import rest_integrations as integrations
 import rest_variables as variables
@@ -100,6 +101,7 @@ SNIPPETS = "42cddd3041ea166af40b443c9d43826bb198f11472754a57f03cf816874ae917"
 VARIABLES = "2bd13488f8cb95731058349de390b2ac6429f1b5b8d7124b2935876197e0eed6"
 INTEGRATIONS = "9c176ff1301a35befcee3b564f6ccad6a212fa745b4661c2387018295e320918"
 SCHEDULES = "d5de072ede127fa517c3de9c22ec9f8d7c1e1de6ce6ac2284e7b9962581a1324"
+GROUP_MEMBERS = "9fdb07dbb186b1f0bbbd119b5c6b9d180bde9e062132fa0fa12582fc36a7198e"
 HIERARCHY = "36bc0d8cd221025c71c949493c161cefe5191d561b0800a9aeeedbd1f65d06a8"
 BOARDS = "2c0fe6902f09b38dbb68d6167ea9cc879b4947c0b342a774840822de0ac79ebf"
 MILESTONES = "70f241181803d297a03db99ef32c3485d48945d1a61a5ef687ace0f0d5b32dbf"
@@ -179,13 +181,13 @@ def resource_cases(data, mode, routes, domain, fixture, state, schedule, project
 def replay(data, source, binary, driver, *, unsigned=False, file_head=False, commit_statuses=False,
            markdown_uploads=False, group_uploads=False, trigger_scope=False, badge_scope=False, label_scope=False,
            milestone_scope=False, board_scope=False, schedule_scope=False, integration_scope=False,
-           hierarchy_scope=False,
+           hierarchy_scope=False, member_scope=False,
            variable_scope=False, snippet_scope=False, note_scope=False, template_scope=False, work_scope=False, validation_scope=False,
            rule_scope=False, audience_scope=False, time_scope=False, delivery_scope=False, award_scope=False, thread_scope=False, protection_scope=False, subscription_scope=False, nuget_scope=False, terraform_scope=False, pypi_scope=False, helm_scope=False, composer_scope=False, conan_scope=False, maven_scope=False, archive_scope=False, artifact_scope=False, report_scope=False, queue_scope=False, attempt_scope=False, cleanup_scope=False, npm_scope=False, approval_scope=False, write_scope=False, action_scope=False, draft_scope=False, index_scope=False):
     ledger.require(sum((unsigned, file_head, commit_statuses, markdown_uploads, group_uploads, badge_scope,
                         trigger_scope,
                         label_scope, milestone_scope, board_scope, schedule_scope, integration_scope, variable_scope, snippet_scope,
-                        hierarchy_scope,
+                        hierarchy_scope, member_scope,
                         note_scope, template_scope, work_scope, validation_scope, rule_scope, audience_scope, time_scope, delivery_scope, award_scope, thread_scope, protection_scope, subscription_scope, nuget_scope, terraform_scope, pypi_scope, helm_scope, composer_scope, conan_scope, maven_scope, archive_scope, artifact_scope, report_scope, queue_scope, attempt_scope, cleanup_scope, npm_scope, approval_scope, write_scope, action_scope, draft_scope, index_scope)) <= 1,
                    "mixed T02 plans")
     pins = selector_inventory.pins("rest", data)
@@ -195,6 +197,10 @@ def replay(data, source, binary, driver, *, unsigned=False, file_head=False, com
                   "binary_sha256 driver_sha driver_dirty postgres commit initial reloaded unchanged format_version "
                   "request_plan_sha256".split())
     ledger.hexadecimal(data["commit"], 40)
+    if member_scope:
+        ledger.require(data["request_plan_sha256"] == group_members.digest() == GROUP_MEMBERS, "wrong membership plan")
+        return resource_cases(data, group_members.MODE, group_members.ROUTES, "W02", group_members.FIXTURE,
+                              group_members.STATE, group_members.requests, group_members.replay)
     if hierarchy_scope:
         ledger.require(data["request_plan_sha256"] == hierarchy.digest() == HIERARCHY, "wrong hierarchy plan")
         return resource_cases(data, hierarchy.MODE, hierarchy.ROUTES, "W02", hierarchy.FIXTURE,
@@ -462,7 +468,7 @@ def replay(data, source, binary, driver, *, unsigned=False, file_head=False, com
 
 
 def bind(row, cases, route=rest_tags.ROUTE):
-    resource = route in uploads.ALIASES or any(route in m.ROUTES for m in (badges, labels, milestones, boards, hierarchy, schedules, integrations, variables, snippets, conversations, templates, items, validation, rules, audiences, times, delivery, reactions, threads, protections, subscriptions, nuget, modules, pypi, helm, composer, conan, maven, archive, artifacts, reports, queues, attempts, cleanup, npm, approvals, drafts, indexes, actions, writes))
+    resource = route in uploads.ALIASES or any(route in m.ROUTES for m in (badges, labels, milestones, boards, hierarchy, group_members, schedules, integrations, variables, snippets, conversations, templates, items, validation, rules, audiences, times, delivery, reactions, threads, protections, subscriptions, nuget, modules, pypi, helm, composer, conan, maven, archive, artifacts, reports, queues, attempts, cleanup, npm, approvals, drafts, indexes, actions, writes))
     ledger.require(route in SLUGS or resource, "unknown route")
     domain, roles = "W03", list(ROLES)
     if resource or route in triggers.ROUTES:
@@ -614,6 +620,10 @@ def bind(row, cases, route=rest_tags.ROUTE):
             fixture, state, domain = milestones.FIXTURE, milestones.STATE, milestones.DOMAINS[route]
             plan = milestones.requests(False)
             slug = milestones.ROUTES[route]
+        elif route in group_members.ROUTES:
+            fixture, state, domain = group_members.FIXTURE, group_members.STATE, "W02"
+            plan = group_members.requests(False)
+            slug = group_members.ROUTES[route]
         elif route in hierarchy.ROUTES:
             fixture, state, domain = hierarchy.FIXTURE, hierarchy.STATE, "W02"
             plan = hierarchy.requests(False)
@@ -749,6 +759,8 @@ def run(args):
         integrations.check_ce(args.ce_source)
     elif args.schedules:
         schedules.check_ce(args.ce_source)
+    elif args.group_members:
+        group_members.check_ce(args.ce_source)
     elif args.group_hierarchy:
         hierarchy.check_ce(args.ce_source)
     elif args.boards:
@@ -779,13 +791,15 @@ def run(args):
                           unsigned=args.unsigned_refs, file_head=args.file_head, commit_statuses=args.commit_statuses,
                           markdown_uploads=args.markdown_uploads, group_uploads=args.group_uploads, trigger_scope=args.trigger_jobs, badge_scope=args.badges,
                           label_scope=args.labels, milestone_scope=args.milestones, board_scope=args.boards,
-                          hierarchy_scope=args.group_hierarchy,
+                          hierarchy_scope=args.group_hierarchy, member_scope=args.group_members,
                           schedule_scope=args.schedules, integration_scope=args.task_integrations,
                           variable_scope=args.ci_variables, snippet_scope=args.snippet_files, note_scope=args.snippet_notes,
                           template_scope=args.template_catalog, work_scope=args.work_items, validation_scope=args.integration_validation,
                           rule_scope=args.registry_rules, audience_scope=args.feature_audiences, time_scope=args.issuable_time,
                           delivery_scope=args.deployment_windows, award_scope=args.issuable_awards,
                           thread_scope=args.discussions, protection_scope=args.protections, subscription_scope=args.subscriptions, nuget_scope=args.nuget, terraform_scope=args.terraform, pypi_scope=args.pypi, helm_scope=args.helm, composer_scope=args.composer, conan_scope=args.conan, maven_scope=args.maven, archive_scope=args.archive, artifact_scope=args.job_artifacts, report_scope=args.pipeline_reports, queue_scope=args.resource_groups, attempt_scope=args.job_transitions, cleanup_scope=args.artifact_cleanup, npm_scope=args.npm, approval_scope=args.approvals, write_scope=args.commit_actions, action_scope=args.merge_actions, draft_scope=args.drafts, index_scope=args.group_issues)
+    if args.group_members:
+        group_members.require_reads(data)
     if args.group_hierarchy:
         hierarchy.require_reads(data)
     if args.artifact_cleanup:
@@ -892,6 +906,8 @@ def run(args):
             prefix = schedules.ROUTES[route]
         elif route in milestones.ROUTES:
             prefix = milestones.ROUTES[route]
+        elif route in group_members.ROUTES:
+            prefix = group_members.ROUTES[route]
         elif route in hierarchy.ROUTES:
             prefix = hierarchy.ROUTES[route]
         elif route in boards.ROUTES:
@@ -922,14 +938,14 @@ def run(args):
                    unchanged=data["unchanged"], outcome=data["outcome"], paired=False, approved=False,
                    behavioral_passes=0, blocked_legs=list(ledger.LEGS),
                    files={name: ledger.digest(raw) for name, raw in files.items()})
-    if (args.group_hierarchy or args.deployment_windows or args.protections or args.nuget or args.terraform or args.pypi or args.helm or args.composer or args.conan or args.maven or args.archive or args.job_artifacts or args.pipeline_reports or args.resource_groups or args.job_transitions or args.artifact_cleanup or args.npm or args.approvals or args.commit_actions or args.merge_actions or args.drafts or args.group_issues or args.subscriptions or args.discussions or args.issuable_awards or args.issuable_time or args.feature_audiences or args.registry_rules or args.integration_validation or args.work_items or args.template_catalog or args.snippet_notes or args.snippet_files or args.ci_variables or args.task_integrations or args.schedules or args.boards or args.milestones or args.labels or args.badges or args.unsigned_refs or args.file_head or args.commit_statuses
+    if (args.group_members or args.group_hierarchy or args.deployment_windows or args.protections or args.nuget or args.terraform or args.pypi or args.helm or args.composer or args.conan or args.maven or args.archive or args.job_artifacts or args.pipeline_reports or args.resource_groups or args.job_transitions or args.artifact_cleanup or args.npm or args.approvals or args.commit_actions or args.merge_actions or args.drafts or args.group_issues or args.subscriptions or args.discussions or args.issuable_awards or args.issuable_time or args.feature_audiences or args.registry_rules or args.integration_validation or args.work_items or args.template_catalog or args.snippet_notes or args.snippet_files or args.ci_variables or args.task_integrations or args.schedules or args.boards or args.milestones or args.labels or args.badges or args.unsigned_refs or args.file_head or args.commit_statuses
             or args.markdown_uploads or args.group_uploads):
         summary["routes"] = routes
     elif args.trigger_jobs:
         summary.update(routes=routes, route_gaps=route_gaps(observed), observed_steps=len(observed))
     else:
         summary["route"] = rest_tags.ROUTE
-    if args.group_hierarchy or args.deployment_windows or args.protections or args.nuget or args.terraform or args.pypi or args.helm or args.composer or args.conan or args.maven or args.archive or args.job_artifacts or args.pipeline_reports or args.resource_groups or args.job_transitions or args.artifact_cleanup or args.npm or args.approvals or args.commit_actions or args.merge_actions or args.drafts or args.group_issues or args.subscriptions or args.discussions or args.issuable_awards or args.issuable_time or args.feature_audiences or args.registry_rules or args.integration_validation or args.work_items or args.template_catalog or args.snippet_notes or args.snippet_files or args.ci_variables or args.task_integrations or args.schedules:
+    if args.group_members or args.group_hierarchy or args.deployment_windows or args.protections or args.nuget or args.terraform or args.pypi or args.helm or args.composer or args.conan or args.maven or args.archive or args.job_artifacts or args.pipeline_reports or args.resource_groups or args.job_transitions or args.artifact_cleanup or args.npm or args.approvals or args.commit_actions or args.merge_actions or args.drafts or args.group_issues or args.subscriptions or args.discussions or args.issuable_awards or args.issuable_time or args.feature_audiences or args.registry_rules or args.integration_validation or args.work_items or args.template_catalog or args.snippet_notes or args.snippet_files or args.ci_variables or args.task_integrations or args.schedules:
         summary.update(route_gaps=route_gaps(observed), observed_steps=len(observed))
     if args.boards:
         summary.update(route_gaps=route_gaps(observed), observed_steps=len(observed),
@@ -982,6 +998,7 @@ def main():
     plan.add_argument("--ci-variables", action="store_true")
     plan.add_argument("--task-integrations", action="store_true")
     plan.add_argument("--schedules", action="store_true")
+    plan.add_argument("--group-members", action="store_true")
     plan.add_argument("--group-hierarchy", action="store_true")
     plan.add_argument("--boards", action="store_true")
     plan.add_argument("--milestones", action="store_true")
