@@ -315,6 +315,39 @@ returns the correct user or repeats the error.
 These translated checks use their own client identity. They leave native
 client execution and all transfer legs pending. The F01 plan remains unchanged.
 
+## Three translated project webhook checks
+
+The [pinned QA file](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/qa/qa/specs/features/api/1_manage/integrations/webhook_events_spec.rb#L239-295)
+checks a tag, a release and a deployment transition. With the
+[local server prerequisites](rspec_inherited_local.md), a verified F01
+receipt and 750 MiB of temporary space, use a fresh private output path.
+
+```sh
+python3 -B tests/compat/benchmark/rspec_webhooks.py \
+  --ce-source "$CE_SOURCE" --scope "$SCOPE" --scope-receipt "$RECEIPT" \
+  --binary "$FORGE_BIN" --source-sha "$SOURCE_SHA" \
+  --binary-sha256 "$BINARY_SHA256" --out "$PRIVATE/hooks.json"
+```
+
+One local owner pushes a deterministic commit to three private projects,
+each with a separate loopback receiver and a single enabled trigger.
+The deployment is an API record for a testing environment. No jobs run.
+The receiver acknowledges every valid delivery, preserving the existing
+[issue retry test](effects.md) as a separate mode. Require one tag event,
+one release event and two distinct deployment events within 30 seconds.
+Compare each body with the project journal, including redaction of the
+synthetic Git author's email. Verify the same journals after restart,
+an empty delivery queue and no new requests. Release creation and
+publication require UTC milliseconds, the Git commit requires whole
+seconds with a numeric offset and deployment success requires milliseconds
+with a numeric offset.
+
+Exit 0 indicates a local match, 1 a timestamp or restart difference and
+2 a blocked check such as an incomplete or unrelated delivery. Only
+counts, classifications, pinned inputs and private digests are retained.
+These three translations do not execute upstream QA, contact a shared
+server, perform a deployment or provide paired results.
+
 ## Remaining scope
 
 This slice covers QA discovery. Rails RSpec, Jest and actual browser sessions

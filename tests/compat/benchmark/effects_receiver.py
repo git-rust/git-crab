@@ -1,4 +1,4 @@
-"""One private callback origin. Only the driver can release the first response."""
+"""Local webhook receiver with a lost first acknowledgement in issue replay mode."""
 
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -9,7 +9,7 @@ from uuid import UUID
 import ledger
 
 
-def parse(headers, raw, token):
+def parse(headers, raw, token, *, expected="Issue Hook"):
     try:
         data = ledger.decode(raw)
         key = str(UUID(headers["webhook-id"]))
@@ -18,7 +18,7 @@ def parse(headers, raw, token):
             isinstance(data, dict)
             and token.encode() not in raw
             and headers.get("idempotency-key") == key
-            and headers.get("x-gitlab-event") == "Issue Hook"
+            and headers.get("x-gitlab-event") == expected
             and headers.get("x-gitlab-token") == token
         )
         if valid:
@@ -64,8 +64,11 @@ class Sink:
 
 
 @contextmanager
-def receiver():
+def receiver(*, acknowledge=None):
+    ledger.require(acknowledge in (None, "Tag Push Hook", "Release Hook", "Deployment Hook"),
+                   "unsupported callback")
     sink = Sink()
+    event = acknowledge or "Issue Hook"
 
     class Handler(BaseHTTPRequestHandler):
         def setup(self):
@@ -88,17 +91,17 @@ def receiver():
                 self.send_error(400)
                 return
             raw = self.rfile.read(int(length))
-            item = parse(self.headers, raw, sink.token)
+            item = parse(self.headers, raw, sink.token, expected=event)
             index = sink.append(item)
             if not item["valid"]:
                 self.send_error(400)
                 return
-            if index == 1:
+            if acknowledge is None and index == 1:
                 # The sender is stopped only after complete receipt, before any acknowledgement.
                 sink.release.wait(20)
                 self.close_connection = True
                 return
-            self.send_response(503 if index == 2 else 200)
+            self.send_response(503 if acknowledge is None and index == 2 else 200)
             self.send_header("Content-Length", "0")
             self.end_headers()
 
