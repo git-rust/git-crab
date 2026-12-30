@@ -35,7 +35,13 @@ def candidates(selection, cutoff, original=None):
                 raise LabError(f"{name} has unexpected firewall ID")
             created = datetime.fromisoformat(row["date_created"])
             if created.tzinfo is None:
-                raise LabError(f"{name} has no creation time zone")
+                # Some Vultr firewalls omit the UTC offset. Exact recovery
+                # compares the raw timestamp for identity and never infers age.
+                exact_firewall = selection == name and cutoff is None and address == GROUP
+                if not exact_firewall or not re.fullmatch(
+                    r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?", row["date_created"]
+                ):
+                    raise LabError(f"{name} has no creation time zone")
             group[address] = row
 
     for name, group in groups.items():
