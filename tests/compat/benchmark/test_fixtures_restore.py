@@ -515,7 +515,8 @@ class Restore(unittest.TestCase):
         restored = self.write(original, rows, restore.RESTORED)
         for tenant, issues in (restored, source):
             paths = self.observe_restart(tenant, issues)
-            self.assertTrue(self.inventory(tenant).keys() <= set(paths))
+            for path in self.inventory(tenant):
+                self.assertIn(path, paths)
             self.assertIn(tenant.project+"/issues?per_page=20&page=3", paths)
             for row in issues:
                 self.assertIn(tenant.project+"/issues/"+str(row["iid"]), paths)
