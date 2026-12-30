@@ -78,3 +78,39 @@ the inputs or output failed validation. Inspect `summary.json` for local
 outcomes. Both `difference` and `local_match` leave the draft unapproved,
 all six legs blocked and behavioral passes at zero. Adoption and paired
 execution are separate steps.
+
+## Add four original RSpec examples to an existing draft
+
+Use the [isolated RSpec transport](rspec_users_native.md) for the three Users
+examples and the nested file example. Collect four reports against one
+unapproved F01 scope using the same GitCrab build, Ruby, gems and PostgreSQL.
+Write the Users runs to `users.json` and `users_altered.json` and the file
+runs to `file.json` and `altered.json`. Use `--change` only for the two
+altered reports. Keep their four receipts independently of the captures.
+
+```bash
+tool=tests/compat/benchmark/qa_native_bindings.py
+args=(--ce-source "$FOSS" --scope "$SCOPE" --scope-receipt "$SCOPE_RECEIPT"
+      --reviews "$REVIEWS" --e8 "$E8" --profile "$PROFILE" --profile-receipt "$PROFILE_SHA256"
+      --binary-sha256 "$BINARY_SHA256" --source-sha "$SOURCE_SHA"
+      --captures "$OUT" --users-receipt "$USERS_SHA256" --users-altered-receipt "$CHANGED_USERS_SHA256"
+      --file-receipt "$FILE_SHA256" --altered-receipt "$CHANGED_FILE_SHA256" --out "$NEW_DRAFT")
+python3 -B "$tool" write "${args[@]}"
+python3 -B "$tool" verify "${args[@]}"
+python3 -B scripts/compat.py run compat.benchmark.test_qa_native_bindings --timeout 90
+```
+
+This review accepts only the four demonstrated outcomes. The two baselines
+must pass. The altered user lookup must fail only the second example. The
+altered file read must fail after three requests without a delete. An
+unrelated failure, a different driver or an unobserved control stops the
+review with exit 2. Preserve the original failed reports for diagnosis.
+
+Exit 0 means that the review reproduced the base inventory and checked
+the original IDs, lines, runtime pins and request sequences. Inspect
+`bindings.jsonl` and the four new cases before recompiling the scope with
+the new `reviews.jsonl` and validating `profile.json`. The three W01 reads
+and six W03 steps expand to 54 planned steps over six legs. Control failures
+do not add cases. The file case ends with deletion acceptance. Neither its
+eventual completion nor a paired run is established. Keep the original
+inputs and receipts private. These checks do not attest the capture host.
