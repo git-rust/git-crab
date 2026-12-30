@@ -25,6 +25,9 @@ class Recovery(unittest.TestCase):
         temp = self.enterContext(tempfile.TemporaryDirectory())
         self.base = Path(temp) / "vultr"
         self.base.mkdir()
+        (self.base / ".terraform").mkdir()
+        (self.base / "main.tf").touch()
+        (self.base / ".terraform.lock.hcl").touch()
         self.enterContext(patch.dict(os.environ, RUNNER_TEMP=temp, VULTR_API_KEY="synthetic-key"))
         self.enterContext(patch("time.sleep"))
         self.enterContext(patch("time.time", return_value=NOW))
@@ -90,6 +93,33 @@ class Recovery(unittest.TestCase):
     def test_partial_apply_in_local_state(self):
         self.tracked = {GROUP: {"id": FIREWALL}, RULE: {"id": "1", "firewall_group_id": FIREWALL}}
         self.assertEqual(self.check(), [("destroy", GROUP)])
+
+    def test_exact_firewall_recovery_without_an_offset(self):
+        for stamp in ("2026-12-30 09:43:30", "2026-12-30T09:43:30.123"):
+            with self.subTest(stamp=stamp):
+                self.firewall.update(date_created=stamp)
+                self.groups = [self.firewall]
+                self.assertEqual(self.check(["--expired"], ok=False), [])
+                self.assertEqual(self.check(), [("import", GROUP, FIREWALL), ("destroy", GROUP)])
+                self.assertEqual(self.check(), [])
+
+    def test_no_offset_does_not_relax_attachment_or_vm_checks(self):
+        self.firewall.update(date_created="2026-12-30 09:43:30", instance_count=1)
+        self.assertNotIn(("destroy", GROUP), self.check(ok=False))
+        self.add_vm()
+        self.instances[0]["date_created"] = self.firewall["date_created"]
+        self.assertEqual(self.check(ok=False), [])
+
+    def test_creation_time_must_still_match_after_import(self):
+        self.firewall["date_created"] = "2026-12-30 09:43:30"
+
+        def changed(kind):
+            if self.actions:
+                self.firewall["date_created"] = "2026-12-30 09:43:31"
+            return self.inventory(kind)
+
+        with patch.object(cleanup, "inventory", side_effect=changed):
+            self.assertEqual(self.check(ok=False), [("import", GROUP, FIREWALL)])
 
     def test_fresh_runner_recovers_instance_first(self):
         self.add_vm()
