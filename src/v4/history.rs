@@ -413,6 +413,16 @@ pub(super) async fn list(
     // CE estimates one more commit past the page without exposing totals.
     // A full final page links to an empty page that can still navigate back.
     let estimate = page.offset() + items.len() as u64 + 1;
+    let uri = super::repository_page_uri(
+        &uri,
+        &id,
+        None,
+        &[
+            ("order", "default"),
+            ("trailers", "false"),
+            ("pagination", "legacy"),
+        ],
+    )?;
     page.add_navigation(
         &app.origin,
         &uri,
@@ -633,11 +643,13 @@ pub(super) async fn containing(
         _ => return Err(super::bad_request("Invalid ref type")),
     }
     let raw = repo.read(&args, crate::repository::LIST_LIMIT).await?;
-    // Ref names exclude line breaks. Decode just the requested page, after counting all results.
-    let lines = raw.split(|b| *b == b'\n').filter(|name| !name.is_empty());
-    let total = lines.clone().count() as u64;
+    // Ref names exclude line breaks. One extra ref determines whether there is a next page.
+    let mut lines = raw
+        .split(|b| *b == b'\n')
+        .filter(|name| !name.is_empty())
+        .skip(page.offset() as usize);
     let mut result = Vec::new();
-    for line in lines.skip(page.offset() as usize).take(page.size as usize) {
+    for line in lines.by_ref().take(page.size as usize) {
         let (kind, name) = if let Some(name) = line.strip_prefix(b"refs/heads/") {
             ("branch", name)
         } else {
@@ -649,5 +661,13 @@ pub(super) async fn containing(
         };
         result.push(serde_json::json!({"type":kind,"name":String::from_utf8_lossy(name)}));
     }
-    page.response(&app.origin, &uri, result, total)
+    let uri = super::repository_page_uri(&uri, &id, Some(&reference), &[("type", "all")])?;
+    page.add_navigation(
+        &app.origin,
+        &uri,
+        super::json::response(&result)?,
+        None,
+        u64::from(page.number) + u64::from(lines.next().is_some()),
+        (page.number > 1 && !result.is_empty()).then(|| u64::from(page.number - 1)),
+    )
 }

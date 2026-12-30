@@ -62,8 +62,18 @@ def exercise(root,env):
             assert json.loads(v4.request(route+"/sequence",owners["alice"])[2])=={"count":5}
             assert v4.request(route+"/sequence",owners["outside"])[0]==404
             ref_url=repo_api+"commits/"+original+"/refs"
-            code,headers,rows=v4.request(ref_url+"?type=branch&per_page=1&page=2",owners["alice"])
-            assert code==200 and headers["X-Total"]=="3" and json.loads(rows)==[{"name":"mixed","type":"branch"}]
+            branches = ("main", "mixed", "topic/one")
+            for page, name in enumerate(branches, 1):
+                code, headers, rows = v4.request(f"{ref_url}?type=branch&per_page=1&page={page}", owners["alice"])
+                assert code == 200 and json.loads(rows) == [{"name": name, "type": "branch"}]
+                assert "X-Total" not in headers and "X-Total-Pages" not in headers
+                assert headers["X-Page"] == str(page) and headers["X-Per-Page"] == "1"
+                assert headers["X-Prev-Page"] == (str(page - 1) if page > 1 else "")
+                assert headers["X-Next-Page"] == (str(page + 1) if page < len(branches) else "")
+                links = headers["Link"]
+                assert 'rel="first"' in links and 'rel="last"' not in links
+                assert ('rel="prev"' in links) == (page > 1)
+                assert ('rel="next"' in links) == (page < len(branches))
             assert json.loads(v4.request(ref_url+"?type=tag",owners["alice"])[2])==[{"type":"tag","name":"v1"}]
             assert v4.request(ref_url+"?type=hidden",owners["alice"])[0]==400
             patches=[]

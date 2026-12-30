@@ -585,6 +585,7 @@ pub(super) async fn commit_diff(
     let base = first_parent(&repo, &sha).await?;
     let bytes = file_patch(&repo, base.as_deref(), &sha, true).await?;
     let (items, total) = repository_diff_page(&bytes, &page, query.unidiff)?;
+    let uri = super::repository_page_uri(&uri, &id, Some(&reference), &[("unidiff", "false")])?;
     page.response(&app.origin, &uri, items, total)
 }
 
