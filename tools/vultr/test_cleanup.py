@@ -134,6 +134,32 @@ class Recovery(unittest.TestCase):
         self.tracked[GROUP] = {"id": FIREWALL}
         self.assertEqual(self.check(), [("import", VM, INSTANCE), ("destroy", VM), ("destroy", GROUP)])
 
+    def test_exact_vm_reference_with_zero_firewall_counter(self):
+        self.add_vm()
+        self.firewall["instance_count"] = 0
+        self.assertEqual(self.check(), [
+            ("import", VM, INSTANCE), ("destroy", VM),
+            ("import", GROUP, FIREWALL), ("destroy", GROUP),
+        ])
+        self.assertEqual(self.check(), [])
+
+    def test_other_vm_reference_blocks_cleanup_even_if_counter_is_zero(self):
+        self.add_vm()
+        self.firewall["instance_count"] = 0
+        self.instances.append(dict(label="not-a-lab", id="unrelated", firewall_group_id=FIREWALL))
+        self.assertEqual(self.check(ok=False), [])
+
+    def test_no_group_destroy_when_counter_stays_nonzero_after_vm_deletion(self):
+        self.add_vm()
+
+        def delayed(kind):
+            if not self.instances:
+                self.firewall["instance_count"] = 1
+            return self.inventory(kind)
+
+        with patch.object(cleanup, "inventory", side_effect=delayed):
+            self.assertEqual(self.check(ok=False), [("import", VM, INSTANCE), ("destroy", VM)])
+
     def test_attached_or_ambiguous_group_is_never_destroyed(self):
         for count in (1, -1, "0", False, None):
             self.firewall["instance_count"] = count
