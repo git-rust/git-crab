@@ -730,6 +730,46 @@ with HTTP 200. Only the local process compares response bytes across
 restart. The review package contains projections. All six paired legs
 remain blocked until both engines and the transfer cases run.
 
+## Private job artifacts by ref (W07R)
+
+Use `--job-artifacts` with `rest_local.py` and both `rest_tag_bindings.py`
+commands. Run
+`python3 -B scripts/compat.py run compat.benchmark.test_rest_artifacts --timeout 90`
+for the offline checks. The [plan](rest_artifacts.py) covers
+`GET /projects/:id/jobs/artifacts/:ref_name/download` and
+`GET /projects/:id/jobs/artifacts/:ref_name/raw/*artifact_path`. Each
+phase runs 88 GETs as owner, Maintainer, Developer, Reporter, Guest,
+outsider and anonymous visitor. The second phase follows an application restart.
+
+The [fixture](rest_artifact_fixture.py) pushes four pinned Git revisions
+into an isolated private project. A local coordinator client registers
+a project runner, claims six jobs and uploads only synthetic in-memory
+ZIPs. It never executes job scripts or starts a runner process. It retries
+an empty queue up to 20 times while the push is processed. Two successive
+successful main pipelines contain a producer. A separate branch named
+`topic/qa` and a newer failed main pipeline also have producer archives.
+Check the latest successful main selection against these alternatives,
+a sibling job and an older job accessible only through
+`search_recent_successful_pipelines=true`.
+
+Before and after each phase, verify Git refs, pipeline and job identities,
+terminal states, ZIP metadata and byte-exact archive and file reads by
+job ID. Those checks add no route credit. Verify the complete ZIP, member
+names and contents, `assembled.bin`, a different nested file with the
+same basename and an empty entry. Exercise conditional requests with
+strong SHA-256 validators derived independently from the uploaded data
+and entry paths. Include stale tags, missing jobs, refs and paths, bad
+parameters, denials and both transfer modes on local storage.
+
+Draft bindings require every positive read in each phase to return 200
+with the selected bytes, structure, exact validator and no redirects or
+pagination. Report media, disposition, transfer and error differences
+separately even when the archive bytes match. A denial or a 304 cannot
+substitute for a download. Only projected verdicts leave the local run.
+CE header and error expectations remain subject to paired verification.
+The E8 assignment, external runner, object storage, parent/child pipelines
+and transfer legs remain outside this diagnostic.
+
 ## Private repository archives (W03)
 
 Use `--archive` with `rest_local.py` and both `rest_tag_bindings.py` commands.
