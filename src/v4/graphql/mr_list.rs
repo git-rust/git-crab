@@ -15,6 +15,7 @@ use async_graphql::{
 use axum::http::StatusCode;
 use std::sync::Arc;
 
+pub(super) mod attributes;
 pub(super) mod item;
 pub(super) use item::MergeRequestObject;
 pub(super) mod pipeline_tab;

@@ -1,5 +1,9 @@
 <!-- GitLab CE user_settings/ssh_keys/_key_table.html.haml and Pajamas::EmptyStateComponent -->
-<div class="gl-empty-state gl-text-center gl-px-4 gl-py-6">
-  <img id="ssh-key-empty-illustration" src="{illustration}" width="144" height="144" alt="">
-  <h2 class="gl-heading-2 gl-mb-0">There are no SSH keys with access to your account</h2>
-</div>
+<section class="gl-flex gl-empty-state gl-text-center gl-flex-col">
+  <div class="gl-max-w-full">
+    <img id="ssh-key-empty-illustration" src="{illustration}" alt="" class="gl-dark-invert-keep-hue">
+  </div>
+  <div class="gl-empty-state-content gl-mx-auto gl-my-0 gl-m-auto gl-p-5">
+    <h1 class="gl-text-size-h-display gl-leading-36 gl-mt-0 gl-mb-0 h4">There are no SSH keys with access to your account</h1>
+  </div>
+</section>

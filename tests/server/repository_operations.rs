@@ -104,6 +104,64 @@ fn feature(p: &Project<'_>) -> String {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn repository_graph_uses_visible_refs_and_follows_the_selected_revision() {
+    fixture(|p, root| {
+        let tip = feature(p);
+        let get = |user: &NamedTempFile, path: &str| {
+            super::request(
+                p.base,
+                &format!("/owner/repository-ops/-/{path}"),
+                &["-H", &format!("@{}", user.path().display())],
+            )
+        };
+        for path in [
+            "network/main",
+            "network/main.json",
+            "graphs/main.json",
+            "files/main",
+            "files/main.json",
+        ] {
+            assert_eq!(get(p.other, path).0, 404);
+        }
+        let (status, page) = get(p.owner, "network/feature");
+        assert_eq!(status, 200);
+        assert!(page.contains("pages.projects.network.show"));
+        assert!(page.contains(&format!("data-commit-id=\"{tip}\"")));
+        let read = |path: &str| {
+            api(
+                p.base,
+                &format!("/owner/repository-ops/-/{path}"),
+                p.owner,
+                "GET",
+                None,
+                200,
+            )
+        };
+        assert_eq!(read("files/main"), json!(["docs/qa scenario.txt"]));
+        assert_eq!(read("files/main.json"), read("files/main"));
+        let graph = read("network/main.json");
+        assert_eq!(graph["commits"][0]["id"], tip);
+        assert_eq!(graph["commits"][0]["parents"][0][0], root);
+        assert_eq!(graph["commits"][1]["refs"], "main");
+        assert_eq!(graph["days"].as_array().map(Vec::len), Some(2));
+        let subset = read("network/feature?extended_sha1=main&filter_ref=1&format=json");
+        let same_second = graph["commits"][0]["date"] == graph["commits"][1]["date"];
+        let count = if same_second { 2 } else { 1 };
+        assert_eq!(subset["commits"].as_array().map(Vec::len), Some(count));
+        assert_eq!(subset["commits"][count - 1]["id"], root);
+        assert_eq!(
+            read("graphs/feature.json").as_array().map(Vec::len),
+            Some(2)
+        );
+        assert_eq!(
+            get(p.owner, "network/main.json?extended_sha1=missing").0,
+            404
+        );
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn changelog_preview_matches_committed_range() {
     use base64::{Engine, engine::general_purpose::STANDARD};
     fixture(|p, a| {
@@ -324,6 +382,28 @@ fn merged_cleanup_preserves_protected_unmerged_and_default_branches() {
             None,
             404,
         );
+        let cleanup = |auth: &NamedTempFile, origin: &str, method: &str| {
+            super::request(
+                p.base,
+                "/owner/repository-ops/-/merged_branches",
+                &[
+                    "-H",
+                    &format!("@{}", auth.path().display()),
+                    "-H",
+                    &format!("Origin: {origin}"),
+                    "--data",
+                    &format!("_method={method}"),
+                ],
+            )
+            .0
+        };
+        assert_eq!(cleanup(p.owner, "https://other.invalid", "delete"), 404);
+        assert_eq!(cleanup(p.owner, p.base, "get"), 404);
+        assert_eq!(cleanup(p.other, p.base, "delete"), 404);
+        assert_eq!(p.get("/repository/branches/copy")["commit"]["id"], a);
+        assert_eq!(cleanup(p.owner, p.base, "delete"), 303);
+        p.call("/repository/branches/copy", "GET", None, 404);
+        p.create("/repository/branches", json!({"branch":"copy","ref":a}));
         p.call(path, "DELETE", None, 202);
         p.call("/repository/branches/copy", "GET", None, 404);
         assert_eq!(p.get("/repository/branches/main")["commit"]["id"], head);

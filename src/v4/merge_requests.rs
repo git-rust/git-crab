@@ -672,14 +672,9 @@ pub(super) async fn pipelines(
     let head = status.revisions.map(|tips| tips.head);
     let fields = super::pipelines::PIPELINE.replace("$1||", "$5||");
     let mut tx = super::issues::snapshot(&app.db).await?;
-    let total: i64 = sqlx::query_scalar(&format!("SELECT count(*) {REVIEW_PIPELINES}"))
-        .bind(&project_ids)
-        .bind(&row.source_branch)
-        .bind(row.id)
-        .bind(&head)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(internal)?;
+    let total = row
+        .pipeline_count(&mut *tx, &project_ids, head.as_deref())
+        .await?;
     let rows: Vec<Value> = sqlx::query_scalar(&format!(
         "SELECT ({fields})-'name' {REVIEW_PIPELINES} ORDER BY c.id DESC LIMIT $6 OFFSET $7",
     ))
@@ -696,6 +691,28 @@ pub(super) async fn pipelines(
     tx.commit().await.map_err(internal)?;
     response(rows, total as u64)
 }
+
+impl Row {
+    pub(super) async fn pipeline_count<'a>(
+        &self,
+        db: impl sqlx::Executor<'a, Database = sqlx::Postgres>,
+        visible_projects: &[Uuid],
+        head: Option<&str>,
+    ) -> WebResult<i64> {
+        if visible_projects.is_empty() {
+            return Ok(0);
+        }
+        sqlx::query_scalar(&format!("SELECT count(*) {REVIEW_PIPELINES}"))
+            .bind(visible_projects)
+            .bind(&self.source_branch)
+            .bind(self.id)
+            .bind(head)
+            .fetch_one(db)
+            .await
+            .map_err(internal)
+    }
+}
+
 pub(super) const REVIEW_PIPELINES: &str = concat!(
     "FROM ci_pipelines c JOIN projects p ON p.id=c.project_id
     WHERE c.project_id=ANY($1) AND (c.merge_request_id=$3 OR (
@@ -853,16 +870,16 @@ pub(super) async fn create(
         full_detail(&app, &project, &target_repo, review.iid, None).await?,
     ))
 }
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 pub(super) struct Change {
     #[serde(default, deserialize_with = "super::present")]
     description: Option<Option<String>>,
     #[serde(flatten)]
     options: reviews::ReviewEdit,
     #[serde(flatten)]
-    metadata: super::metadata::ReviewMetadata,
+    pub(super) metadata: super::metadata::ReviewMetadata,
     state_event: Option<reviews::StateEvent>,
-    milestone_id: Option<i64>,
+    pub(super) milestone_id: Option<i64>,
     target_branch: Option<String>,
 }
 pub(crate) enum EditError {
@@ -1040,13 +1057,22 @@ pub(super) async fn edit(
                 }
                 crate::access::lock_token(&mut tx, &repo.actor, &digest).await?;
             }
+            let editing_metadata = input.metadata.requested() || input.milestone_id.is_some();
+            if editing_metadata {
+                if !super::merge_request_access::existing_access(&mut tx, repo.id, &repo.actor)
+                    .await?
+                {
+                    return Err(missing().into());
+                }
+                super::lifecycle::writable(&mut tx, repo.id).await?;
+            }
             input.metadata.lock_labels(&mut tx, repo.id).await?;
             let review = reviews::lock_review(&mut tx, repo.id, row.id).await?;
             let before = reviews::webhook::before(&app, &mut tx, &repo, row.id).await?;
             if input.target_branch.is_some() && input.options.has_blank_title() {
                 return Err(EditError::BlankTitle);
             }
-            let assignments = if input.metadata.requested() || input.milestone_id.is_some() {
+            let assignments = if editing_metadata {
                 Some(
                     super::resource_events::Assignments::load(
                         &mut tx,
@@ -2162,6 +2188,11 @@ pub(super) async fn closed_by(
         AND r.id IN (
             SELECT l.review_id FROM merge_closing_links l WHERE l.issue_id=$2
             UNION
+            SELECT w.review_id FROM review_work_items w
+            WHERE w.issue_id=$2 AND w.closes AND NOT EXISTS (
+                SELECT FROM review_activity a WHERE a.review_id=w.review_id AND a.action='accepted'
+            )
+            UNION
             SELECT c.review_id FROM review_closing_candidates c
             WHERE c.issue_id=$2 AND NOT EXISTS (
                 SELECT FROM review_activity a WHERE a.review_id=c.review_id AND a.action='accepted'
@@ -2257,7 +2288,8 @@ pub(super) async fn related_rows(
     let pattern = format!(r"(?<![[:alnum:]_./-])#{iid}(?![[:alnum:]_])");
     let filter = r"WHERE r.project_id=$1 AND (
         r.title ~ $2 OR r.description ~ $2 OR
-        r.id IN (SELECT review_id FROM merge_closing_links WHERE issue_id=$3) OR r.iid::text IN (
+        r.id IN (SELECT review_id FROM merge_closing_links WHERE issue_id=$3) OR
+        r.id IN (SELECT review_id FROM review_work_items WHERE issue_id=$3) OR r.iid::text IN (
           SELECT hit[1] FROM (
             SELECT title AS body FROM issues WHERE id=$3 UNION ALL
             SELECT description FROM issues WHERE id=$3 UNION ALL
@@ -2299,7 +2331,9 @@ pub(super) async fn related_issues(
     numbers.extend(crate::issue_closures::mentioned(&review.description));
     let linked: Vec<i64> = sqlx::query_scalar(
         "SELECT i.iid FROM merge_closing_links l JOIN issues i ON i.id=l.issue_id
-         WHERE l.review_id=$1 AND i.project_id=$2",
+         WHERE l.review_id=$1 AND i.project_id=$2
+         UNION SELECT i.iid FROM review_work_items w JOIN issues i ON i.id=w.issue_id
+         WHERE w.review_id=$1 AND i.project_id=$2",
     )
     .bind(review.id)
     .bind(project.id)
@@ -2334,7 +2368,7 @@ pub(super) async fn closes(
         &review.target_branch,
     )
     .await?;
-    let numbers: Vec<i64> = if status.archive.is_some() {
+    let mut numbers: Vec<i64> = if status.archive.is_some() {
         Vec::new()
     } else if status.state == "merged" {
         crate::issue_closures::settle(&app, &repo, review.id).await?;
@@ -2369,6 +2403,21 @@ pub(super) async fn closes(
     } else {
         vec![]
     };
+    if status.archive.is_none()
+        && status.state != "merged"
+        && review.target_branch == project.default_branch
+    {
+        let explicit: Vec<i64> = sqlx::query_scalar(
+            "SELECT i.iid FROM review_work_items w JOIN issues i ON i.id=w.issue_id
+             WHERE w.review_id=$1 AND w.closes AND i.project_id=$2",
+        )
+        .bind(review.id)
+        .bind(project.id)
+        .fetch_all(&app.db)
+        .await
+        .map_err(internal)?;
+        numbers.extend(explicit);
+    }
     issue_page(&app, project, &repo, page, &uri, numbers).await
 }
 

@@ -146,7 +146,7 @@ pub(crate) async fn run(db: &PgPool, options: Options) -> Result<()> {
         .await?;
     sqlx::query("INSERT INTO gitlab_wiki_imports(target_project,source_project,source_sha,source_level) VALUES($1,$2,$3,$4)")
         .bind(id).bind(feature.project_id).bind(&tip).bind(level).execute(&mut *tx).await?;
-    stage.publish_transaction(tx).await.map_err(error)?;
+    stage.publish_transaction(tx, None).await.map_err(error)?;
     println!(
         "{}",
         json!({"source_project":feature.project_id,"source_sha":tip,"status":"imported","wiki_access_level":level})

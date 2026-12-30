@@ -14,6 +14,102 @@ import smoke
 import work_item_session
 
 
+def pipeline_reports(page, api, api_root, url):
+    branch = "reports"
+    config = "check:\n  script: echo check\n  rules:\n    - if: '$CI_PIPELINE_SOURCE == \"api\"'\n"
+    api(api_root + "/repository/commits", "POST", {
+        "branch": branch, "start_branch": "main", "commit_message": "Configure CI",
+        "actions": [{"action": "create", "file_path": ".gitlab-ci.yml", "content": config}],
+    }, 201)
+    review = api(api_root + "/merge_requests", "POST", {
+        "source_branch": branch, "target_branch": "main", "title": "Check reports",
+    }, 201)
+    pipeline = api(api_root + "/pipeline", "POST", {"ref": branch}, 201)
+    page.set_viewport_size({"width": 390, "height": 844})
+    assert page.goto(f"{url}/{review['iid']}/reports").ok
+    expect(page.get_by_text("Pipeline is running", exact=True)).to_be_visible()
+    link = page.get_by_role("link", name="View running pipeline")
+    expect(link).to_have_attribute("href", urlsplit(pipeline["web_url"]).path)
+    api(f"{api_root}/pipelines/{pipeline['id']}/cancel", "POST")
+    expect(link).to_have_count(0, timeout=20000)
+    widget = page.request.get(f"{url}/{review['iid']}/cached_widget.json").json()
+    assert widget["pipeline"]["active"] is False
+    assert widget["pipeline"]["iid"] == pipeline["iid"]
+    assert widget["pipeline"]["project_path"] == urlsplit(url).path.split("/-/")[0]
+
+
+def sidebar_activity(page, api, api_root):
+    review = api_root + "/merge_requests/1"
+    tracker = page.get_by_test_id("time-tracker")
+    dialog = page.get_by_role("dialog")
+    expect(tracker).to_contain_text("No estimate or time spent")
+    tracker.get_by_test_id("set-time-estimate-button").click()
+    dialog.locator("#time-estimate").fill("1h 30m")
+    dialog.get_by_role("button", name="Save", exact=True).click()
+    expect(tracker).to_contain_text("1h 30m")
+    tracker.get_by_test_id("add-time-entry-button").click()
+    dialog.locator("#time-spent").fill("30m")
+    dialog.locator("#summary").fill("Check the estimate")
+    dialog.get_by_role("button", name="Save", exact=True).click()
+    expect(dialog).to_be_hidden()
+    page.reload()
+    expect(tracker).to_contain_text("Spent 30m")
+    stats = api(review + "/time_stats")
+    assert stats["time_estimate"] == 5400 and stats["total_time_spent"] == 1800
+    tracker.get_by_test_id("reportLink").click()
+    expect(dialog).to_contain_text("Check the estimate")
+    dialog.get_by_role("button", name="Delete time spent").click()
+    expect(tracker.get_by_test_id("estimateOnlyPane")).to_be_visible()
+    assert api(review + "/time_stats")["total_time_spent"] == 0
+    page.reload()
+
+    title = "Browser controlled link"
+    api(api_root + "/issues", "POST", {"title": title}, 201)
+    sidebar = page.get_by_test_id("related-work-items-container")
+    sidebar.get_by_test_id("add-work-item-button").click()
+    search = dialog.get_by_placeholder("Search existing items", exact=False)
+    search.click()
+    search.fill("Browser controlled")
+    expect(dialog.get_by_role("option", name=title)).to_have_attribute("aria-selected", "true")
+    search.press("Enter")
+    dialog.get_by_test_id("add-work-item-confirm").click()
+    expect(dialog).to_be_hidden()
+    page.reload()
+    expect(sidebar).to_contain_text(title)
+    sidebar.get_by_role("button", name="Remove work item").click()
+    expect(sidebar).to_contain_text("None")
+    page.reload()
+    expect(sidebar).to_contain_text("None")
+
+
+def sidebar_attributes(page, api, path):
+    def saved_operation(name):
+        return page.expect_response(lambda r: urlsplit(r.url).path == "/api/graphql" and
+                                    name in (r.request.post_data or ""))
+
+    api(path, "PUT", {"assignee_ids": [], "labels": "", "milestone_id": 0})
+    page.reload()
+    assignees = page.get_by_test_id("assignee-block-container")
+    with saved_operation("mergeRequestSetAssignees"):
+        assignees.get_by_text("assign yourself", exact=False).click()
+    expect(assignees).to_contain_text("owner")
+    labels = page.get_by_test_id("sidebar-labels")
+    labels.get_by_text("Edit", exact=True).click()
+    page.get_by_text("UX", exact=True).filter(visible=True).first.click()
+    with saved_operation("mergeRequestSetLabels"):
+        page.get_by_test_id("title-content").click()
+    expect(labels.get_by_test_id("selected-label-content")).to_have_text("UX")
+    milestones = page.get_by_test_id("sidebar-milestones")
+    milestones.get_by_text("Edit", exact=True).click()
+    with saved_operation("mergeRequestSetMilestone"):
+        page.get_by_text("Launch", exact=True).filter(visible=True).first.click()
+    expect(milestones.get_by_test_id("milestone-link")).to_have_text("Launch")
+    saved = api(path)
+    assert saved["assignees"][0]["username"] == "owner"
+    assert saved["labels"] == ["UX"]
+    assert saved["milestone"]["title"] == "Launch"
+
+
 def live_reviewers(editor, viewer, viewer_url, project_api, api, reader_id, reviewer_id):
     """Both CE sidebars receive committed reviewer changes from different servers."""
     updates = []
@@ -48,6 +144,8 @@ def live_reviewers(editor, viewer, viewer_url, project_api, api, reader_id, revi
     if not subscribed:
         socket.wait_for_event("framereceived", predicate=lambda _: subscribed, timeout=10000)
     expect(reader.get_by_test_id("reviewers-edit-button")).to_have_count(0)
+    for section in ("assignee-block-container", "sidebar-labels", "sidebar-milestones"):
+        expect(viewer.get_by_test_id(section).get_by_text("Edit", exact=True)).to_have_count(0)
 
     def select(assigned):
         box.get_by_test_id("reviewers-edit-button").click()
@@ -167,13 +265,37 @@ def exercise(root):
                 page.get_by_test_id("issuable-create-button").click()
                 page.wait_for_url(url + "/1")
                 page.get_by_test_id("title-content").wait_for()
+                page.goto(base + project_path + "/-/branches")
+                page.get_by_role("button", name="More actions", exact=True).first.click()
+                page.get_by_test_id("delete-merged-branches-button").click()
+                dialog = page.get_by_role("dialog")
+                confirm = dialog.get_by_test_id("delete-merged-branches-confirmation-button")
+                expect(confirm).to_be_disabled()
+                dialog.get_by_role("textbox").fill("delete")
+                expect(confirm).to_be_enabled()
+                dialog.get_by_test_id("delete-merged-branches-cancel-button").click()
+                expect(dialog).to_be_hidden()
+                badge = page.get_by_test_id("branch-container").filter(has_text=branch).get_by_role("link", name="!1")
+                expect(badge).to_have_attribute("title", "Open - Review documentation")
+                badge.click()
+                page.wait_for_url(url + "/1")
                 for name in ["notes-tab","commits-tab","diffs-tab"]:
                     expect(page.get_by_test_id(name)).to_be_visible()
+                expect(page.get_by_role("link", name="Pipelines 0", exact=True)).to_be_visible()
+                expect(page.get_by_test_id("related-work-items-container")).to_contain_text("Work items")
+                expect(page.get_by_text("No estimate or time spent", exact=True)).to_be_visible()
+                page.locator('a[data-action="reports"]').first.click()
+                expect(page.get_by_text("No pipeline results yet", exact=True)).to_be_visible()
+                page.reload()
+                expect(page.get_by_text("No pipeline results yet", exact=True)).to_be_visible()
+                page.get_by_test_id("notes-tab").get_by_role("link").click()
                 assert page.get_by_test_id("title-content").inner_text()=="Review documentation"
                 expect(page.get_by_test_id("description-content")).to_have_text("Describe the setup in plain English.")
                 expect(page.get_by_test_id("description-content").locator("strong")).to_have_text("setup")
                 assert page.get_by_test_id("description-content").locator("strong").inner_text()=="setup"
                 expect(page.get_by_test_id("assignee-block-container")).to_contain_text("owner")
+                sidebar_activity(page, api, api_root)
+                sidebar_attributes(page, api, api_root + "/merge_requests/1")
                 viewer_id=api("/api/v4/users?username=outsider")[0]["id"]
                 api(api_root+"/members","POST",{"user_id":viewer_id,"access_level":20},201)
                 # Each process exclusively locks its repository root. The peer
@@ -196,9 +318,10 @@ def exercise(root):
                 assert page.get_by_test_id("selected-label-content").inner_text()=="UX"
                 field = page.get_by_test_id("comment-field")
                 frame = page.get_by_test_id("comment-form")
+                frame.get_by_role("button", name="Switch to plain text editing").click()
                 field.fill("Checked on Chromium")
                 field.evaluate("(el)=>el.setSelectionRange(11,19)")
-                field.press("Control+b")
+                field.press("ControlOrMeta+b")
                 assert field.input_value()=="Checked on **Chromium**"
                 frame.get_by_test_id("preview-toggle").click()
                 frame.locator(".js-vue-md-preview strong",has_text="Chromium").wait_for()
@@ -255,6 +378,7 @@ def exercise(root):
                 page.get_by_test_id("mr-code-dropdown").get_by_test_id("base-dropdown-toggle").click()
                 assert page.get_by_test_id("download-email-patches-menu-item").get_attribute("href").endswith("/1.patch")
                 assert page.get_by_test_id("download-plain-diff-menu-item").get_attribute("href").endswith("/1.diff")
+                pipeline_reports(page, api, api_root, url)
                 assert not errors, errors
                 browser.close()
             mr=api(api_root+"/merge_requests/1")
@@ -269,9 +393,9 @@ def exercise(root):
             expected_patch = smoke.git(env,"format-patch","--stdout","--binary","--signature=GitLab",
                                        base_sha+".."+commit,"--",cwd=checkout).stdout
             assert status==200 and patch==expected_patch and b"GIT binary patch" in patch
-            for suffix in ["/1","/1.diff","/1.patch","/1/commits","/1/edit","/new",""]:
+            for suffix in ["/1","/1.diff","/1.patch","/1/commits","/1/reports","/1/edit","/new",""]:
                 assert smoke.api(base,review_path+suffix,auth["outsider"])[0]==404
-            assert smoke.api(base,review_path+"/2",auth["owner"])[0]==404
+            assert smoke.api(base,review_path+"/3",auth["owner"])[0]==404
             native="/api/projects/"+quote("parent/child",safe="")+"/reviews/reviews/"
             item=api(native+"1")["review"]
             assert api(native+item["id"])["review"]==item

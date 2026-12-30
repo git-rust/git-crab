@@ -29,7 +29,7 @@ pub fn git() -> Command {
     clean_command("git")
 }
 
-pub fn clean_command(program: &str) -> Command {
+pub fn clean_command(program: impl AsRef<OsStr>) -> Command {
     let mut command = Command::new(program);
     command
         .env_clear()

@@ -101,12 +101,17 @@ struct RepositoryBlob {
     language: Option<&'static str>,
     simple_viewer: BlobViewer,
     rich_viewer: Option<BlobViewer>,
+    auxiliary_viewer: Option<BlobViewer>,
     #[graphql(skip)]
     blame_source: Option<blame::Source>,
 }
 
 #[ComplexObject]
 impl RepositoryBlob {
+    async fn raw_blob(&self) -> Option<&str> {
+        self.raw_text_blob.as_deref()
+    }
+
     async fn blame(
         &self,
         ctx: &Context<'_>,
@@ -193,40 +198,6 @@ impl BlobViewer {
             },
             loading_partial_name: "loading",
         }
-    }
-}
-
-fn blob_file_type(path: &str) -> Option<&'static str> {
-    let name = path.rsplit('/').next()?.to_ascii_lowercase();
-    let (stem, extension) = name
-        .split_once('.')
-        .map_or((name.as_str(), None), |(stem, ext)| (stem, Some(ext)));
-    if matches!(stem, "readme" | "index" | "_index")
-        && matches!(
-            extension,
-            None | Some(
-                "txt"
-                    | "mdown"
-                    | "mkd"
-                    | "mkdn"
-                    | "md"
-                    | "markdown"
-                    | "rmd"
-                    | "adoc"
-                    | "asciidoc"
-                    | "org"
-                    | "textile"
-                    | "rdoc"
-                    | "creole"
-                    | "wiki"
-                    | "mediawiki"
-                    | "rst"
-            )
-        )
-    {
-        Some("readme")
-    } else {
-        None
     }
 }
 
@@ -418,6 +389,42 @@ impl RepositoryObject {
     }
 
     #[graphql(complexity = "65 + child_complexity")]
+    async fn tree(
+        &self,
+        ctx: &Context<'_>,
+        path: Option<String>,
+        #[graphql(name = "ref")] reference: Option<String>,
+        ref_type: Option<RefType>,
+    ) -> Result<Option<sidebar::Tree>> {
+        let fields = ctx.look_ahead();
+        let tree = sidebar::lookup(
+            self,
+            path.as_deref().unwrap_or_default(),
+            reference.as_deref(),
+            ref_type,
+            None,
+            None,
+            sidebar::Fields {
+                entries: ["trees", "blobs", "submodules"]
+                    .iter()
+                    .any(|key| fields.field(key).exists()),
+                flat_path: fields
+                    .field("trees")
+                    .field("nodes")
+                    .field("flatPath")
+                    .exists(),
+                lfs_oid: fields
+                    .field("blobs")
+                    .field("nodes")
+                    .field("lfsOid")
+                    .exists(),
+            },
+        )
+        .await?;
+        Ok(tree.and_then(|mut connection| connection.nodes.pop()))
+    }
+
+    #[graphql(complexity = "65 + child_complexity")]
     async fn paginated_tree(
         &self,
         ctx: &Context<'_>,
@@ -429,6 +436,7 @@ impl RepositoryObject {
     ) -> Option<sidebar::TreeConnection> {
         let nodes = ctx.look_ahead().field("nodes");
         let fields = sidebar::Fields {
+            entries: true,
             flat_path: first != Some(0)
                 && nodes
                     .field("trees")
@@ -497,9 +505,23 @@ impl RepositoryObject {
         let selections = ctx.look_ahead().field("nodes");
         let blame_requested = selections.field("blame").exists();
         let blame_path_requested = selections.field("blamePath").exists();
-        let text_requested = selections.field("rawTextBlob").exists();
-        let viewer_requested =
-            selections.field("simpleViewer").exists() || selections.field("richViewer").exists();
+        let text_requested =
+            selections.field("rawTextBlob").exists() || selections.field("rawBlob").exists();
+        let auxiliary_requested = selections.field("auxiliaryViewer").exists()
+            && paths
+                .iter()
+                .any(|path| crate::v4::project_summary::is_readme(path));
+        let show_wiki = if auxiliary_requested {
+            crate::v4::wiki::web::home_slug(&ctx.data::<ApiRequest>()?.app, &self.repo)
+                .await
+                .map_err(graphql_error)?
+                .is_some()
+        } else {
+            false
+        };
+        let viewer_requested = show_wiki
+            || selections.field("simpleViewer").exists()
+            || selections.field("richViewer").exists();
         let actions_requested = selections.field("archived").exists()
             || selections.field("canModifyBlob").exists()
             || selections.field("canModifyBlobWithWebIde").exists()
@@ -648,6 +670,16 @@ impl RepositoryObject {
                 } else {
                     (read_rich && markdown::source(&bytes).is_some()).then(BlobViewer::markup)
                 };
+            let readme = crate::v4::project_summary::is_readme(&path);
+            let auxiliary_viewer =
+                (readme && show_wiki && lfs_size.is_none() && !prefix.contains(&0)).then(|| {
+                    BlobViewer {
+                        kind: BlobViewerType::Auxiliary,
+                        file_type: "readme",
+                        load_async: false,
+                        ..BlobViewer::markup()
+                    }
+                });
             let raw_text_blob = if read_text && !bytes.contains(&0) {
                 String::from_utf8(bytes).ok()
             } else {
@@ -690,10 +722,11 @@ impl RepositoryObject {
                 name: path.rsplit('/').next().map(str::to_owned),
                 web_path: Some(self.blob_path("blob", reference, ref_type, &path)?),
                 raw_path: Some(self.blob_path("raw", reference, ref_type, &path)?),
-                file_type: blob_file_type(&path),
+                file_type: readme.then_some("readme"),
                 language: blob_language(&path),
                 simple_viewer,
                 rich_viewer,
+                auxiliary_viewer,
                 path,
                 size: Some(BigInt(size)),
                 raw_size: Some(BigInt(lfs_size.unwrap_or(size))),

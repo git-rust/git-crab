@@ -105,6 +105,81 @@ impl Browser<'_> {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn project_overview_offers_wiki_creation_only_to_writers() -> std::io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let postgres = Postgres::start(root);
+    let (_app, base) = serve(postgres.forge(), root);
+    let owner = GitAccount::create(&postgres, root, &base, "owner");
+    let reader = GitAccount::create(&postgres, root, &base, "reader");
+    let owner = Api::new(&base, &owner);
+    let reader = Api::new(&base, &reader);
+    let project = owner.post(
+        "/api/v4/projects",
+        json!({"name":"manual","initialize_with_readme":true}),
+    );
+    let scope = format!("/api/v4/projects/{}", project["id"]);
+    owner.post(
+        &format!("{scope}/members"),
+        json!({"username":"reader","access_level":20}),
+    );
+    let sidebar = |api: Api<'_>| {
+        let html = api.expect("GET", "/owner/manual", None, 200);
+        between(&html, r#"data-testid="project-page-sidebar">"#, "</aside>").to_owned()
+    };
+    let create = "/owner/manual/-/wikis/home?view=create";
+    let readme = "/owner/manual/-/blob/main/README.md";
+    let auxiliary = format!("{readme}?format=json&viewer=auxiliary");
+    let empty = sidebar(owner);
+    assert!(empty.contains("Add Wiki") && empty.contains(create));
+    assert!(!sidebar(reader).contains("/-/wikis"));
+    owner.expect("GET", create, None, 200);
+    reader.expect("GET", create, None, 403);
+    assert!(
+        !owner
+            .expect("GET", readme, None, 200)
+            .contains("the wiki</a>")
+    );
+    owner.expect("GET", &auxiliary, None, 404);
+    owner.post(
+        &format!("{scope}/wikis"),
+        json!({"title":"home","content":"Welcome"}),
+    );
+    for api in [owner, reader] {
+        let links = sidebar(api);
+        assert!(links.contains(r#"href="/owner/manual/-/wikis""#));
+        assert!(!links.contains("Add Wiki"));
+        let link = r#"href="/owner/manual/-/wikis/home">the wiki</a>"#;
+        assert!(api.expect("GET", readme, None, 200).contains(link));
+        assert!(
+            api.get(&auxiliary)["html"]
+                .as_str()
+                .is_some_and(|html| html.contains(link))
+        );
+        let doc = r#"query { project(fullPath:"owner/manual") {
+            repository { blobs(paths:["README.md"],ref:"main") {
+                nodes { auxiliaryViewer { type } }
+            } }
+        } }"#;
+        let result = api.graphql(doc, json!({}))?;
+        assert_eq!(
+            result["data"]["project"]["repository"]["blobs"]["nodes"][0]["auxiliaryViewer"]["type"],
+            "auxiliary"
+        );
+    }
+    owner.put(&scope, json!({"wiki_access_level":"disabled"}));
+    assert!(!sidebar(owner).contains("/-/wikis"));
+    reader.expect("GET", &auxiliary, None, 404);
+    assert!(
+        !reader
+            .expect("GET", readme, None, 200)
+            .contains("the wiki</a>")
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn sorting_keeps_the_scope_of_a_wiki_page_list() {
     let temp = tempfile::Builder::new()
         .prefix("forge-wiki-sort-")
@@ -423,6 +498,66 @@ fn attachments_and_page_actions_keep_their_own_addresses() {
     );
     let file = browser.follow(wiki, &format!("{wiki}/{attached}"));
     assert_eq!(file.as_deref(), Some(b"history fixture".as_slice()));
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn wiki_activity_tracks_page_changes_and_respects_current_visibility() {
+    let dir = tempfile::tempdir().expect("wiki fixture");
+    let root = dir.path();
+    let db = Postgres::start(root);
+    let (_app, base) = serve(db.forge(), root);
+    let owner = GitAccount::create(&db, root, &base, "owner");
+    let reader = GitAccount::create(&db, root, &base, "reader");
+    let api = Api::new(&base, &owner);
+    let project = api.post(
+        "/api/v4/projects",
+        json!({"name":"manual","visibility":"public"}),
+    );
+    let project = format!("/api/v4/projects/{}", project["id"]);
+    let pages = format!("{project}/wikis");
+    let feed = |actor: &GitAccount| {
+        let (status, body) = request(
+            &base,
+            "/owner/manual/-/activity",
+            &["--header", &actor.basic, "--cookie", "event_filter=wiki"],
+        );
+        assert_eq!(status, 200);
+        serde_json::from_str::<Value>(&body).expect("activity feed")
+    };
+    api.post(
+        &format!("{project}/issues"),
+        json!({"title":"Separate issue"}),
+    );
+    api.post(&pages, json!({"title":"Guide/Start","content":"first"}));
+    api.put(
+        &format!("{pages}/Guide%2FStart"),
+        json!({"title":"Guide/Install","content":"second"}),
+    );
+    let visible = feed(&reader);
+    assert_eq!(visible["count"], 2);
+    let html = visible["html"].as_str().expect("wiki events");
+    assert!(html.contains("created wiki page"));
+    assert!(html.contains("updated wiki page"));
+    assert!(html.contains(r#"href="/owner/manual/-/wikis/Guide/Install""#));
+    assert!(!html.contains("Separate issue"));
+    api.put(&project, json!({"wiki_access_level":"private"}));
+    assert_eq!(feed(&reader)["count"], 0);
+    api.post(
+        &format!("{project}/members"),
+        json!({"username":"reader","access_level":20}),
+    );
+    assert_eq!(feed(&reader)["count"], 2);
+    api.expect("DELETE", &format!("{pages}/Guide%2FInstall"), None, 204);
+    let deleted = feed(&reader);
+    assert_eq!(deleted["count"], 3);
+    assert!(
+        deleted["html"]
+            .as_str()
+            .is_some_and(|html| html.contains("deleted wiki page"))
+    );
+    api.put(&project, json!({"wiki_access_level":"disabled"}));
+    assert_eq!(feed(&owner)["count"], 0);
 }
 
 #[test]

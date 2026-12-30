@@ -4,7 +4,7 @@ use crate::{
     App,
     access::{Permission, WebResult, internal},
     repository::{LIST_LIMIT, Repo},
-    v4::{Project, housekeeping, integrations::wiki, lifecycle},
+    v4::{Project, housekeeping, lifecycle, wiki::web as wiki},
     web::escape,
 };
 use std::{fmt::Write, time::Duration};
@@ -14,6 +14,12 @@ pub(super) struct Sidebar {
     pub languages: String,
     pub extra_stats: String,
     pub buttons: String,
+}
+
+pub(super) struct Settings {
+    pub empty: bool,
+    pub shortcuts: bool,
+    pub ci_enabled: bool,
 }
 
 fn files(tree: &[u8], description: bool) -> (String, Vec<&str>) {
@@ -138,28 +144,29 @@ fn anchor(html: &mut String, link: &str, icon: &str, label: &str) {
     write!(html,r#"<li class="nav-item gl-leading-1"><a class="nav-link stat-link !gl-px-0 !gl-pb-2 {class}" href="{link}">{icon}{label}</a></li>"#).unwrap();
 }
 
+fn disabled(html: &mut String, label: &str, reason: &str) {
+    let icon = sprite("plus", "gl-fill-icon-subtle gl-mr-3");
+    html.push_str(&format!(r#"<li class="nav-item gl-leading-1">
+<span class="gl-inline-block has-tooltip" tabindex="0" title="{}">
+<button class="gl-button btn disabled btn-md btn-default stat-text gl-flex gl-items-center btn-link !gl-px-0 !gl-pb-2" disabled aria-disabled="true" type="button"><span class="gl-button-text">
+<span>{icon}{}</span></span></button></span></li>"#, escape(reason), escape(label)));
+}
+
 pub(super) async fn build(
     app: &App,
     project: &Project,
     repo: &Repo,
     root: &str,
     lang: &str,
-    empty: bool,
-    ci_enabled: bool,
+    settings: Settings,
 ) -> WebResult<Sidebar> {
     let mut sidebar = Sidebar::default();
     let manage = repo.permission >= Permission::Maintain;
     let branch = &project.default_branch;
-    let writable = repo.permission >= Permission::Write
-        && lifecycle::is_writable(&mut *app.db.acquire().await.map_err(internal)?, project.id)
-            .await?
-        && crate::protection::branches::Policy::load(&repo.path)
-            .map_err(internal)?
-            .can_push(branch.as_bytes(), repo.permission.level());
 
     // Sidebar metadata is optional. Skip it on large trees instead of blocking the project page.
     let budget = Duration::from_millis(750);
-    let tree = if empty {
+    let tree = if settings.empty {
         Some(Vec::new())
     } else {
         let head = format!("refs/heads/{branch}");
@@ -185,9 +192,22 @@ pub(super) async fn build(
     let ru = lang == "ru";
     let mut view = String::new();
     let mut add = String::new();
-    if let Some(tree) = tree {
-        let (bar, paths) = files(&tree, !project.description.is_empty());
+    let files = tree.as_deref().map(|tree| {
+        let (bar, paths) = files(tree, !project.description.is_empty());
         sidebar.languages = bar;
+        paths
+    });
+    if !settings.shortcuts {
+        return Ok(sidebar);
+    }
+    if let Some(paths) = files {
+        let collaborator = repo.permission >= Permission::Write
+            && lifecycle::is_writable(&mut *app.db.acquire().await.map_err(internal)?, project.id)
+                .await?;
+        let writable = collaborator
+            && crate::protection::branches::Policy::load(&repo.path)
+                .map_err(internal)?
+                .can_push(branch.as_bytes(), repo.permission.level());
         let encoded = with_path(&app.origin, branch.split('/'))?;
         let branch = encoded.path();
         for (file, label, icon) in [
@@ -196,16 +216,10 @@ pub(super) async fn build(
             ("CHANGELOG", "CHANGELOG", "doc-text"),
             ("CONTRIBUTING.md", "CONTRIBUTING", "doc-text"),
             ("CITATION.cff", "CITATION.cff", "doc-text"),
-            (".gitlab-ci.yml", "CI/CD", "rocket"),
         ] {
-            let ci = file == ".gitlab-ci.yml";
-            if ci && !ci_enabled {
-                continue;
-            }
             if let Some(path) = paths.iter().find(|p| {
                 p.eq_ignore_ascii_case(file)
-                    || (!ci
-                        && !label.contains('.')
+                    || (!label.contains('.')
                         && p.split('.')
                             .next()
                             .is_some_and(|stem| stem.eq_ignore_ascii_case(label)))
@@ -228,18 +242,12 @@ pub(super) async fn build(
                 } else {
                     label
                 };
-                let label = match (ci, ru) {
-                    (true, true) => "Конфигурация CI/CD",
-                    (true, false) => "CI/CD configuration",
-                    _ => label,
-                };
                 anchor(&mut view, &href, icon, label);
             } else if writable {
-                let label = match (ci, ru) {
-                    (true, true) => "Настроить CI/CD".to_owned(),
-                    (true, false) => "Set up CI/CD".to_owned(),
-                    (false, true) => format!("Добавить {label}"),
-                    _ => format!("Add {label}"),
+                let label = if ru {
+                    format!("Добавить {label}")
+                } else {
+                    format!("Add {label}")
                 };
                 anchor(
                     &mut add,
@@ -249,14 +257,91 @@ pub(super) async fn build(
                 );
             }
         }
+        let configured = paths.contains(&".gitlab-ci.yml");
+        if collaborator && manage && !settings.empty {
+            if settings.ci_enabled && !configured {
+                disabled(
+                    &mut view,
+                    if ru {
+                        "Включить Auto DevOps"
+                    } else {
+                        "Enable Auto DevOps"
+                    },
+                    if ru {
+                        "Auto DevOps недоступен в GitCrab"
+                    } else {
+                        "Auto DevOps is unavailable in GitCrab"
+                    },
+                );
+            }
+            disabled(
+                &mut add,
+                if ru {
+                    "Добавить кластер Kubernetes"
+                } else {
+                    "Add Kubernetes cluster"
+                },
+                if ru {
+                    "Агент Kubernetes недоступен в GitCrab"
+                } else {
+                    "The Kubernetes agent is unavailable in GitCrab"
+                },
+            );
+        }
+        let setup = if ru {
+            "Настроить CI/CD"
+        } else {
+            "Set up CI/CD"
+        };
+        let config = if ru {
+            "Конфигурация CI/CD"
+        } else {
+            "CI/CD configuration"
+        };
+        if collaborator && !settings.ci_enabled {
+            disabled(
+                &mut view,
+                setup,
+                if ru {
+                    "CI/CD отключён для этого проекта"
+                } else {
+                    "CI/CD is disabled for this project"
+                },
+            );
+        } else if collaborator {
+            let editor = format!("{root}/-/ci/editor");
+            if configured {
+                anchor(&mut view, &editor, "rocket", config);
+            } else {
+                anchor(&mut add, &editor, "plus", setup);
+            }
+        } else if configured && settings.ci_enabled {
+            anchor(
+                &mut view,
+                &format!("{root}/-/blob{branch}/.gitlab-ci.yml"),
+                "rocket",
+                config,
+            );
+        }
     }
-    if wiki::links(app, project, &repo.actor).await?.builtin {
-        anchor(
+    match wiki::shortcut(app, project, repo).await? {
+        Some(wiki::Shortcut::Open) => anchor(
             &mut view,
             &format!("{root}/-/wikis"),
             "book",
             if ru { "Вики" } else { "Wiki" },
-        );
+        ),
+        Some(wiki::Shortcut::Create) => anchor(
+            &mut add,
+            &format!("{root}/-/wikis/home?view=create"),
+            "plus",
+            if ru {
+                "Добавить вики"
+            } else {
+                "Add Wiki"
+            },
+        ),
+        None => {}
     }
     if manage {
         anchor(

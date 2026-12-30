@@ -72,6 +72,8 @@ pub(crate) struct Profile {
     pub(crate) preferred_language: Option<String>,
     pub(crate) text_editor: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) project_shortcut_buttons: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) appearance: Option<crate::profile_settings::Appearance>,
     pub(crate) private_profile: Option<bool>,
     pub(crate) timezone: Option<String>,

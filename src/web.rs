@@ -812,7 +812,16 @@ pub async fn revision(
     }
     if matches!(
         kind.as_str(),
-        "tree" | "blob" | "blame" | "raw" | "commits" | "commit" | "new" | "edit"
+        "tree"
+            | "blob"
+            | "blame"
+            | "raw"
+            | "graphs"
+            | "network"
+            | "commits"
+            | "commit"
+            | "new"
+            | "edit"
     ) {
         let result = crate::v4::web_repository::browse(
             &app, &headers, &owner, &name, &kind, &reference, &uri,
@@ -822,7 +831,15 @@ pub async fn revision(
             Err(error)
                 if matches!(
                     kind.as_str(),
-                    "tree" | "blob" | "blame" | "raw" | "commits" | "new" | "edit"
+                    "tree"
+                        | "blob"
+                        | "blame"
+                        | "raw"
+                        | "graphs"
+                        | "network"
+                        | "commits"
+                        | "new"
+                        | "edit"
                 ) =>
             {
                 repository_route_login(
@@ -860,6 +877,15 @@ pub async fn revision(
                 result => result,
             };
         }
+    }
+    if kind == "ci" && reference == "editor" {
+        let path = format!("{owner}/{name}");
+        return match crate::v4::web_repository::stock_pipeline::editor(&app, &headers, &path, &uri)
+            .await
+        {
+            Err(error) => repository_route_login(&app, &headers, &method, &uri, &path, error).await,
+            page => page,
+        };
     }
     if kind == "pipelines" {
         use crate::v4::web_repository::stock_pipeline;

@@ -113,6 +113,7 @@ pub(super) async fn update(
         request.headers.clone(),
         &project,
         changes,
+        None,
     )
     .await;
     Ok(ProjectCiCdSettingsUpdatePayload {

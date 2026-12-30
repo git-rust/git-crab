@@ -165,15 +165,15 @@ async fn show(
     page(&app, &headers, &actor, notice).await
 }
 
-struct Avatar {
-    content_type: &'static str,
-    content: Bytes,
+pub(crate) struct Avatar {
+    pub(crate) content_type: &'static str,
+    pub(crate) content: Bytes,
 }
 
 impl Avatar {
-    fn parse(content: Bytes) -> Result<Self, String> {
+    pub(crate) fn parse(content: Bytes) -> Result<Self, &'static str> {
         if content.len() > 200 * 1024 {
-            return Err("The maximum avatar file size allowed is 200 KiB.".into());
+            return Err("The maximum avatar file size allowed is 200 KiB.");
         }
         let content_type = match content.as_ref() {
             [137, 80, 78, 71, 13, 10, 26, 10, ..] => "image/png",
@@ -197,7 +197,7 @@ impl Avatar {
                 b'P',
                 ..,
             ] => "image/webp",
-            _ => return Err("Avatar file format is not supported.".into()),
+            _ => return Err("Avatar file format is not supported."),
         };
         Ok(Self {
             content_type,
@@ -825,18 +825,18 @@ async fn page(
     let text = |value: &Option<String>| escape(value.as_deref().unwrap_or_default());
     let notice = notice.map_or_else(String::new, |(error, message)| stock::flash(error, message));
     let (avatar_controls, avatar_crop) = stock::avatar_controls(app, browser, account.has_avatar);
-    let timezone = profile.timezone.as_deref().unwrap_or_default();
-    let timezones = chrono_tz::TZ_VARIANTS
-        .iter()
-        .map(|zone| {
-            let name = zone.name();
-            let selected = if name == timezone { " selected" } else { "" };
-            format!(r#"<option value="{name}"{selected}>{name}</option>"#)
-        })
-        .collect::<String>();
     let content = format!(
         include_str!("../web/settings/profile.html"),
-        avatar_url = format_args!("/api/v4/users/{}/avatar", account.api_id),
+        avatar_url = if account.has_avatar {
+            format!("/api/v4/users/{}/avatar", account.api_id)
+        } else {
+            crate::v4::web_repository::stock_shell::NO_AVATAR.to_owned()
+        },
+        avatar_description = if account.has_avatar {
+            "You can change your avatar here"
+        } else {
+            "You can upload your avatar here"
+        },
         avatar_controls = avatar_controls,
         avatar_crop = avatar_crop,
         status_control = stock::status_fields(&status),
@@ -845,7 +845,8 @@ async fn page(
         pronouns = text(&profile.pronouns),
         pronunciation = text(&profile.pronunciation),
         email_fields = email_fields,
-        timezones = timezones,
+        timezone = text(&profile.timezone),
+        timezones = stock::timezones(),
         private_contributions_checked = if profile.include_private_contributions == Some(true) {
             "checked"
         } else {

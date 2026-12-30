@@ -187,7 +187,7 @@ pub(in crate::v4) async fn batch(
     Path(id): Path<String>,
     crate::v4::input::NestedInput(input): crate::v4::input::NestedInput<Batch>,
 ) -> WebResult<Response> {
-    let (repo, sha) = publish_batch(&app, &headers, &id, input).await?;
+    let (repo, sha) = publish_batch(&app, &headers, &id, input, None).await?;
     commit_response(repo, sha, StatusCode::CREATED).await
 }
 
@@ -246,11 +246,12 @@ pub(in crate::v4) async fn publish_batch(
     headers: &HeaderMap,
     id: &str,
     input: Batch,
+    expected_head: Option<&str>,
 ) -> WebResult<(Repo, String)> {
     if input.actions.is_empty() || input.actions.len() > 128 {
         return Err(bad_request("Expected 1 to 128 file actions"));
     }
-    publish(app, headers, id, input.commit, input.actions, None).await
+    publish(app, headers, id, input.commit, input.actions, expected_head).await
 }
 
 async fn publish(
@@ -282,9 +283,6 @@ async fn publish(
         .output(&["show-ref", "--verify", "--hash", "--", &full], 128)
         .await?;
     let old = current.as_deref().map(oid).transpose()?;
-    if expected_head.is_some() && old != expected_head {
-        return Err(bad_request("Branch changed while generating the changelog"));
-    }
     let start = edit.start_branch.as_deref().unwrap_or(&edit.branch);
     let parent = if start == edit.branch {
         if old.is_none()
@@ -307,6 +305,11 @@ async fn publish(
             .ok_or_else(|| bad_request("Start branch does not exist"))?;
         Some(oid(&raw)?.to_owned())
     };
+    if let Some(head) = expected_head
+        && parent.as_deref().unwrap_or_default() != head
+    {
+        return Err(bad_request("Branch changed while editing the file"));
+    }
     let (_temporary, staging) = object_view(&repo, None).await?;
     let stage = Repo::for_import(repo.id, staging, repo.actor.clone());
     if let Some(base) = &parent {

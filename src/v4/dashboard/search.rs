@@ -2,7 +2,7 @@
 use super::super::{groups, tree, viewer, web_repository};
 use crate::{
     App,
-    access::{WebResult, internal, missing},
+    access::{WebResult, internal},
     repository::LIST_LIMIT,
 };
 use axum::{
@@ -19,7 +19,7 @@ pub(super) async fn files(
     headers: HeaderMap,
     Path((owner, project, tail)): Path<(String, String, String)>,
 ) -> WebResult<Json<Vec<String>>> {
-    let reference = tail.strip_suffix(".json").ok_or_else(missing)?;
+    let reference = tail.strip_suffix(".json").unwrap_or(&tail);
     let repo = web_repository::open(&app, &headers, &owner, &project).await?;
     let commit = tree::resolve(&repo, Some(reference)).await?;
     let files = repo

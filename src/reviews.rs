@@ -1946,7 +1946,7 @@ pub(crate) async fn guard_edit(conn: &mut PgConnection, id: Uuid) -> WebResult<(
     Ok(())
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 pub(crate) struct ReviewEdit {
     #[serde(skip)]
     description_is_null: bool,

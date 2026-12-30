@@ -48,6 +48,7 @@ async fn forms(app: &App, p: &Project, path: &str, info: &Value) -> WebResult<St
     let mut current = json!({
         "visibilityLevel": match p.visibility.as_str() {"private"=>0,"internal"=>10,_=>20},
         "lfsEnabled":info["lfs_enabled"],
+        "requestAccessEnabled":info["request_access_enabled"],
         "packagesEnabled":info["packages_enabled"],
         "packageRegistryAllowAnyoneToPullOption":true,
     });
@@ -62,6 +63,8 @@ async fn forms(app: &App, p: &Project, path: &str, info: &Value) -> WebResult<St
     permissions["currentSettings"] = current;
     Ok(format!(
         include_str!("../../../web/project_settings/forms.html"),
+        avatar = p.avatar_path().unwrap_or_default(),
+        removable = p.has_avatar,
         path = path,
         id = p.api_id,
         name = escape(&p.display_name),

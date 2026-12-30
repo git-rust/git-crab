@@ -127,17 +127,23 @@ def check_scoped_notifications(page, context, peer, base):
     groups = [create("/groups", name=f"Team {n:02d}", path=f"team-{n:02d}") for n in range(21)]
     project = create("/projects", name="Inbox", path="inbox", namespace_id=groups[0]["id"],
                      visibility="private", initialize_with_readme=True)
+    personal = create("/projects", name="Notebook", path="notebook", visibility="private")
+    page.goto(base + "/-/profile/notifications")
+    projects = page.locator("main #projects")
+    expect(projects.locator(".project-name")).to_have_text("Notebook")
+    expect(projects.get_by_test_id("notification-dropdown")).to_contain_text("Global")
+    assert context.request.get(api + f"/projects/{personal['id']}/notification_settings").json()["level"] == "global"
     settings = api + f"/projects/{project['id']}/notification_settings"
     assert context.request.put(settings, headers=origin, data={"level": "watch"}).status == 200
     check_project_notification_menu(page, peer, project, settings, origin)
     page.goto(base + "/-/profile/notifications")
     teams = page.locator("main #groups")
-    projects = page.locator("main #projects")
     expect(teams.get_by_test_id("crud-count")).to_have_text("21")
     expect(teams.locator("ul.content-list > li")).to_have_count(20)
-    expect(projects.locator(".namespace-name")).to_have_text("Team 00 /")
-    expect(projects.locator(".project-name")).to_have_text("Inbox")
-    expect(projects.get_by_test_id("notification-dropdown")).to_contain_text("Watch")
+    expect(projects.locator(".project-name")).to_have_text(["Inbox", "Notebook"])
+    inbox = projects.get_by_role("listitem").filter(has_text="Inbox")
+    expect(inbox.locator(".namespace-name")).to_have_text("Team 00 /")
+    expect(inbox.get_by_test_id("notification-dropdown")).to_contain_text("Watch")
     teams.get_by_test_id("kaminari-pagination-next").click()
     expect(teams.locator('[aria-current="page"]')).to_have_text("2")
     expect(teams.locator("ul.content-list > li")).to_have_count(1)

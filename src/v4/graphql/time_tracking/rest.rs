@@ -20,7 +20,7 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 #[derive(Clone, Copy)]
-enum Kind {
+pub(super) enum Kind {
     Issue,
     Review,
 }
@@ -92,7 +92,12 @@ impl Stats {
 }
 
 impl Kind {
-    async fn context(self, app: &App, actor: String, id: &str) -> WebResult<issues::Context> {
+    pub(super) async fn context(
+        self,
+        app: &App,
+        actor: String,
+        id: &str,
+    ) -> WebResult<issues::Context> {
         match self {
             Self::Issue => issues::Context::issue_reader_for(app, actor, id).await,
             Self::Review => issues::Context::reader_for(app, actor, id).await,
@@ -176,28 +181,7 @@ async fn write(
         Entry::default()
     };
     let mut tx = app.db.begin().await.map_err(internal)?;
-    let minimum = match kind {
-        Kind::Issue => Permission::Plan,
-        Kind::Review => Permission::Write,
-    };
-    if ctx.permission < minimum
-        || (ctx.project.direct_level.is_none() && ctx.project.group_level.is_none())
-    {
-        kind.target(&mut tx, &ctx, iid).await?;
-        return Err(WebError(StatusCode::FORBIDDEN, "403 Forbidden"));
-    }
-    ctx.lock_issue_membership(&mut tx).await?;
-    access::lock_token(&mut tx, &ctx.actor, &token).await?;
-    // Serialize corrections and resets on the parent before reading the current sum.
-    let target = kind.target(&mut tx, &ctx, iid).await?;
-    let lock = match target {
-        Target::Issue(id) => sqlx::query("SELECT FROM issues WHERE id=$1 FOR UPDATE").bind(id),
-        Target::Review(id) => sqlx::query("SELECT FROM reviews WHERE id=$1 FOR UPDATE").bind(id),
-    };
-    lock.fetch_optional(&mut *tx)
-        .await
-        .map_err(internal)?
-        .ok_or_else(missing)?;
+    let target = lock_target(&mut tx, kind, &ctx, iid, &token).await?;
     let mut stats = target.stats(&mut tx).await?;
     let duration = entry.duration.or(query.duration);
     let seconds = duration.as_deref().and_then(duration::parse);
@@ -273,4 +257,36 @@ async fn write(
     update.execute(&mut *tx).await.map_err(internal)?;
     tx.commit().await.map_err(internal)?;
     Ok((status, stats.json()).into_response())
+}
+
+pub(super) async fn lock_target(
+    db: &mut PgConnection,
+    kind: Kind,
+    ctx: &issues::Context,
+    iid: i64,
+    token: &[u8; 32],
+) -> WebResult<Target> {
+    let minimum = match kind {
+        Kind::Issue => Permission::Plan,
+        Kind::Review => Permission::Write,
+    };
+    if ctx.permission < minimum
+        || (ctx.project.direct_level.is_none() && ctx.project.group_level.is_none())
+    {
+        kind.target(db, ctx, iid).await?;
+        return Err(WebError(StatusCode::FORBIDDEN, "403 Forbidden"));
+    }
+    ctx.lock_issue_membership(db).await?;
+    access::lock_token(db, &ctx.actor, token).await?;
+    // Serialize corrections and resets on the parent before reading the current sum.
+    let target = kind.target(db, ctx, iid).await?;
+    let lock = match target {
+        Target::Issue(id) => sqlx::query("SELECT FROM issues WHERE id=$1 FOR UPDATE").bind(id),
+        Target::Review(id) => sqlx::query("SELECT FROM reviews WHERE id=$1 FOR UPDATE").bind(id),
+    };
+    lock.fetch_optional(&mut *db)
+        .await
+        .map_err(internal)?
+        .ok_or_else(missing)?;
+    Ok(target)
 }

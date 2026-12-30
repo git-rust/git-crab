@@ -37,6 +37,8 @@ mod notes;
 mod pipelines;
 
 const ENTRY: &str = "/assets/webpack/pages.projects.merge_requests.show.19f70f99.chunk.js";
+const REPORTS_ENTRY: &str =
+    "/assets/webpack/pages.projects.merge_requests.reports.bedcb7f2.chunk.js";
 const ASSETS: &str = include_str!("stock_merge_request_assets.html");
 
 #[derive(Clone, Copy)]
@@ -45,6 +47,7 @@ pub(crate) enum Read {
     Commits,
     CommitData,
     Pipelines,
+    Reports,
     Data,
     Widget,
     CachedWidget,
@@ -88,6 +91,7 @@ pub(crate) fn read_action(reference: &str) -> Option<(i64, Read)> {
             "commits" => Read::Commits,
             "commits.json" => Read::CommitData,
             "pipelines" => Read::Pipelines,
+            "reports" => Read::Reports,
             "widget.json" => Read::Widget,
             "cached_widget.json" => Read::CachedWidget,
             "discussions.json" => Read::Discussions,
@@ -304,8 +308,34 @@ impl View {
             .repo
             .commit(Some(&format!("refs/heads/{}", self.row.target_branch)))
             .await?;
+        let pipeline = data
+            .get("head_pipeline")
+            .filter(|head| head.is_object())
+            .map(|head| {
+                let active = matches!(
+                    head["status"].as_str(),
+                    Some(
+                        "waiting_for_resource"
+                            | "preparing"
+                            | "waiting_for_callback"
+                            | "pending"
+                            | "running"
+                    )
+                );
+                let path = &head["detailed_status"]["details_path"];
+                let project_path = path
+                    .as_str()
+                    .and_then(|path| path.rsplit_once("/-/pipelines/"))
+                    .map(|(project, _)| project);
+                json!({
+                    "id":head["id"], "iid":head["iid"], "active":active,
+                    "path":path, "project_path":project_path,
+                    "details":{"status":head["detailed_status"]},
+                })
+            });
         Ok(json!({
             "id":self.row.api_id,"iid":self.row.iid,"title":self.row.title,"description":self.row.description,"state":self.state(),
+            "pipeline":pipeline,
             "source_branch":self.row.source_branch,"target_branch":self.row.target_branch,"target_branch_sha":target_sha,
             "source_project_id":data["source_project_id"],"target_project_id":self.project.api_id,
             "source_branch_exists":source_tree.is_some() && self.state.revisions.is_some() && self.state.source_removed != Some(true),
@@ -734,6 +764,31 @@ impl View {
         let show_pipelines = ci_visibility::stored(&app.db, &self.project)
             .await?
             .is_none_or(|settings| settings.builds_access_level != ci_visibility::Level::Disabled);
+        let show_reports = show_pipelines
+            && app
+                .stock_ce_assets
+                .as_ref()
+                .is_some_and(|assets| assets.contains(REPORTS_ENTRY));
+        if active_action == "reports" && !show_reports {
+            return Err(missing());
+        }
+        let pipeline_count = if show_pipelines {
+            let projects = crate::v4::merge_requests::pipeline_projects(
+                app,
+                &self.repo.actor,
+                &self.project,
+                &self.row,
+            )
+            .await?;
+            let ids = projects
+                .iter()
+                .map(|project| project.id)
+                .collect::<Vec<_>>();
+            let head = self.state.revisions.as_ref().map(|refs| refs.head.as_str());
+            self.row.pipeline_count(&app.db, &ids, head).await?
+        } else {
+            0
+        };
         let candidate_tabs = [
             (
                 "notes",
@@ -757,6 +812,14 @@ impl View {
                 "Pipelines",
                 format!("{path}/pipelines"),
                 "js-pipelines-mr-count",
+                json!(pipeline_count),
+            ),
+            (
+                "reports",
+                "reports",
+                "Reports",
+                format!("{path}/reports"),
+                "js-reports-tab-count",
                 json!("-"),
             ),
             (
@@ -768,9 +831,11 @@ impl View {
                 json!("-"),
             ),
         ];
-        let visible_tabs = candidate_tabs
-            .iter()
-            .filter(|(tab, ..)| show_pipelines || *tab != "pipelines");
+        let visible_tabs = candidate_tabs.iter().filter(|(tab, ..)| match *tab {
+            "pipelines" => show_pipelines,
+            "reports" => show_reports,
+            _ => true,
+        });
         let tabs_data = visible_tabs
             .clone()
             .map(|(_, action, label, href, _, count)| json!([action, label, href, count]))
@@ -785,7 +850,7 @@ impl View {
         let tabs = visible_tabs.map(|(tab, action, label, href, class, count)| {
             let active = if *action == active_action { " active" } else { "" };
             let current = if *action == active_action { r#" aria-current="page""# } else { "" };
-            let toggle = if matches!(*action,"show"|"commits") || native_changes && *action == "diffs" || native_pipelines && *action == "pipelines" {
+            let toggle = if matches!(*action,"show"|"commits"|"reports") || native_changes && *action == "diffs" || native_pipelines && *action == "pipelines" {
                 r#" data-toggle="tabvue""#
             } else {
                 ""
@@ -842,10 +907,12 @@ impl View {
                 "notes_filters":{"Show all activity":0,"Show comments only":1,"Show history only":2},"default_notes_filter":0});
             profile
         };
+        let can_assign = editable && self.repo.permission >= crate::access::Permission::Write;
         let sidebar_options = json!({
             "endpoint":format!("{path}.json?serializer=sidebar_extras"),
-            "editable":"false","currentUser":current_user,"rootPath":"/","fullPath":self.project_path,
+            "editable":can_assign.to_string(),"currentUser":current_user,"rootPath":"/","fullPath":self.project_path,
             "iid":iid,"id":review_id,"issuableType":"merge_request",
+            "canCreateTimelogs":can_assign,"timeTrackingLimitToHours":false,
         })
         .to_string()
         .replace('<', "\\u003c");
@@ -972,9 +1039,11 @@ impl View {
               <div class="issuable-context-form inline-update js-issuable-update !gl-pr-2">
                 <div class="block assignee" data-testid="assignee-block-container"><div class="js-sidebar-assignees-root" data-field="merge_request" data-max-assignees="1"></div></div>
                 <div class="block reviewer" data-testid="reviewers-block-container"><div class="js-sidebar-reviewers-root" data-field="merge_request" data-signed-in="{signed_in}"></div></div>
-                <div class="js-sidebar-labels-widget-root" data-allow-label-create="false" data-allow-scoped-labels="false" data-can-edit="false" data-iid="{iid}"
+                <div class="js-sidebar-labels-widget-root" data-allow-label-create="false" data-allow-scoped-labels="false" data-can-edit="{can_assign}" data-iid="{iid}"
                      data-issuable-type="merge_request" data-labels-manage-path="/{project_path}/-/labels" data-project-issues-path="/{project_path}/-/merge_requests" data-project-path="{project_path}"></div>
-                <div class="block milestone" data-testid="sidebar-milestones"><div class="js-sidebar-milestone-widget-root" data-can-edit="false" data-project-path="{project_path}" data-iid="{iid}"></div></div>
+                <div class="block milestone" data-testid="sidebar-milestones"><div class="js-sidebar-milestone-widget-root" data-can-edit="{can_assign}" data-project-path="{project_path}" data-iid="{iid}"></div></div>
+                <div class="block related-work-items" data-testid="related-work-items-container"><div class="js-sidebar-related-work-items-root"></div></div>
+                <div class="js-sidebar-time-tracking-root block"></div>
                 <div class="js-sidebar-participants-widget-root"></div>
               </div>
             </div>
@@ -983,6 +1052,7 @@ impl View {
       </div>
       <div id="commits" class="tab-pane commits{commits_active}"></div>
       <div id="pipelines" class="tab-pane pipelines{pipelines_active}">{pipelines}</div>
+      {reports}
       <div id="diffs" class="tab-pane diffs{changes_active}">{changes}</div>
     </div>
     <div class="mr-loading-status"><div class="loading hide" role="status" aria-label="Loading"></div></div>
@@ -1017,6 +1087,20 @@ impl View {
             } else {
                 String::new()
             },
+            reports = if show_reports {
+                let active = if active_action == "reports" {
+                    " active"
+                } else {
+                    ""
+                };
+                format!(
+                    r#"<div id="reports" class="tab-pane reports{active}"><div id="js-reports-tab" data-base-path="{}/reports" data-project-path="{}" data-iid="{iid}"></div></div>"#,
+                    escape(&path),
+                    escape(&self.project_path)
+                )
+            } else {
+                String::new()
+            },
             changes_active = if active_action == "diffs" {
                 " active"
             } else {
@@ -1034,6 +1118,15 @@ impl View {
         } else {
             "Merge requests"
         };
+        // CE marks the initial tab as loaded before the first click. A deep link
+        // must therefore mount Reports through its own entry point.
+        let report_assets;
+        let (assets, page_id) = if active_action == "reports" {
+            report_assets = ASSETS.replace(ENTRY, REPORTS_ENTRY);
+            (report_assets.as_str(), "projects:merge_requests:reports")
+        } else {
+            (ASSETS, "projects:merge_requests:show")
+        };
         stock_shell::render(
             app,
             &self.project,
@@ -1042,8 +1135,8 @@ impl View {
                 lang,
                 active: "project_merge_request_list",
                 body: &body,
-                assets: ASSETS,
-                id: "projects:merge_requests:show",
+                assets,
+                id: page_id,
                 type_id: &iid.to_string(),
                 title: &format!(
                     "{} (!{iid}) · {section} · {} / {}",
@@ -1090,6 +1183,7 @@ pub(crate) async fn route(
         Read::Overview => view.overview(app, headers, "show", uri).await,
         Read::Commits => view.overview(app, headers, "commits", uri).await,
         Read::Pipelines => view.overview(app, headers, "pipelines", uri).await,
+        Read::Reports => view.overview(app, headers, "reports", uri).await,
         Read::CommitData => crate::v4::json::response(&view.commits(app, uri).await?),
         Read::Discussions => view.discussions(app, uri).await,
         Read::Data => crate::v4::json::response(&view.data(app, uri).await?),

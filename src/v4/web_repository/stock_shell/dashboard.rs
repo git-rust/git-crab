@@ -1,5 +1,5 @@
 //! Rails mount data for the CE dashboard, Explore and shared application layout.
-use super::{Page, create_groups, document, item, navigation, render};
+use super::{Account, Page, create_groups, document, item, navigation, render};
 use crate::{
     App,
     access::{WebResult, internal},
@@ -18,17 +18,6 @@ const PROJECTS: &str = concat!(
     r#"<link rel="stylesheet" href="/assets/page_bundles/dashboard_projects-f227daa82303faa1066949405020529290d8c3d61d99cc400ffc0664482930e9.css">"#,
     include_str!("../../../../web/profile/projects_styles.html")
 );
-
-#[derive(Default, sqlx::FromRow)]
-struct Account {
-    id: i64,
-    name: String,
-    avatar: bool,
-    appearance: Option<Value>,
-    instance_admin: bool,
-    can_create_project: bool,
-    can_create_group: bool,
-}
 
 fn list(path: &str, uri: &Uri) -> Option<(&'static str, &'static str)> {
     match path {
@@ -275,13 +264,7 @@ pub(in crate::v4) async fn application_with_profile(
     let account: Account = if actor.is_empty() {
         Account::default()
     } else {
-        sqlx::query_as("SELECT a.api_id AS id,coalesce(a.display_name,a.username) AS name,a.instance_admin,
-            a.profile_details->'appearance' AS appearance,
-            EXISTS(SELECT FROM account_avatars WHERE username=$1) AS avatar,
-            forge_personal_project_allowed(a.username) AS can_create_project,
-            a.instance_admin OR (a.can_create_group AND s.top_level_group_creation_enabled) AS can_create_group
-            FROM accounts a CROSS JOIN instance_settings s WHERE a.username=$1")
-        .bind(&actor).fetch_one(&app.db).await.map_err(internal)?
+        Account::load(app, &actor).await?
     };
     let explore = first == "explore";
     let section = list(path, uri);

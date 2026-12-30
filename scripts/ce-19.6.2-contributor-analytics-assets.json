@@ -1,0 +1,14 @@
+{
+  "/assets/webpack/79683.69823a03.chunk.js": {
+    "bytes": 27926,
+    "sha256": "4973482295a2c18f9276f84182605518853ee93d8dbff36e3a5eb235f1a7ba53"
+  },
+  "/assets/webpack/echarts.2323d4b7.chunk.js": {
+    "bytes": 1018556,
+    "sha256": "66140ef4dda095a4952b8a1179025cf36270dbb1920fc2900861222f02edbd4b"
+  },
+  "/assets/webpack/pages.projects.graphs.show.223ba259.chunk.js": {
+    "bytes": 44772,
+    "sha256": "2c155bc66bf9b88b8e0331bddadfa16aa92afabacda537398ee958b15c92566c"
+  }
+}

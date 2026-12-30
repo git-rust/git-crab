@@ -3,13 +3,14 @@
 WITH grants AS (
     SELECT p.actor,p.direct_level AS level,true AS direct,
            m.expires_at,coalesce(m.created_at,project.created_at) AS granted,
-           NULL::bigint AS ancestor
+           NULL::bigint AS ancestor,m.created_by_id
     FROM project_membership p JOIN projects project ON project.id=p.id
     LEFT JOIN members m ON m.project_id=p.id AND m.username=p.actor
+        AND forge_membership_active(m.expires_at) AND forge_project_member_level(m.role)=p.direct_level
     WHERE p.id=$1 AND p.direct_level IS NOT NULL
     UNION ALL
     SELECT m.username,m.access_level,($1 IS NULL AND m.namespace_id=n.id),
-           m.expires_at,m.created_at,m.namespace_id
+           m.expires_at,m.created_at,m.namespace_id,NULL
     FROM namespaces n JOIN group_members m ON m.namespace_id=ANY(n.traversal_ids)
     WHERE n.id=$2 AND n.kind='group' AND forge_membership_active(m.expires_at)
 ), eligible AS (
@@ -21,6 +22,8 @@ WITH grants AS (
     ORDER BY actor,level DESC,expires_at DESC NULLS FIRST,direct DESC,ancestor
 ), rows AS (
     SELECT a.api_id AS id,a.username,coalesce(a.display_name,a.username) AS name,
+           EXISTS(SELECT FROM account_avatars WHERE username=a.username) AS has_avatar,
+           creator.username AS creator_username,coalesce(creator.display_name,creator.username) AS creator_name,
            a.created_at,a.blocked,e.granted,e.level,e.direct,e.inherited,e.expires_at,
            e.direct AND e.level=50 AND ($1 IS NOT NULL OR (n.parent_id IS NULL AND
                NOT EXISTS(SELECT FROM group_members m WHERE m.namespace_id=$2 AND m.username<>a.username
@@ -35,6 +38,7 @@ WITH grants AS (
                WHERE v.username=a.username AND (p.id=$1 OR ($1 IS NULL AND $2=ANY(ns.traversal_ids)))
            ) END AS last_activity
     FROM effective e JOIN accounts a ON a.username=e.actor
+    LEFT JOIN accounts creator ON creator.api_id=e.created_by_id AND NOT creator.blocked AND NOT creator.resource_bot
     LEFT JOIN account_totp t ON a.api_id=t.id
     LEFT JOIN namespaces n ON n.id=e.ancestor AND (n.visibility='public' OR
         (n.visibility='internal' AND forge_can_read_internal($5)) OR

@@ -1,4 +1,6 @@
-use super::{Project, bad_request, input::Input, pipeline_create, readable_repository, tree};
+use super::{
+    Project, bad_request, ci_visibility, input::Input, pipeline_create, readable_repository, tree,
+};
 use crate::{
     App,
     access::{Permission, WebError, WebResult, internal},
@@ -69,6 +71,45 @@ async fn submitted(
     if repo.permission < Permission::Write {
         return Err(WebError(StatusCode::FORBIDDEN, "Write access required"));
     }
+    validate_content(&app, &repo, &project, &q).await
+}
+
+pub(super) async fn editor_repository(
+    app: &App,
+    headers: &HeaderMap,
+    id: &str,
+) -> WebResult<(Project, Repo)> {
+    let (project, repo) = readable_repository(app, headers, id).await?;
+    ci_visibility::existing_reader(&app.db, &project).await?;
+    pipeline_create::creation_policy(&app.db, project.id, repo.permission).await?;
+    Ok((project, repo))
+}
+
+pub(super) async fn editor_config(
+    app: &App,
+    headers: &HeaderMap,
+    id: &str,
+    content: String,
+    reference: Option<String>,
+    dry_run: bool,
+) -> WebResult<Value> {
+    let (project, repo) = editor_repository(app, headers, id).await?;
+    let q = Options {
+        content: Some(content),
+        reference,
+        dry_run,
+        include_jobs: true,
+        ..Options::default()
+    };
+    Ok(validate_content(app, &repo, &project, &q).await?.0)
+}
+
+async fn validate_content(
+    app: &App,
+    repo: &Repo,
+    project: &Project,
+    q: &Options,
+) -> WebResult<Json<Value>> {
     let content = q
         .content
         .as_deref()
@@ -78,7 +119,7 @@ async fn submitted(
         Err(WebError(StatusCode::NOT_FOUND, _)) => None,
         Err(e) => return Err(e),
     };
-    validate(&app, &repo, &project, &q, head.as_deref(), Some(content)).await
+    validate(app, repo, project, q, head.as_deref(), Some(content)).await
 }
 
 async fn validate(

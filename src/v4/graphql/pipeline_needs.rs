@@ -448,7 +448,7 @@ impl CiJob {
         let path = format!("/{}/{}", project.owner, project.name);
         let mut pipeline = Pipeline::new(id, &status, &path);
         pipeline.iid = Some(iid.to_string());
-        pipeline.project = Some(ProjectObject::new(project));
+        pipeline.project = Some(Box::new(ProjectObject::new(project)));
         Ok(Some(pipeline))
     }
 
@@ -895,7 +895,7 @@ pub(super) async fn project_job(
         let mut pipeline = Pipeline::new(pipeline_id, &status, &path);
         pipeline.iid = Some(pipeline_iid.to_string());
         pipeline.sha = Some(sha);
-        pipeline.project = Some(ProjectObject::new(project));
+        pipeline.project = Some(Box::new(ProjectObject::new(project)));
         Box::new(pipeline)
     });
     let mut job = CiJob::new(
@@ -987,7 +987,7 @@ async fn pipeline_links(
         let project_path = format!("/{}/{}", project.owner, project.name);
         let mut linked = Pipeline::new(row.pipeline_id, &row.pipeline_status, &project_path);
         linked.iid = Some(row.pipeline_iid.to_string());
-        linked.project = Some(ProjectObject::new(project));
+        linked.project = Some(Box::new(ProjectObject::new(project)));
         linked.cancelable = Some(cancelable(&row.pipeline_status));
         linked.retryable = Some(row.pipeline_retryable);
         let (bridge_project, bridge_source, downstream_path) = if incoming {
@@ -1391,7 +1391,7 @@ pub(super) async fn guest_summary(
     }
     let mut result = Pipeline::summary(id, &status);
     result.iid = Some(iid.to_string());
-    result.header = pipeline_header::Fields::status_summary(&status);
+    *result.header = pipeline_header::Fields::status_summary(&status);
     Ok(Some(result))
 }
 
@@ -1462,7 +1462,7 @@ pub(super) async fn pipeline_for(
     pipeline.cancelable = Some(!read_only && cancelable(&row.status));
     pipeline.retryable = row.retryable.map(|value| !read_only && value);
     if fields.field("project").exists() {
-        pipeline.project = Some(ProjectObject::new(project.clone()));
+        pipeline.project = Some(Box::new(ProjectObject::new(project.clone())));
     }
     let header = if pipeline_header::Fields::requested(fields) {
         Some(pipeline_header::load(&mut tx, row.id).await?)

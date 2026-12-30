@@ -37,18 +37,51 @@ def assert_commit_downloads(url, env, clone, sha):
 
 
 def pipeline_template(page, project, base):
+    desktop = page.viewport_size
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(project.web_url)
+    buttons = page.get_by_test_id("project-buttons")
+    setup = buttons.get_by_role("link", name="Set up CI/CD")
+    expect(setup).to_have_attribute("href", f"/{project.path_with_namespace}/-/ci/editor")
+    for action in ("Enable Auto DevOps", "Add Kubernetes cluster"):
+        unavailable = buttons.get_by_role("button", name=action)
+        expect(unavailable).to_be_disabled()
+        assert unavailable.bounding_box()["height"] == setup.bounding_box()["height"]
+    page.set_viewport_size(desktop)
     page.goto(project.web_url + "/-/pipelines")
     expect(page.get_by_role("heading", name="Get started with GitCrab CI/CD")).to_be_visible()
-    with page.expect_popup() as popup:
+    names = page.get_by_test_id("template-name")
+    expect(names).to_have_count(32)
+    cpp = page.get_by_role("listitem").filter(has=page.get_by_text("C++", exact=True))
+    expect(cpp.get_by_test_id("template-link")).to_have_attribute("href", re.compile(r"template=C%2B%2B$"))
+    rust = page.get_by_role("listitem").filter(has=page.get_by_text("Rust", exact=True))
+    logo = rust.get_by_test_id("template-logo")
+    expect(logo).to_have_js_property("complete", True)
+    assert logo.evaluate("img => img.naturalWidth") > 0
+    rust.get_by_role("link", name="Use template").click()
+    expect(page).to_have_url(project.web_url + "/-/ci/editor?template=Rust")
+    expect(page.locator(".monaco-editor").first).to_contain_text("rust:latest")
+    page.goto(project.web_url + "/-/pipelines")
+    with page.context.expect_event(
+        "request", predicate=lambda r: r.url.endswith("/api/graphql") and "getPipelineIid" in (r.post_data or "")
+    ) as pipeline, page.expect_popup() as popup:
         page.get_by_role("link", name="Try test template").click()
+    revision = pipeline.value.post_data_json["variables"]["sha"]
+    assert revision == project.branches.get(project.default_branch).commit["id"]
     editor = popup.value
-    expect(editor.get_by_test_id("file-name-field")).to_have_value(".gitlab-ci.yml")
+    expect(editor).to_have_url(project.web_url + "/-/ci/editor?template=Getting-Started")
+    expect(editor.get_by_test_id("source-branch-field")).to_have_value(project.default_branch)
     template = requests.get(base + "/api/v4/templates/gitlab_ci_ymls/Getting-Started", timeout=5).json()["content"]
-    expect(editor.locator("#editor .monaco-editor").first).to_contain_text(template.splitlines()[0][:24])
-    editor.get_by_test_id("blob-edit-header-commit-button").click()
-    editor.get_by_test_id("commit-change-modal-commit-button").click()
-    expect(editor.get_by_test_id("file-title-content")).to_have_text(".gitlab-ci.yml")
+    monaco = editor.locator(".monaco-editor").first
+    expect(monaco).to_contain_text(template.splitlines()[0][:24])
+    with editor.expect_response(lambda r: r.url.endswith("/api/graphql") and "commitCIFile" in r.request.post_data) as saved:
+        editor.get_by_test_id("commit-changes-button").click()
+    assert saved.value.request.post_data_json["variables"]["lastCommitId"] == revision
+    assert saved.value.ok and not saved.value.json().get("errors"), saved.value.json()
     assert project.files.raw(".gitlab-ci.yml", ref=project.default_branch).decode() == template
+    editor.goto(project.web_url)
+    editor.get_by_test_id("project-buttons").get_by_role("link", name="CI/CD configuration").click()
+    expect(monaco).to_contain_text(template.splitlines()[0][:24])
     editor.close()
 
 
@@ -209,6 +242,37 @@ def exercise(root):
             page = context.new_page()
             errors = []
             page.on("pageerror", lambda exc: errors.append(str(exc)))
+            graph = f"{url}/-/graphs/{encoded_ref}"
+            for kind, count in (("heads", 3), ("tags", 2)):
+                data = requests.get(graph + ".json", params={"ref_type": kind}, timeout=5)
+                data.raise_for_status()
+                assert len(data.json()) == count
+                assert data.json()[-2]["date"] == "2020-01-01"
+            page.goto(graph + "?ref_type=heads")
+            expect(page.get_by_role("heading", name="Contributor analytics")).to_be_visible()
+            expect(page.get_by_test_id("history-button")).to_have_attribute(
+                "href", urlsplit(url).path + "/-/commits/" + encoded_ref + "?ref_type=heads"
+            )
+            network = f"{url}/-/network/{encoded_ref}"
+            full = requests.get(network + ".json", params={"ref_type": "heads"}, timeout=5)
+            full.raise_for_status()
+            nodes = {item["id"]: item for item in full.json()["commits"]}
+            assert [parent[0] for parent in nodes[merged]["parents"]] == [tip, side]
+            assert nodes[tip]["space"] != nodes[side]["space"]
+            assert nodes[tip]["author"]["name"] == "File Owner"
+            for kind, revision in (("heads", tip), ("tags", old)):
+                date = git("show", "-s", "--format=%ct", revision)
+                expected = git("rev-list", "--topo-order", "--branches", "--tags", f"--until=@{date}").splitlines()
+                history = requests.get(network, params={"format": "json", "ref_type": kind, "filter_ref": 1}, timeout=5)
+                history.raise_for_status()
+                assert [item["id"] for item in history.json()["commits"]] == expected
+            page.goto(network + "?ref_type=heads")
+            figure = page.get_by_role("figure")
+            expect(figure.get_by_role("link", name="Merge binary fixture", exact=False)).to_be_visible()
+            search = page.get_by_placeholder("Enter a Git revision")
+            search.fill(old[:9])
+            search.press("Enter")
+            expect(figure).to_have_attribute("data-commit-id", old)
             page.goto(url)
             sidebar = page.get_by_test_id("project-page-sidebar")
             expect(sidebar.get_by_role("link", name="README", exact=True)).to_have_attribute(
@@ -249,6 +313,18 @@ def exercise(root):
             fresh = page.context.new_page()
             assert fresh.goto(bookmark).status == 200
             expect(fresh.locator("h2#user-content-install")).to_be_visible()
+            fresh.goto(url + "/-/blob/main/README.md")
+            search = fresh.get_by_test_id("file-tree-search-input")
+            expect(search).to_have_attribute("aria-keyshortcuts", "f")
+            fresh.keyboard.press("f")
+            expect(search).to_be_focused()
+            search.fill("line")
+            match = fresh.get_by_role("option").filter(has_text=name)
+            expect(match).to_be_visible()
+            search.press("ArrowDown")
+            expect(match).to_be_focused()
+            match.press("Enter")
+            expect(fresh.get_by_test_id("file-title-content")).to_have_text(name)
             fresh.close()
             expect(table.get_by_text("Add README and docs").first).to_be_visible()
             table.get_by_role("link", name="Add README and docs").first.click()
@@ -368,7 +444,7 @@ def exercise(root):
                 expect(second.locator(monaco).first).to_contain_text(template.splitlines()[0][:24])
                 for tab, content in ((first, "stages: [test]\n"), (second, "stale change\n")):
                     tab.locator(monaco).first.click()
-                    tab.keyboard.press("Control+a")
+                    tab.keyboard.press("ControlOrMeta+a")
                     tab.keyboard.insert_text(content)
                     tab.get_by_test_id("blob-edit-header-commit-button").click()
                     tab.get_by_test_id("commit-change-modal-commit-button").click()
@@ -396,10 +472,14 @@ def exercise(root):
             assert requests.get(private_raw, timeout=5).status_code == 404
             assert requests.get(private.web_url, auth=("visitor", tokens["visitor"]), timeout=5).status_code == 404
             assert requests.get(private_blob, auth=("owner", tokens["owner"]), timeout=5).status_code == 200
-            private_files = private.web_url + "/-/files/main.json"
-            assert requests.get(private_files, timeout=5).status_code == 404
-            assert requests.get(private_files, auth=("visitor", tokens["visitor"]), timeout=5).status_code == 404
-            assert "README.md" in requests.get(private_files, auth=("owner", tokens["owner"]), timeout=5).json()
+            for suffix in ("", ".json"):
+                for route in ("graphs", "network"):
+                    private_graph = f"{private.web_url}/-/{route}/main{suffix}"
+                    assert requests.get(private_graph, auth=("visitor", tokens["visitor"]), timeout=5).status_code == 404
+                private_files = private.web_url + "/-/files/main" + suffix
+                assert requests.get(private_files, timeout=5).status_code == 404
+                assert requests.get(private_files, auth=("visitor", tokens["visitor"]), timeout=5).status_code == 404
+                assert "README.md" in requests.get(private_files, auth=("owner", tokens["owner"]), timeout=5).json()
             for suffix in ("", ".diff", ".patch"):
                 commit_url = private.web_url + "/-/commit/" + old + suffix
                 assert requests.get(commit_url, timeout=5).status_code == 404

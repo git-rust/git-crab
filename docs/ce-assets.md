@@ -14,6 +14,45 @@ The project, group and dashboard work item lists, details and creation dialog us
 
 Track individual pages in the [route inventory](../tests/fixtures/ce-19.6.2/ce-web-routes.tsv). Only full CE pages qualify as upstream. A custom page that embeds a CE component still needs migration. The target is the original CE layout and behavior with GitCrab branding, served by Rust without Ruby or Rails.
 
+### Project overview and repository
+
+In **Preferences → Default views**, clear **Show shortcut buttons above files on project overview**
+to hide the project shortcuts. The commit, branch and tag counts stay visible.
+Writers can create the first Wiki page from **Add Wiki**. A README links to the Wiki when
+the viewer can read its home page. GitCrab shows Auto DevOps and Kubernetes as unavailable.
+
+Press **F** on a file page to focus the file tree filter. Use the arrow keys to select a result
+and press **Enter** to open it. To turn off the shortcut, clear **Enable keyboard shortcuts**
+in **Preferences** and save your changes.
+
+The branches page links to open merge requests from the same project. Under **More actions**,
+**Delete merged branches** asks you to type `delete`. It keeps the default branch, protected
+branches and branches used by open merge requests.
+
+Project writers can edit the assignee, labels and milestone from the merge request sidebar.
+These changes use the same permission checks as the merge request edit form.
+
+**Code → Repository graph** displays up to 650 commits. Choose **Display up to revision**
+to show history up to the commit date of a branch, tag or revision. The project overview still links to forks.
+**Analyze → Contributor analytics** groups the most recent 6,000 non-merge commits on the
+selected ref by author and date.
+
+### Pipeline editor
+
+Open **Build → Pipeline editor** or choose **Try test template** on an empty pipelines page.
+For a language or framework, choose **Use template** next to its name. The
+[suggestions](../web/ci_templates.json) follow the CE `Ci::PipelinesHelper` order and
+use the icons from the pinned image. GitCrab includes the 32 suggestions with matching
+files in its [template catalog](../src/v4/templates/gitlab_ci_ymls.json). The CE suggestion
+named `Terraform` has no corresponding file in this version.
+The editor uses the CE bundle and the [GitCrab CI validator](../src/v4/ci_lint.rs).
+It edits the project's `.gitlab-ci.yml`. It can start from a bundled template, check YAML,
+simulate a pipeline and commit to the current branch or a new branch. The editor requires
+write access and enabled CI/CD. Branch protection still applies at commit time.
+If the source branch has moved, reload the editor and reconcile your changes before retrying.
+
+GitCrab does not host the CI/CD component catalog or support an external CI configuration path.
+
 ### Pages pipeline wizard
 
 The original 19.6.2 wizard can omit installation and build steps when it reuses a mutated YAML document. In [the component adapter](../src/stock_ce_assets/page_adaptations.rs), Vue’s `markRaw` keeps YAML nodes outside its reactive proxies. Passing a fresh document clone to the stock Monaco watcher makes the preview and committed file include each step. The server verifies both SHA-256 digests and serves the adapted chunk at a separate immutable URL. The original bundle remains in `web/ce.zip`. [The browser test](../tests/pages_browser.py) submits the wizard, claims the job, uploads a site through the runner API and manages deployments.

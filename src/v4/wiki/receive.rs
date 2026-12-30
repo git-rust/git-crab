@@ -1,6 +1,6 @@
 // Receive into a private temporary clone. Git only reports success to the client after
 // both the page history and the published wiki branch are durable.
-use super::{Page, access, content, page, record, storage, title_path};
+use super::{Page, access, content, page, record_change, storage, title_path};
 use crate::{
     App,
     access::{Permission, WebError, WebResult, internal},
@@ -114,12 +114,13 @@ impl Stage {
                 "Wiki credential is no longer valid",
             ));
         }
-        self.publish_transaction(tx).await
+        self.publish_transaction(tx, Some(&repo.actor)).await
     }
 
     pub(super) async fn publish_transaction(
         &self,
         mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
+        actor: Option<&str>,
     ) -> WebResult<()> {
         let repo = &self.staged;
         let Some(head) = repo.commit(Some("refs/heads/main")).await? else {
@@ -250,14 +251,7 @@ impl Stage {
                     }
                     None => None,
                 };
-                if let Some(old) = &old
-                    && new.as_ref().is_none_or(|p| p.slug != old.slug)
-                {
-                    record(&mut tx, repo.id, seq, old, true).await?;
-                }
-                if let Some(new) = &new {
-                    record(&mut tx, repo.id, seq, new, false).await?;
-                }
+                record_change(&mut tx, repo.id, seq, old.as_ref(), new.as_ref(), actor).await?;
             }
             previous = Some(sha);
         }

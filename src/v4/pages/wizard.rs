@@ -1,7 +1,7 @@
-//! The CE Pages pipeline wizard writes one CI configuration through the
-//! regular repository commit path, including branch permissions and hooks.
+//! The CE Pages wizard and pipeline editor each commit a single CI configuration.
 use super::{authorize, internal};
 use crate::v4::{
+    ci_lint, ci_visibility,
     files::edit,
     graphql::{ApiRequest, graphql_error},
     project_settings,
@@ -20,25 +20,29 @@ struct CommitAction {
     action: CommitActionMode,
     file_path: String,
     content: String,
+    last_commit_id: Option<String>,
 }
 
 #[derive(InputObject)]
 pub(in crate::v4) struct CommitCreateInput {
     project_path: ID,
     branch: String,
+    start_branch: Option<String>,
     message: String,
     actions: Vec<CommitAction>,
     client_mutation_id: Option<String>,
 }
 
 #[derive(SimpleObject)]
-struct PagesCommit {
+struct ConfigurationCommit {
     id: ID,
+    sha: String,
 }
 
 #[derive(SimpleObject)]
 pub(in crate::v4) struct CommitCreatePayload {
-    commit: PagesCommit,
+    commit: ConfigurationCommit,
+    commit_pipeline_path: Option<String>,
     content: String,
     errors: Vec<String>,
     client_mutation_id: Option<String>,
@@ -50,28 +54,48 @@ pub(in crate::v4) async fn commit(
 ) -> Result<CommitCreatePayload> {
     let request = ctx.data::<ApiRequest>()?;
     let [file] = input.actions.as_slice() else {
-        return Err(Error::new("Expected one Pages pipeline configuration"));
+        return Err(Error::new("Expected one pipeline configuration"));
     };
     let filename = file.file_path.strip_prefix('/').unwrap_or(&file.file_path);
     if filename != ".gitlab-ci.yml" {
-        return Err(Error::new("Expected the Pages pipeline configuration file"));
+        return Err(Error::new("Expected the pipeline configuration file"));
     }
-    let auth = authorize(&request.app, &request.headers, input.project_path.as_str())
+    let path = input.project_path.as_str();
+    let editor = match (&input.start_branch, &file.last_commit_id) {
+        (Some(_), Some(_)) => true,
+        (None, None) => false,
+        _ => return Err(Error::new("Expected a start branch and its commit ID")),
+    };
+    let project = if editor {
+        ci_lint::editor_repository(&request.app, &request.headers, path)
+            .await
+            .map_err(graphql_error)?
+            .0
+    } else {
+        let auth = authorize(&request.app, &request.headers, path)
+            .await
+            .map_err(graphql_error)?;
+        auth.tx
+            .commit()
+            .await
+            .map_err(|e| graphql_error(internal(e)))?;
+        auth.project
+    };
+    let _guard = project_settings::writable(&request.app, &project)
         .await
         .map_err(graphql_error)?;
-    auth.tx
-        .commit()
-        .await
-        .map_err(|e| graphql_error(internal(e)))?;
-    let _guard = project_settings::writable(&request.app, &auth.project)
-        .await
-        .map_err(graphql_error)?;
+    if editor {
+        ci_visibility::existing_reader(&request.app.db, &project)
+            .await
+            .map_err(graphql_error)?;
+    }
     let operation = match file.action {
         CommitActionMode::Create => "create",
         CommitActionMode::Update => "update",
     };
     let batch = serde_json::from_value(json!({
         "branch": input.branch,
+        "start_branch": input.start_branch,
         "commit_message": input.message,
         "actions": [{
             "action": operation,
@@ -83,13 +107,18 @@ pub(in crate::v4) async fn commit(
     let (_, sha) = edit::publish_batch(
         &request.app,
         &request.headers,
-        &auth.project.api_id.to_string(),
+        &project.api_id.to_string(),
         batch,
+        file.last_commit_id.as_deref(),
     )
     .await
     .map_err(graphql_error)?;
     Ok(CommitCreatePayload {
-        commit: PagesCommit { id: ID(sha) },
+        commit: ConfigurationCommit {
+            id: ID(sha.clone()),
+            sha,
+        },
+        commit_pipeline_path: None,
         content: file.content.clone(),
         errors: vec![],
         client_mutation_id: input.client_mutation_id,

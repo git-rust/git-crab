@@ -50,6 +50,7 @@ use mr_list::todos;
 mod group_overview;
 mod package_settings;
 mod personal_access_tokens;
+mod pipeline_editor;
 mod pipeline_header;
 mod pipeline_inputs;
 mod pipeline_launch;
@@ -303,6 +304,13 @@ struct Query;
 
 #[Object]
 impl Query {
+    async fn runners(
+        &self,
+        ctx: &Context<'_>,
+    ) -> Result<Option<pipeline_editor::CiRunnerConnection>> {
+        pipeline_editor::runners(ctx).await
+    }
+
     async fn design_management(&self) -> work_items::detail::designs::DesignManagement {
         work_items::detail::designs::DesignManagement
     }
@@ -1215,8 +1223,7 @@ impl ProjectObject {
     }
 
     async fn avatar_url(&self) -> Option<String> {
-        // A project without an uploaded image is rendered as an identicon by the client.
-        None
+        self.0.avatar_path()
     }
 
     async fn edit_path(&self) -> String {
@@ -1343,11 +1350,15 @@ impl ProjectObject {
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn work_items(
         &self,
         iid: Option<String>,
         first: Option<i32>,
         state: Option<work_items::IssuableState>,
+        search: Option<String>,
+        #[graphql(name = "in")] search_in: Option<Vec<mr_list::IssuableSearchableField>>,
+        work_item_type_ids: Option<Vec<work_items::WorkItemsTypeId>>,
     ) -> Result<work_items::WorkItemConnection> {
         work_items::WorkItemConnection::new(
             self.0.clone(),
@@ -1355,6 +1366,9 @@ impl ProjectObject {
             work_items::CountInput {
                 iid,
                 state,
+                search,
+                search_in,
+                work_item_type_ids,
                 ..Default::default()
             },
         )
@@ -1839,7 +1853,26 @@ impl ProjectObject {
         .await
     }
 
-    async fn pipeline(&self, ctx: &Context<'_>, iid: Option<ID>) -> Result<Option<Pipeline>> {
+    async fn ci_template(
+        &self,
+        ctx: &Context<'_>,
+        name: String,
+    ) -> Result<Option<pipeline_editor::CiTemplate>> {
+        pipeline_editor::template(ctx, &self.0, &name).await
+    }
+
+    async fn pipeline(
+        &self,
+        ctx: &Context<'_>,
+        iid: Option<ID>,
+        sha: Option<String>,
+    ) -> Result<Option<Pipeline>> {
+        if let Some(sha) = sha {
+            if iid.is_some() {
+                return Err(Error::new("Specify either iid or sha"));
+            }
+            return pipeline_editor::by_sha(ctx, &self.0, &sha).await;
+        }
         let Some(iid) = iid else {
             return project_overview::latest_pipeline(ctx, &self.0).await;
         };
@@ -2392,13 +2425,13 @@ struct Pipeline {
     active: bool,
     #[graphql(skip)]
     source_job: Option<Arc<pipeline_needs::CiJob>>,
-    project: Option<ProjectObject>,
+    project: Option<Box<ProjectObject>>,
     detailed_status: DetailedStatus,
     stages: Option<pipeline_needs::CiStageConnection>,
     error_messages: Option<PipelineMessageConnection>,
     warning_messages: Option<PipelineMessageConnection>,
     #[graphql(flatten)]
-    header: pipeline_header::Fields,
+    header: Box<pipeline_header::Fields>,
 }
 
 impl Pipeline {
@@ -3278,6 +3311,14 @@ impl Mutation {
         todos::change_many(ctx, input, todos::Change::Unsnooze).await
     }
 
+    async fn ci_lint(
+        &self,
+        ctx: &Context<'_>,
+        input: pipeline_editor::CiLintInput,
+    ) -> Result<pipeline_editor::CiLintPayload> {
+        pipeline_editor::lint(ctx, input).await
+    }
+
     async fn commit_create(
         &self,
         ctx: &Context<'_>,
@@ -3530,6 +3571,70 @@ impl Mutation {
         input: mr_list::MergeRequestSetSubscriptionInput,
     ) -> Option<mr_list::MergeRequestSetSubscriptionPayload> {
         mutation_payload(ctx, mr_list::set_subscription(ctx, input).await)
+    }
+
+    async fn merge_request_create_work_item_relations(
+        &self,
+        ctx: &Context<'_>,
+        input: mr_list::item::relations::MergeRequestCreateWorkItemRelationsInput,
+    ) -> Result<mr_list::item::relations::CreatePayload> {
+        Box::pin(mr_list::item::relations::create(ctx, input)).await
+    }
+
+    async fn merge_request_destroy_work_item_relations(
+        &self,
+        ctx: &Context<'_>,
+        input: mr_list::item::relations::MergeRequestDestroyWorkItemRelationsInput,
+    ) -> Result<mr_list::item::relations::DestroyPayload> {
+        Box::pin(mr_list::item::relations::destroy(ctx, input)).await
+    }
+
+    async fn merge_request_update(
+        &self,
+        ctx: &Context<'_>,
+        input: time_tracking::mutations::MergeRequestUpdateInput,
+    ) -> Result<time_tracking::mutations::MergeRequestUpdatePayload> {
+        Box::pin(time_tracking::mutations::estimate(ctx, input)).await
+    }
+
+    async fn timelog_create(
+        &self,
+        ctx: &Context<'_>,
+        input: time_tracking::mutations::TimelogCreateInput,
+    ) -> Result<time_tracking::mutations::TimelogPayload> {
+        Box::pin(time_tracking::mutations::create(ctx, input)).await
+    }
+
+    async fn timelog_delete(
+        &self,
+        ctx: &Context<'_>,
+        input: time_tracking::mutations::TimelogDeleteInput,
+    ) -> Result<time_tracking::mutations::TimelogPayload> {
+        Box::pin(time_tracking::mutations::delete(ctx, input)).await
+    }
+
+    async fn merge_request_set_assignees(
+        &self,
+        ctx: &Context<'_>,
+        input: mr_list::attributes::MergeRequestSetAssigneesInput,
+    ) -> Result<mr_list::attributes::MergeRequestPayload> {
+        Box::pin(mr_list::attributes::assignees(ctx, input)).await
+    }
+
+    async fn merge_request_set_labels(
+        &self,
+        ctx: &Context<'_>,
+        input: mr_list::attributes::MergeRequestSetLabelsInput,
+    ) -> Result<mr_list::attributes::MergeRequestPayload> {
+        Box::pin(mr_list::attributes::labels(ctx, input)).await
+    }
+
+    async fn merge_request_set_milestone(
+        &self,
+        ctx: &Context<'_>,
+        input: mr_list::attributes::MergeRequestSetMilestoneInput,
+    ) -> Result<mr_list::attributes::MergeRequestPayload> {
+        Box::pin(mr_list::attributes::milestone(ctx, input)).await
     }
 
     async fn merge_request_set_reviewers(

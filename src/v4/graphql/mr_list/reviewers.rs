@@ -9,7 +9,7 @@ use crate::{
 use async_graphql::{Context, Enum, Error, ID, InputObject, Result, SimpleObject};
 
 #[derive(Clone, Copy, Eq, PartialEq, Enum)]
-enum MutationOperationMode {
+pub(in crate::v4::graphql) enum MutationOperationMode {
     Replace,
     Remove,
     Append,

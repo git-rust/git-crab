@@ -166,7 +166,14 @@ def exercise(root, env):
             visitor=page("visitor")
             visitor.goto(subgroup_url)
             visitor.get_by_role("heading",name="Tools",exact=True).wait_for()
-            assert visitor.get_by_test_id("new-project-button").is_hidden()
+            tools = admin.groups.get("research/tools")
+            assert tools.project_creation_level == "developer"
+            expect(visitor.get_by_test_id("new-project-button")).to_be_visible()
+            tools.project_creation_level = "maintainer"
+            tools.save()
+            visitor.reload()
+            expect(visitor.get_by_role("heading", name="Tools", exact=True)).to_be_visible()
+            expect(visitor.get_by_test_id("new-project-button")).to_be_hidden()
             visitor.get_by_role("link",name="Runner",exact=True).click()
             visitor.get_by_test_id("file-name-link").filter(has_text="README.md").click()
             visitor.get_by_test_id("simple-blob-viewer-button").click()

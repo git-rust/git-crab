@@ -457,6 +457,53 @@ async fn modify(
     tx.commit().await.map_err(internal)?;
     Ok(out)
 }
+pub(super) async fn import(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path((id, source)): Path<(String, i64)>,
+) -> WebResult<(axum::http::StatusCode, Json<Value>)> {
+    let (actor, mut tx) = transaction(&app, &headers).await?;
+    let target = managed_project(&mut tx, &actor, &id).await?;
+    let source = managed_project(&mut tx, &actor, &source.to_string()).await?;
+    if source.id == target.id {
+        return Err(bad_request("Choose a different project"));
+    }
+    // Copy only direct, active grants. Inherited access must still disappear
+    // when a user leaves the source group, and bot tokens stay project-scoped.
+    let grants: Vec<(String, i32, Option<chrono::NaiveDate>)> = sqlx::query_as(
+        "SELECT m.username,forge_project_member_level(m.role),m.expires_at
+         FROM members m JOIN accounts a ON a.username=m.username
+         WHERE m.project_id=$1 AND m.username<>$2 AND forge_membership_active(m.expires_at)
+           AND NOT a.blocked AND NOT a.resource_bot
+           AND NOT EXISTS(SELECT FROM members d WHERE d.project_id=$3 AND d.username=m.username
+                          AND forge_membership_active(d.expires_at))
+         ORDER BY m.username FOR SHARE OF m,a",
+    )
+    .bind(source.id)
+    .bind(&target.owner)
+    .bind(target.id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(internal)?;
+    for (user, level, expires) in grants {
+        crate::projects::change_member(
+            &mut tx,
+            &actor,
+            &target.owner,
+            &target.name,
+            &user,
+            crate::projects::MemberChange::Add(crate::projects::Role::from_level(level)?),
+            Some(expires),
+        )
+        .await?;
+    }
+    tx.commit().await.map_err(internal)?;
+    Ok((
+        axum::http::StatusCode::CREATED,
+        Json(json!({"status":"success"})),
+    ))
+}
+
 pub(super) async fn add(
     State(app): State<App>,
     headers: HeaderMap,

@@ -3,42 +3,41 @@
   <form id="edit_user_{id}" action="/-/user_settings/profile" method="post" enctype="multipart/form-data" class="edit-user js-edit-user js-quick-submit gl-show-field-errors js-password-prompt-form">
     <input type="hidden" name="_method" value="put">
     <section class="settings-section js-search-settings-section">
-      <div class="settings-sticky-header"><h2 class="gl-mb-0">Public avatar</h2></div>
+      <div class="settings-sticky-header"><h2 class="gl-mb-0 gl-heading-2">Public avatar</h2></div>
+      <div class="settings-sticky-header-description gl-mb-6"><p class="gl-text-subtle gl-mb-0">{avatar_description}</p></div>
       <div class="gl-mt-3" data-testid="settings-section-body">
-        <div class="avatar-image"><img src="{avatar_url}" width="96" height="96" alt="" class="gl-avatar gl-avatar-s96 gl-avatar-circle"></div>
+        <div class="avatar-image"><img src="{avatar_url}" width="96" height="96" alt="" class="gl-avatar gl-avatar-s96 gl-float-left gl-mr-5 gl-avatar-circle"></div>
         {avatar_controls}
       </div>
     </section>
 
     <section class="settings-section js-search-settings-section">
-      <div class="settings-sticky-header"><h2 class="gl-mb-0">Current status</h2></div>
+      <div class="settings-sticky-header"><h2 class="gl-mb-0 gl-heading-2">Current status</h2></div>
       <div class="settings-sticky-header-description gl-mb-6"><p class="gl-text-subtle gl-mb-0">This emoji and message will appear on your profile and throughout the interface.</p></div>
       <div class="gl-mt-3" data-testid="settings-section-body">
-        <div id="js-user-profile-set-status-form" class="gl-max-w-80">
-          {status_control}
+        <div class="gl-max-w-80">
+          <div id="js-user-profile-set-status-form">{status_control}</div>
         </div>
       </div>
     </section>
 
-    <section class="settings-section js-search-settings-section">
-      <div class="settings-sticky-header"><h2 class="gl-mb-0">Time settings</h2></div>
+    <section class="settings-section js-search-settings-section user-time-preferences">
+      <div class="settings-sticky-header"><h2 class="gl-mb-0 gl-heading-2">Time settings</h2></div>
+      <div class="settings-sticky-header-description gl-mb-6"><p class="gl-text-subtle gl-mb-0">Set your local time zone.</p></div>
       <div class="gl-mt-3" data-testid="settings-section-body">
         <label for="user_timezone">Time zone</label>
-        <select id="user_timezone" name="user[timezone]" class="gl-form-select gl-md-form-input-lg">
-          <option value="">Default time zone</option>
-          {timezones}
-        </select>
+        <div class="js-timezone-dropdown" data-timezone-data="{timezones}" data-initial-value="{timezone}" data-name="user[timezone]"></div>
       </div>
     </section>
 
     <section class="settings-section js-search-settings-section">
-      <div class="settings-sticky-header"><h2 class="gl-mb-0">Main settings</h2></div>
+      <div class="settings-sticky-header"><h2 class="gl-mb-0 gl-heading-2">Main settings</h2></div>
       <div class="settings-sticky-header-description gl-mb-6"><p class="gl-text-subtle gl-mb-0">This information will appear on your profile.</p></div>
       <div class="gl-mt-3" data-testid="settings-section-body">
         <div class="form-group gl-form-group rspec-full-name gl-max-w-80">
           <label for="user_name">Full name</label>
           <input id="user_name" name="user[name]" type="text" class="gl-form-input form-control" required value="{full_name}" title="Using emoji in names seems fun, but please try to set a status message instead" aria-describedby="user_name_help">
-          <p id="user_name_help" class="form-text gl-text-subtle">Enter your name, so people you know can recognize you. No "&lt;" or "&gt;" characters, please.</p>
+          <p id="user_name_help" class="form-text gl-text-subtle">Enter your name, so people you know can recognize you.</p>
         </div>
         <div class="form-group gl-form-group gl-md-form-input-lg">
           <label for="user_id">User ID</label>

@@ -1,5 +1,41 @@
 <form class="edit_user" id="profile-preferences-form" action="/-/profile/preferences" accept-charset="UTF-8" data-remote="true" method="post"><input type="hidden" name="_method" value="put" autocomplete="off" />
 {appearance}
+<div id="behavior">
+<section class="settings-section js-search-settings-section js-preferences-form" id="default-views">
+<div class="settings-sticky-header">
+<h2 class="gl-mb-0 gl-heading-2">Default views</h2>
+</div>
+<div class="settings-sticky-header-description gl-mb-6">
+<p class="gl-text-subtle gl-mb-0">
+Choose what content you see by default on your homepage, groups, and projects.
+<a target="_blank" rel="noopener noreferrer" class="gl-link-inline" href="/help/user/profile/preferences.md#behavior">Learn more</a>.
+</p>
+</div>
+<div class="gl-mt-3" data-testid="settings-section-body">
+<div class="form-group">
+<div class="gl-form-checkbox custom-control custom-checkbox">
+<input name="user[project_shortcut_buttons]" type="hidden" value="0" autocomplete="off" />
+<input class="custom-control-input" type="checkbox" value="1" {shortcuts} name="user[project_shortcut_buttons]" id="user_project_shortcut_buttons" />
+<label class="custom-control-label" for="user_project_shortcut_buttons"><span>Show shortcut buttons above files on project overview</span></label>
+</div>
+</div>
+</div>
+</section>
+<section class="settings-section js-search-settings-section js-preferences-form" id="keyboard-shortcuts">
+<div class="settings-sticky-header gl-mb-4">
+<h2 class="gl-mb-0 gl-heading-2">Keyboard shortcuts</h2>
+</div>
+<div class="gl-mt-3" data-testid="settings-section-body">
+<div class="form-group">
+<div class="gl-form-checkbox custom-control custom-checkbox">
+<input name="user[keyboard_shortcuts_enabled]" type="hidden" value="0" autocomplete="off" />
+<input class="custom-control-input" type="checkbox" value="1" {keyboard} name="user[keyboard_shortcuts_enabled]" id="user_keyboard_shortcuts_enabled" />
+<label class="custom-control-label" for="user_keyboard_shortcuts_enabled"><span>Enable keyboard shortcuts</span><p class="help-text" data-testid="pajamas-component-help-text"><a target="_blank" rel="noopener noreferrer" href="/help/user/shortcuts.md">List of keyboard shortcuts</a></p></label>
+</div>
+</div>
+</div>
+</section>
+</div>
 <div id="editing">
 <section class="settings-section js-search-settings-section js-preferences-form" id="text-editor">
 <div class="settings-sticky-header">

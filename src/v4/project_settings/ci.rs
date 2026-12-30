@@ -61,7 +61,7 @@ pub(super) async fn page(
         }
     );
     let mut assets = stock_shell::scripts(&["pages.projects.settings.ci_cd.show"]);
-    assets.push_str(r#"<link rel="stylesheet" href="/assets/page_bundles/settings-0a85475764aef5d8a80b73119c49c8580f964282e87b0e6ba3802792c53f78e9.css">"#);
+    assets.push_str(super::SETTINGS_STYLE);
     stock_shell::render(
         &app,
         &p,
@@ -107,7 +107,7 @@ pub(super) async fn save(
         "ci_forward_deployment_rollback_allowed":checked("project[ci_cd_settings_attributes][forward_deployment_rollback_allowed]"),
         "ci_separated_caches":checked("project[ci_separated_caches]"),
     });
-    write::change(app, headers, &p, changes).await?;
+    write::change(app, headers, &p, changes, None).await?;
     Ok(Redirect::to(&format!(
         "/{}/{}/-/settings/ci_cd#js-general-pipeline-settings",
         p.owner, p.name

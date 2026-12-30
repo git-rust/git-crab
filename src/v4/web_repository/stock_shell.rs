@@ -16,6 +16,8 @@ use serde_json::{Value, json};
 use url::Url;
 
 const ASSET_TAGS: &str = include_str!("stock_blob_assets.html");
+pub(crate) const NO_AVATAR: &str =
+    "/assets/no_avatar-849f9c04a3a0d0cea2424ae97b27447dc64a7dbfae83c036c45b403392f0e8ba.png";
 pub(in crate::v4) const SPRITE_ICONS: &str =
     "/assets/icons-c33971e20f30a791de3ca935bad7098d65eac64b537ff98fed28c2589f917fd9.svg";
 pub(super) const ILLUSTRATIONS: &str =
@@ -124,7 +126,6 @@ fn document(
         "relative_url_root": "",
         "asset_host": null,
         "webpack_public_path": "/assets/webpack/",
-        "keyboard_shortcuts_enabled": id == "help:index",
         "features": {},
         "locale": lang,
         "gitlab_url": app.origin.origin().ascii_serialization(),
@@ -157,6 +158,7 @@ fn document(
         "projects:environments:new"
             | "projects:environments:edit"
             | "projects:wikis:show"
+            | "projects:merge_requests:show"
             | "projects:work_items:show"
             | "snippets:new"
             | "snippets:edit"
@@ -198,6 +200,7 @@ fn document(
     let globals = globals.to_string().replace('<', "\\u003c");
     let nonce = uuid::Uuid::new_v4().simple();
     // Monaco loads additional inline styles from the CE editor chunks.
+    let pipeline_styles;
     let editor_styles = match id {
         "projects:commit:show" => concat!(
             "'sha256-0HgRyXgd8PYkC6Vxi+vy0FUyCnC5Cg7ZvjtLN88hGUo=' ",
@@ -227,6 +230,13 @@ fn document(
             "'sha256-C6nMWer6eWIvbdDw8hlOIVPu9Uy6g5IMPQldDqFOIkw=' ",
             "'sha256-vX9m4ziKbnqMyhb7Md6qPBJjqrd6Zzltti1VxiC4Jp4='",
         ),
+        "projects:ci:pipeline_editor:show" => {
+            pipeline_styles = format!(
+                "{} 'sha256-6kf9nV5ZAifynJzdlb2kkdyFprEgF96sqE2d+4Bejg0='",
+                include_str!("stock_shell/editor_styles.txt").trim()
+            );
+            &pipeline_styles
+        }
         "snippets:new"
         | "snippets:edit"
         | "projects:snippets:new"
@@ -254,12 +264,14 @@ fn document(
                 | "admin:hooks:index"
                 | "admin:hooks:edit"
                 | "projects:pipelines:index"
+                | "projects:ci:pipeline_editor:show"
                 | "projects:packages:packages:index"
                 | "projects:registry:repositories:index"
         ) {
         let brand = crate::web::brand::current().name_html();
         let mut data = json!({"domain":"messages","locale_data":{"messages":{
             "":{"domain":"messages","lang":"en","plural_forms":"nplurals=2; plural=(n != 1);"},
+            "Get up and running with GitLab CI/CD":[format!("Get up and running with {brand} CI/CD")],
             "Homepage|Use GitLab locally":[format!("Use {brand} locally")],
             "Homepage|Remove Use GitLab locally widget":[format!("Remove Use {brand} locally widget")],
             "Homepage|Use GitLab locally widget was removed.":[format!("Use {brand} locally widget was removed.")],
@@ -353,7 +365,10 @@ fn document(
         ("", "container-fluid not-container-limited", "")
     } else if matches!(
         id,
-        "groups:merge_requests" | "projects:merge_requests:index" | "projects:pipelines:show"
+        "groups:merge_requests"
+            | "projects:merge_requests:index"
+            | "projects:pipelines:show"
+            | "projects:ci:pipeline_editor:show"
     ) {
         // These CE views set @force_fluid_layout for both user layouts.
         ("", "container-fluid", "")
@@ -514,16 +529,34 @@ async fn project(
                 &format!("{path}/-/tags"),
                 active,
             ),
+            item(
+                "graphs",
+                text("Repository graph", "Граф репозитория"),
+                &format!("{path}/-/network/{reference}{query}"),
+                active,
+            ),
+            item(
+                "compare",
+                text("Compare revisions", "Сравнение ревизий"),
+                &format!("{path}/-/compare"),
+                active,
+            ),
         ]
     } else {
         Vec::new()
     };
-    let merge_requests: bool = sqlx::query_scalar("SELECT forge_merge_requests_available($1,$2)")
-        .bind(project.id)
-        .bind(actor)
-        .fetch_one(&app.db)
-        .await
-        .map_err(internal)?;
+    let (merge_requests, editor): (bool, bool) = sqlx::query_as(
+        "SELECT forge_merge_requests_available($1,$2),
+            coalesce(builds_access_level,'enabled') <> 'disabled' AND NOT archived
+            AND deletion_marked_at IS NULL AND NOT forge_group_pending_deletion(namespace_id)
+            AND NOT forge_group_archived(namespace_id)
+         FROM projects WHERE id=$1",
+    )
+    .bind(project.id)
+    .bind(actor)
+    .fetch_one(&app.db)
+    .await
+    .map_err(internal)?;
     if merge_requests && project.code_visible() {
         let mut link = item(
             "project_merge_request_list",
@@ -560,6 +593,17 @@ async fn project(
         .direct_level
         .max(project.group_level)
         .unwrap_or_default();
+    if editor && level >= 30 && project.code_visible() {
+        builds.insert(
+            2,
+            item(
+                "pipeline_editor",
+                text("Pipeline editor", "Редактор конвейера"),
+                &format!("{path}/-/ci/editor"),
+                active,
+            ),
+        );
+    }
     if super::stock_artifacts::enabled(app) && level >= 20 {
         builds.push(item(
             "project_artifacts",
@@ -642,20 +686,6 @@ async fn project(
             &format!("{path}/-/snippets"),
             active,
         ));
-        code.push(item(
-            "forks",
-            text("Forks", "Форки"),
-            &format!("{path}/-/forks"),
-            active,
-        ));
-        if repository_visible {
-            code.push(item(
-                "compare",
-                text("Compare revisions", "Сравнение ревизий"),
-                &format!("{path}/-/compare"),
-                active,
-            ));
-        }
     }
     let mut deploy = Vec::new();
     if project.code_visible() {
@@ -687,7 +717,7 @@ async fn project(
     }
     let mut overview = item("project_overview", &project.display_name, path, active);
     overview["entity_id"] = json!(project.api_id);
-    overview["avatar"] = Value::Null;
+    overview["avatar"] = json!(project.avatar_path());
     let mut menu = vec![
         overview,
         group("plan_menu", text("Plan", "План"), "planning", plan),
@@ -730,6 +760,19 @@ async fn project(
             text("Monitor", "Мониторинг"),
             "monitor",
             vec![incidents],
+        ));
+    }
+    if repository_visible {
+        menu.push(group(
+            "analyze_menu",
+            text("Analyze", "Анализ"),
+            "chart",
+            vec![item(
+                "contributors",
+                text("Contributor analytics", "Аналитика участников"),
+                &format!("{path}/-/graphs/{reference}{query}"),
+                active,
+            )],
         ));
     }
     if project.code_visible() {
@@ -808,11 +851,14 @@ async fn project(
             .push(json!({"text":names.next().unwrap_or(slug),"href":href,"avatarPath":null}));
         namespace.push('/');
     }
-    breadcrumbs.push(json!({"text":project.display_name,"href":path,"avatarPath":null}));
+    breadcrumbs
+        .push(json!({"text":project.display_name,"href":path,"avatarPath":project.avatar_path()}));
     if active == "files" {
         breadcrumbs.push(json!({"text":repository,"href":file_root,"avatarPath":null}));
     } else if active == "boards" {
         breadcrumbs.push(json!({"text":text("Issue Boards","Доски задач"),"href":format!("{path}/-/boards"),"avatarPath":null}));
+    } else if page.id == "projects:edit" {
+        breadcrumbs.push(json!({"text":text("General Settings","Общие настройки"),"href":format!("{path}/edit"),"avatarPath":null}));
     } else if page.id == "projects:forks:new" {
         breadcrumbs.push(json!({"text":text("Fork project", "Создать форк проекта"),"href":format!("{path}/-/forks/new"),"avatarPath":null}));
     } else if active != "project_overview"
@@ -892,7 +938,7 @@ async fn project(
         sidebar["current_context"] = json!({
             "namespace": "projects",
             "item": {"id":project.api_id,"name":project.display_name,
-                "namespace":project.namespace_full_name,"fullPath":full_path,"webUrl":path,"avatarUrl":null},
+                "namespace":project.namespace_full_name,"fullPath":full_path,"webUrl":path,"avatarUrl":project.avatar_path()},
         });
     }
     let command_palette = if repository_visible {
@@ -1087,7 +1133,34 @@ fn create_menu(
     )
 }
 
-fn create_groups(
+#[derive(Default, sqlx::FromRow)]
+pub(crate) struct Account {
+    pub id: i64,
+    pub name: String,
+    pub avatar: bool,
+    pub appearance: Option<Value>,
+    pub instance_admin: bool,
+    pub can_create_project: bool,
+    pub can_create_group: bool,
+}
+
+impl Account {
+    pub(crate) async fn load(app: &App, actor: &str) -> WebResult<Self> {
+        sqlx::query_as("SELECT a.api_id AS id,coalesce(a.display_name,a.username) AS name,a.instance_admin,
+            a.profile_details->'appearance' AS appearance,
+            EXISTS(SELECT FROM account_avatars WHERE username=$1) AS avatar,
+            forge_personal_project_allowed(a.username) AS can_create_project,
+            a.instance_admin OR (a.can_create_group AND s.top_level_group_creation_enabled) AS can_create_group
+            FROM accounts a CROSS JOIN instance_settings s WHERE a.username=$1")
+        .bind(actor)
+        .fetch_optional(&app.db)
+        .await
+        .map_err(internal)?
+        .ok_or_else(crate::access::missing)
+    }
+}
+
+pub(crate) fn create_groups(
     can_create_project: bool,
     can_create_group: bool,
     lang: &str,

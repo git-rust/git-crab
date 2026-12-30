@@ -24,11 +24,13 @@ mod stock_blob;
 mod stock_commit;
 pub(crate) use stock_commit::change::routes as commit_action_routes;
 pub(crate) mod stock_compare;
+mod stock_contributors;
 pub(crate) mod stock_editor;
 pub(crate) mod stock_environment;
 pub(crate) mod stock_job;
 pub(crate) mod stock_lists;
 pub(crate) mod stock_merge_request;
+mod stock_network;
 mod stock_overview;
 pub(crate) mod stock_pipeline;
 pub(crate) mod stock_shell;
@@ -579,8 +581,30 @@ pub(crate) async fn browse(
     if unborn && kind == "new" {
         refs.push(format!("refs/heads/{}", info.default_branch));
     }
+    let graph = matches!(kind, "graphs" | "network");
+    let (tail, format) = if graph
+        && format.is_none()
+        && let Some(name) = tail.strip_suffix(".json")
+        && !matches!(extract(tail, &refs, ref_type.as_deref()), Some((_, "")))
+    {
+        (name, Some(std::borrow::Cow::Borrowed("json")))
+    } else {
+        (tail, format)
+    };
     let (reference, path) =
         extract(tail.trim_end_matches('/'), &refs, ref_type.as_deref()).ok_or_else(missing)?;
+    if graph {
+        if !path.is_empty() {
+            return Err(missing());
+        }
+        let lang = crate::sessions::page_locale(headers);
+        if kind == "network" {
+            return stock_network::show(app, &info, &repo, reference, lang, format.as_deref(), uri)
+                .await;
+        }
+        return stock_contributors::show(app, &info, &repo, reference, lang, format.as_deref())
+            .await;
+    }
     if kind == "raw" {
         return raw_from_repo(app, repo, headers, path, reference, true).await;
     }
@@ -646,6 +670,23 @@ pub(crate) async fn browse(
             return Err(missing());
         }
         match viewer.as_deref() {
+            Some("auxiliary") => {
+                let html = stock_blob::auxiliary(
+                    app,
+                    &info,
+                    &repo,
+                    &sha,
+                    path,
+                    crate::sessions::page_locale(headers),
+                )
+                .await?
+                .ok_or_else(missing)?;
+                return Ok((
+                    [(header::CACHE_CONTROL, "no-store")],
+                    Json(json!({"html":html, "binary":false})),
+                )
+                    .into_response());
+            }
             Some("rich") => {
                 let links =
                     markdown::RepositoryLinks::new(&repo, reference, ref_type.as_deref(), path)?;
@@ -698,7 +739,7 @@ pub(crate) async fn browse(
                     reference,
                     path,
                     ref_type.as_deref(),
-                    stock_blob::View::Blob(crate::sessions::page_locale(headers)),
+                    stock_blob::View::Blob(crate::sessions::page_locale(headers), &sha),
                 )
                 .await;
             }

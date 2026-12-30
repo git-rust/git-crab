@@ -256,6 +256,8 @@ mod profile_activity;
 mod profile_public_email;
 #[path = "server/project_lifecycle.rs"]
 mod project_lifecycle;
+#[path = "server/project_member_actions.rs"]
+mod project_member_actions;
 #[path = "server/project_shares.rs"]
 mod project_shares;
 
@@ -648,6 +650,13 @@ impl<'a> Api<'a> {
     #[track_caller]
     fn post(self, path: &str, payload: Value) -> Value {
         serde_json::from_str(&self.expect("POST", path, Some(payload), 201)).unwrap()
+    }
+
+    #[track_caller]
+    fn graphql(self, query: &str, variables: Value) -> serde_json::Result<Value> {
+        let payload = json!({"query":query,"variables":variables});
+        let body = self.expect("POST", "/api/graphql", Some(payload), 200);
+        serde_json::from_str(&body)
     }
 
     #[track_caller]

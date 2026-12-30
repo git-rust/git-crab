@@ -39,6 +39,10 @@ pub(crate) fn routes(stock_compare: bool) -> Router<App> {
                 .layer(Extension(Kind::Branches)),
         )
         .route(
+            "/{owner}/{project}/-/merged_branches",
+            axum::routing::post(stock::delete_merged),
+        )
+        .route(
             "/{owner}/{project}/-/branches/diverging_commit_counts",
             get(branch_divergence),
         )

@@ -98,6 +98,15 @@ impl WorkItemWidgetDevelopment {
                 .map_err(internal)
                 .map_err(graphql_error)?;
                 let settled: HashSet<_> = settled.into_iter().collect();
+                let links: Vec<Uuid> = sqlx::query_scalar(
+                    "SELECT review_id FROM review_work_items WHERE issue_id=$1 AND closes",
+                )
+                .bind(self.issue_id)
+                .fetch_all(&request.app.db)
+                .await
+                .map_err(internal)
+                .map_err(graphql_error)?;
+                let explicit: HashSet<_> = links.into_iter().collect();
                 let mut closing = Vec::new();
                 for (index, (row, state)) in relations.reviews.iter().enumerate() {
                     let from_description =
@@ -108,7 +117,8 @@ impl WorkItemWidgetDevelopment {
                         && *state == State::Opened
                         && row.target_branch == self.project.default_branch
                     {
-                        closes = from_description
+                        closes = explicit.contains(&row.id)
+                            || from_description
                             || issue_closures::references(&row.title).contains(&self.iid);
                         if !closes {
                             let status = row
