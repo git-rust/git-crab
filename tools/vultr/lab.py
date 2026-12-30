@@ -1,189 +1,174 @@
-"""Create one disposable Vultr instance for a confirmed Actions dispatch."""
-from base64 import b64encode
-from http.client import HTTPException, HTTPSConnection
+"""Run Terraform in private runner storage. Vultr CLI access is read-only."""
 from ipaddress import IPv4Address
 import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
-import time
-from urllib.parse import urlencode
 
 PLAN = "voc-g-8c-32gb-160s-amd"
 REGION = "fra"
-OS_ID = 2284
-MAX_HOURLY = 0.33
 TAGS = ["gitcrab-e8", "git-rust-git-crab"]
-RUN = r"[1-9][0-9]{0,19}"
-ATTEMPT = r"[1-9][0-9]{0,9}"
+NAME = re.compile(r"gitcrab-e8-([1-9][0-9]{0,19})-([1-9][0-9]{0,9})")
+GROUP = "vultr_firewall_group.bench"
+RULE = "vultr_firewall_rule.ssh"
+VM = "vultr_instance.bench[0]"
+
+
+class LabError(Exception):
+    """Only locally defined messages may reach the job log."""
 
 
 def run_name(run_id, attempt):
-    if not re.fullmatch(RUN, run_id) or not re.fullmatch(ATTEMPT, attempt):
-        raise ValueError("invalid run")
-    return f"gitcrab-e8-{run_id}-{attempt}"
+    name = f"gitcrab-e8-{run_id}-{attempt}"
+    if not NAME.fullmatch(name):
+        raise LabError("Invalid run ID or attempt")
+    return name
 
 
-def resource_id(value):
-    if not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?", value):
-        raise ValueError("invalid resource ID")
-    return value
+def base():
+    return Path(os.environ["RUNNER_TEMP"]) / "vultr"
 
 
-class Temporary(Exception):
-    pass
+def invoke(tool, *args, cwd, stage):
+    # Provider diagnostics, state and inventory can contain credentials.
+    process = subprocess.run([base() / tool, *args], cwd=cwd, capture_output=True, text=True)
+    if process.returncode:
+        raw = (process.stderr + process.stdout).replace(r'\"', '"')
+        status = re.search(r'(?:HTTP(?:/\d\.\d)?\s+|["\x27]?status["\x27]?\s*[:=]\s*)([45]\d\d)\b', raw)
+        detail = f"HTTP {status[1]}" if status else f"exit {process.returncode}"
+        for address in (GROUP, RULE, VM):
+            if f"with {address}," in raw:
+                detail += f" on {address}"
+                break
+        raise LabError(f"{stage} failed ({detail})")
+    return process.stdout
 
 
-def retry(operation):
-    for delay in (0, 1, 2, 4, 8, 8, 8, 8):
-        if delay:
-            time.sleep(delay)
-        try:
-            return operation()
-        except (Temporary, OSError, HTTPException):
-            continue
-    raise ValueError("unconfirmed")
-
-
-def request(method, path, payload=None):
-    headers = {"Authorization": "Bearer " + os.environ["VULTR_API_KEY"]}
-    if payload is not None:
-        headers["Content-Type"] = "application/json"
-    conn = HTTPSConnection("api.vultr.com", timeout=12)
+def cli(*args):
+    raw = invoke("vultr-cli", "--config=", "--output=json", *args, cwd=base(),
+                 stage="Vultr " + " ".join(args[:2]))
     try:
-        conn.request(method, "/v2/" + path, json.dumps(payload) if payload is not None else None, headers)
-        response = conn.getresponse()
-        if response.status == 404 and method in ("GET", "DELETE") and "?" not in path:
-            return None
-        if response.status in (408, 409, 423, 429) or 500 <= response.status <= 599:
-            raise Temporary
-        if method == "DELETE" and response.status in (200, 202, 204):
-            return None
-        if response.status not in (200, 201, 202):
-            # Neither the response body nor the request is safe to log.
-            print(f"Vultr {method} {path.split('/')[0]} returned HTTP {response.status}", file=sys.stderr)
-            raise ValueError("unexpected status")
-        data = json.loads(response.read())
-        if not isinstance(data, dict):
-            raise ValueError("invalid response")
-        return data
-    finally:
-        conn.close()
+        return json.loads(raw)
+    except ValueError:
+        raise LabError("Invalid Vultr CLI JSON") from None
 
 
-def inventory(kind):
-    key = "firewall_groups" if kind == "firewalls" else kind
-    params = {"per_page": 500}
+def inventory(kind, *ids):
+    commands = {"instances": ("instance", "list"), "firewall_groups": ("firewall", "group", "list"),
+                "firewall_rules": ("firewall", "rule", "list")}
+    cursor = ""
     seen = set()
+    rows = []
     while True:
-        path = kind + "?" + urlencode(params)
-        data = retry(lambda: request("GET", path))
-        items = data[key]
+        page = cli(*commands[kind], *ids, "--per-page=500", f"--cursor={cursor}")
+        items = page[kind]
+        total = page["meta"]["total"]
+        if type(total) is not int or total < 0:
+            raise LabError(f"Invalid {kind} inventory count")
+        if items is None and total == 0:
+            items = []
         if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
-            raise ValueError("invalid inventory")
-        yield from items
-        cursor = data["meta"]["links"]["next"]
+            raise LabError(f"Malformed {kind} inventory")
+        rows.extend(items)
+        links = page["meta"]["links"]
+        cursor = "" if links is None else links["next"]
         if cursor == "":
-            return
+            if len(rows) != total or len({r["id"] for r in rows}) != len(rows):
+                raise LabError(f"Incomplete or duplicate {kind} inventory")
+            return rows
         if not isinstance(cursor, str) or cursor in seen:
-            raise ValueError("invalid pagination")
+            raise LabError(f"Invalid {kind} cursor")
         seen.add(cursor)
-        params["cursor"] = cursor
 
 
-def check_plan():
-    plans = [p for p in inventory("plans") if p["id"] == PLAN]
-    if len(plans) != 1:
-        raise ValueError("missing plan")
-    plan = plans[0]
-    cost = plan["location_cost"].get(REGION, plan)["hourly_cost"]
-    if (not 0 < cost <= MAX_HOURLY or plan["vcpu_count"] != 8 or plan["ram"] != 32768
-            or plan["disk"] < 160 or REGION not in plan["locations"]):
-        raise ValueError("unexpected plan")
-    region = retry(lambda: request("GET", f"regions/{REGION}/availability?type=voc"))
-    if PLAN not in region["available_plans"]:
-        raise ValueError("plan unavailable")
-    print(f"Vultr {PLAN} in {REGION} at ${cost:.3f}/hour before tax")
+def terraform(work, command, *args):
+    return invoke("terraform", command, *args, cwd=work, stage=f"Terraform {command}")
 
 
-def cloud_config(base):
-    config = {
-        "ssh_deletekeys": True,
-        "ssh_keys": {
-            "ed25519_private": (base / "host").read_text(),
-            "ed25519_public": (base / "host.pub").read_text().strip(),
-        },
-        "disable_root": False,
-        "allow_public_ssh_keys": False,
-        "ssh_pwauth": False,
-        "users": [{"name": "root", "ssh_authorized_keys": [(base / "client.pub").read_text().strip()]}],
-    }
-    return b64encode(("#cloud-config\n" + json.dumps(config) + "\n").encode()).decode()
+def workspace(name, **settings):
+    work = base() / name
+    work.mkdir(mode=0o700, exist_ok=True)
+    for file in ("main.tf", ".terraform.lock.hcl", ".terraform"):
+        if not (work / file).exists():
+            (work / file).symlink_to(base() / file)
+    run_id, attempt = NAME.fullmatch(name).groups()
+    # Imports and destroys never need real SSH material or permission to create.
+    variables = {"run_id": run_id, "attempt": attempt, "confirmed": False, "runner_ip": "192.0.2.1",
+                 "client_public": "", "host_public": "", "host_private": ""}
+    (work / "lab.auto.tfvars.json").write_text(json.dumps(variables | settings))
+    return work
 
 
 def public_ip(value):
     ip = IPv4Address(value)
     if not ip.is_global or ip.is_multicast:
-        raise ValueError("expected public IPv4")
+        raise LabError("Expected public IPv4")
     return str(ip)
 
 
-def firewall(name, address):
-    group = request("POST", "firewalls", {"description": name})["firewall_group"]
-    if group["description"] != name or group["instance_count"] != 0:
-        raise ValueError("unexpected firewall")
-    group_id = resource_id(group["id"])
-    path = f"firewalls/{group_id}/rules"
-    rule = {"ip_type": "v4", "protocol": "tcp", "subnet": address, "subnet_size": 32, "port": "22"}
-    request("POST", path, rule)
-    # An empty Vultr firewall permits inbound traffic. Verify the rule before renting.
-    rules = retry(lambda: request("GET", path + "?per_page=500"))
-    if (rules["meta"]["total"] != 1 or len(rules["firewall_rules"]) != 1
-            or rules["firewall_rules"][0].get("source", "") != ""
-            or not dict(rule, action="accept").items() <= rules["firewall_rules"][0].items()):
-        raise ValueError("unexpected firewall rules")
-    return group_id
+def check_plan():
+    data = json.loads((base() / "catalog.json").read_text())
+    plans = [p for p in data["plans"] if p["id"] == PLAN]
+    if len(plans) != 1 or data["meta"]["links"]["next"]:
+        raise LabError("Missing or incomplete Vultr plan catalog")
+    plan = plans[0]
+    cost = plan["location_cost"].get(REGION, plan)["hourly_cost"]
+    if (not 0 < cost <= 0.33 or plan["vcpu_count"] != 8 or plan["ram"] != 32768
+            or plan["disk"] < 160 or REGION not in plan["locations"]):
+        raise LabError("Plan capacity or hourly price outside approved limits")
+    if PLAN not in cli("regions", "availability", REGION)["available_plans"]["available_plans"]:
+        raise LabError("Plan unavailable in Frankfurt")
+    print(f"Vultr {PLAN} in {REGION} at ${cost:.3f}/hour before tax", flush=True)
 
 
-def wait_for_ip(instance_id, name, group_id):
-    if len(instance_id) != 36:
-        raise ValueError("unexpected instance ID")
-    for _ in range(48):
-        time.sleep(5)
-        result = retry(lambda: request("GET", "instances/" + instance_id))
-        if result is None or result["instance"]["status"] == "pending":
-            continue
-        vm = result["instance"]
-        if (vm["id"] != instance_id or vm["label"] != name or sorted(vm["tags"]) != sorted(TAGS)
-                or vm["plan"] != PLAN or vm["region"] != REGION or vm["os_id"] != OS_ID
-                or vm["firewall_group_id"] != group_id):
-            raise ValueError("unexpected instance")
-        if (vm["status"] == "active" and vm["power_status"] == "running" and vm["server_status"] == "ok"
-                and vm["main_ip"] != "0.0.0.0"):
-            return public_ip(vm["main_ip"])
-    raise ValueError("no public IP")
+def apply(work, expected, *args, group_id=None):
+    terraform(work, "plan", "-input=false", "-no-color", "-out=lab.tfplan", *args)
+    plan = json.loads(terraform(work, "show", "-json", "lab.tfplan"))
+    changes = {r["address"]: r["change"] for r in plan["resource_changes"]
+               if r["change"]["actions"] != ["no-op"]}
+    if set(changes) != expected or any(c["actions"] != ["create"] for c in changes.values()):
+        raise LabError("Refusing unexpected Terraform changes")
+    if VM in changes:
+        vm = changes[VM]["after"]
+        if (vm["plan"], vm["region"], vm["label"], vm["firewall_group_id"]) != (PLAN, REGION, work.name, group_id):
+            raise LabError("VM does not match approved plan or attempt")
+    terraform(work, "apply", "-input=false", "-no-color", "lab.tfplan")
 
 
-def provision(base, name):
-    address = public_ip((base / "runner-ip").read_text().strip())
-    data = cloud_config(base)
+def provision(name):
+    path = base()
+    address = public_ip((path / "runner-ip").read_text().strip())
     check_plan()
-    if any(TAGS[0] in (vm.get("tags") or []) or vm["label"] == name for vm in inventory("instances")):
-        raise ValueError("previous lab still present")
-    if any(group["description"] == name for group in inventory("firewalls")):
-        raise ValueError("existing firewall")
-    group_id = firewall(name, address)
-    # Never retry a create after a timeout. Cleanup discovers partial labs by run and attempt.
-    instance = request("POST", "instances", {
-        "region": REGION, "plan": PLAN, "os_id": OS_ID, "user_scheme": "root",
-        "label": name, "hostname": name, "tags": TAGS, "firewall_group_id": group_id,
-        "enable_ipv6": False, "backups": "disabled", "ddos_protection": False,
-        "activation_email": False, "user_data": data,
-    })["instance"]
-    ip = wait_for_ip(resource_id(instance["id"]), name, group_id)
-    (base / "known_hosts").write_text(f"{ip} " + (base / "host.pub").read_text())
-    (base / "ip").write_text(ip + "\n")
+    if any(TAGS[0] in (vm["tags"] or []) or vm["label"] == name for vm in inventory("instances")):
+        raise LabError("Previous lab still present")
+    if any(group["description"] == name for group in inventory("firewall_groups")):
+        raise LabError("Firewall already exists for this attempt")
+    work = workspace(name, runner_ip=address, confirmed=True,
+                     client_public=(path / "client.pub").read_text().strip(),
+                     host_public=(path / "host.pub").read_text().strip(),
+                     host_private=(path / "host").read_text())
+    print(f"{name} — provisioning SSH firewall", flush=True)
+    apply(work, {GROUP, RULE}, "-var=firewall_only=true")
+    groups = [g for g in inventory("firewall_groups") if g["description"] == name]
+    if len(groups) != 1 or groups[0]["instance_count"] != 0:
+        raise LabError("Cannot verify a unique detached firewall")
+    group_id = groups[0]["id"]
+    rules = inventory("firewall_rules", group_id)
+    expected = {"ip_type": "v4", "action": "accept", "protocol": "tcp",
+                "subnet": address, "subnet_size": 32, "port": "22", "source": ""}
+    if len(rules) != 1 or not expected.items() <= rules[0].items():
+        raise LabError("Expected one SSH rule for the runner IPv4")
+    print(f"{name} — firewall verified, provisioning VM", flush=True)
+    apply(work, {VM}, group_id=group_id)
+    ip = public_ip(terraform(work, "output", "-raw", "ipv4").strip())
+    instances = [vm for vm in inventory("instances") if vm["label"] == name]
+    if (len(instances) != 1 or instances[0]["main_ip"] != ip or instances[0]["firewall_group_id"] != group_id
+            or sorted(instances[0]["tags"]) != sorted(TAGS)):
+        raise LabError("Cannot verify VM address, tags or firewall")
+    (path / "known_hosts").write_text(f"{ip} " + (path / "host.pub").read_text())
+    (path / "ip").write_text(ip + "\n")
 
 
 def main():
@@ -196,10 +181,12 @@ def main():
         print("Expected a confirmed dispatch on protected main and VULTR_API_KEY.", file=sys.stderr)
         return 2
     try:
-        name = run_name(os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"])
-        provision(Path(os.environ["RUNNER_TEMP"]) / "vultr", name)
-    except (ValueError, KeyError, TypeError, OSError, Temporary, HTTPException):
-        print("Vultr setup failed. Check API access, plan price, capacity and cleanup.", file=sys.stderr)
+        provision(run_name(os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"]))
+    except LabError as error:
+        print(error, file=sys.stderr)
+        return 1
+    except (ValueError, KeyError, TypeError, OSError) as error:
+        print(f"Invalid setup data ({type(error).__name__})", file=sys.stderr)
         return 1
     return 0
 

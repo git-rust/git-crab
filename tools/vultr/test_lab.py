@@ -1,5 +1,5 @@
-import base64
-from contextlib import redirect_stderr
+"""Offline Terraform planning gates. No provider credentials or network access."""
+from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
 import os
@@ -9,155 +9,190 @@ import unittest
 from unittest.mock import patch
 
 import lab
-
-GROUP = "cb676a46-66fd-4dfb-b839-443f2e6c0b60"
-INSTANCE = "4f0f12e5-1f84-404f-aa84-85f431ea5ec2"
-NAME = "gitcrab-e8-123-2"
-RULES = f"firewalls/{GROUP}/rules"
-IP = "8.8.8.8"
+from lab import GROUP, RULE, VM, LabError
 
 
-def page(key, items, cursor=""):
-    return {key: items, "meta": {"total": len(items), "links": {"next": cursor, "prev": ""}}}
+def page(kind, items, cursor="", total=None):
+    return {kind: items, "meta": {"total": len(items) if total is None else total, "links": {"next": cursor}}}
 
 
 class Provision(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.base = Path(folder.name)
-        for key, value in {"host": "host-private", "host.pub": "host-public", "client": "client-private",
-                           "client.pub": "client-public", "runner-ip": IP}.items():
-            (self.base / key).write_text(value + "\n")
-        self.plan = {"id": lab.PLAN, "vcpu_count": 8, "ram": 32768, "disk": 160, "hourly_cost": 0.329,
-                     "location_cost": {}, "locations": ["fra"]}
-        self.rule = {"ip_type": "v4", "protocol": "tcp", "port": "22", "subnet": IP, "subnet_size": 32}
-        self.group = {"id": GROUP, "description": NAME, "instance_count": 0}
-        self.vm = {"id": INSTANCE, "status": "active", "power_status": "running", "server_status": "ok",
-                   "tags": list(reversed(lab.TAGS)), "label": NAME, "firewall_group_id": GROUP,
-                   "main_ip": "1.1.1.1", "region": "fra", "plan": lab.PLAN, "os_id": 2284}
-        self.responses = {
-            "plans?per_page=500": page("plans", [self.plan]),
-            "regions/fra/availability?type=voc": {"available_plans": [lab.PLAN]},
-            "instances?per_page=500": page("instances", []),
-            "firewalls?per_page=500": page("firewall_groups", []),
-            RULES + "?per_page=500": page("firewall_rules", [dict(self.rule, action="accept")]),
-        }
-        self.posts = []
-        self.polls = [{"instance": {"status": "pending"}}, {"instance": self.vm}]
-        self.start_patch("lab.time.sleep")
-        self.start_patch("sys.stdout", new_callable=io.StringIO)
-        self.start_patch("lab.request", side_effect=self.api)
+        temp = self.enterContext(tempfile.TemporaryDirectory())
+        self.base = Path(temp) / "vultr"
+        self.base.mkdir()
+        self.env = dict(RUNNER_TEMP=temp, GITHUB_RUN_ID="123", GITHUB_RUN_ATTEMPT="2",
+                        GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REF="refs/heads/main",
+                        GITHUB_REPOSITORY="git-rust/git-crab", GITHUB_REF_PROTECTED="true",
+                        CONFIRMED="true", VULTR_API_KEY="synthetic-key")
+        self.enterContext(patch.dict(os.environ, self.env, clear=True))
+        self.cloud = self.enterContext(patch("lab.cli", side_effect=self.cli))
+        self.tf = self.enterContext(patch("lab.terraform", side_effect=self.terraform))
+        self.name = "gitcrab-e8-123-2"
+        self.group = dict(id="ab12cd34", description=self.name, instance_count=0)
+        self.vm = dict(id="00000000-0000-0000-0000-000000000001", label=self.name, tags=lab.TAGS,
+                       firewall_group_id=self.group["id"], main_ip="1.1.1.1", plan=lab.PLAN, region="fra")
+        self.rules = [dict(id=1, source="", ip_type="v4", protocol="tcp", action="accept",
+                           port="22", subnet="8.8.8.8", subnet_size=32)]
+        self.plan = dict(id=lab.PLAN, vcpu_count=8, ram=32768, disk=160, hourly_cost=0.329,
+                         location_cost={}, locations=["fra"])
+        self.available = [lab.PLAN]
+        self.instances = []
+        self.groups = []
+        self.actions = []
+        self.vm_action = ["create"]
+        for file in ("host", "host.pub", "client", "client.pub", "main.tf", ".terraform.lock.hcl", ".terraform"):
+            (self.base / file).write_text("synthetic-" + file + "\n")
+        (self.base / "runner-ip").write_text("8.8.8.8\n")
 
-    def start_patch(self, *args, **kwargs):
-        p = patch(*args, **kwargs)
-        self.addCleanup(p.stop)
-        return p.start()
+    def cli(self, *args):
+        if args == ("regions", "availability", "fra"):
+            return {"available_plans": {"available_plans": self.available}}
+        if args[:2] == ("instance", "list"):
+            return page("instances", self.instances)
+        if args[:3] == ("firewall", "group", "list"):
+            return page("firewall_groups", self.groups)
+        self.assertEqual(args[:4], ("firewall", "rule", "list", self.group["id"]))
+        return page("firewall_rules", self.rules)
 
-    def api(self, method, path, payload=None):
-        if method == "GET":
-            if path == "instances/" + INSTANCE:
-                return self.polls.pop(0)
-            return self.responses[path]
-        self.assertEqual(method, "POST")
-        self.posts.append((path, payload))
-        if path == "firewalls":
-            return {"firewall_group": self.group}
-        if path == RULES:
-            return {"firewall_rule": self.rule}
-        self.assertEqual(path, "instances")
-        return {"instance": {"id": INSTANCE, "default_password": "unused"}}
+    def terraform(self, work, command, *args):
+        self.assertEqual(work, self.base / self.name)
+        if command == "plan":
+            self.assertEqual("-var=firewall_only=true" in args, not self.actions)
+            return ""
+        if command == "show":
+            if self.actions:
+                changes = [{"address": VM, "change": {"actions": self.vm_action, "after": self.vm}}]
+            else:
+                changes = [{"address": addr, "change": {"actions": ["create"]}} for addr in [GROUP, RULE]]
+            return json.dumps({"resource_changes": changes})
+        if command == "output":
+            self.assertEqual(args, ("-raw", "ipv4"))
+            return "1.1.1.1"
+        self.assertEqual(command, "apply")
+        self.assertEqual(args[-1], "lab.tfplan")
+        if self.actions:
+            self.actions.append(VM)
+            self.instances.append(self.vm)
+        else:
+            self.actions.append(GROUP)
+            self.groups.append(self.group)
+        return ""
 
-    def test_one_vm_and_pinned_host_without_client_secret(self):
-        lab.provision(self.base, NAME)
-        self.assertEqual(self.posts[:2], [("firewalls", {"description": NAME}), (RULES, self.rule)])
-        self.assertEqual(len(self.posts), 3)
-        path, payload = self.posts[2]
-        self.assertEqual(path, "instances")
-        config = base64.b64decode(payload.pop("user_data"), validate=True).decode()
-        self.assertEqual(payload, {
-            "region": "fra", "plan": "voc-g-8c-32gb-160s-amd", "os_id": 2284, "label": NAME, "hostname": NAME,
-            "tags": lab.TAGS, "firewall_group_id": GROUP, "backups": "disabled", "enable_ipv6": False,
-            "ddos_protection": False, "activation_email": False, "user_scheme": "root",
-        })
-        self.assertTrue(config.startswith("#cloud-config\n"))
-        cloud = json.loads(config.split("\n", 1)[1])
-        self.assertEqual(cloud["ssh_keys"], {"ed25519_private": "host-private\n", "ed25519_public": "host-public"})
-        self.assertFalse(cloud["ssh_pwauth"])
-        self.assertFalse(cloud["allow_public_ssh_keys"])
-        self.assertIn("client-public", config)
-        self.assertNotIn("client-private", config)
-        self.assertEqual((self.base / "known_hosts").read_text(), "1.1.1.1 host-public\n")
+    def check(self, expected):
+        (self.base / "catalog.json").write_text(json.dumps(page("plans", [self.plan])))
+        logs = io.StringIO()
+        with redirect_stderr(logs), redirect_stdout(logs):
+            self.assertEqual(lab.main(), expected, logs.getvalue())
+        self.assertNotIn("synthetic-", logs.getvalue())
+        return logs.getvalue()
+
+    def test_two_saved_plans_and_pinned_ssh(self):
+        self.check(0)
+        self.assertEqual(self.actions, [GROUP, VM])
         self.assertEqual((self.base / "ip").read_text(), "1.1.1.1\n")
+        self.assertEqual((self.base / "known_hosts").read_text(), "1.1.1.1 synthetic-host.pub\n")
+        variables = json.loads((self.base / self.name / "lab.auto.tfvars.json").read_text())
+        self.assertTrue(variables["confirmed"])
+        self.assertEqual(variables["host_private"], "synthetic-host\n")
+        self.assertNotIn("synthetic-client", variables.values())
+        self.assertNotIn(self.env["VULTR_API_KEY"], variables.values())
+
+    def test_dispatch_and_confirmation_required(self):
+        for key in ("GITHUB_EVENT_NAME", "GITHUB_REF", "GITHUB_REF_PROTECTED", "GITHUB_REPOSITORY",
+                    "CONFIRMED", "VULTR_API_KEY"):
+            with self.subTest(key=key), patch.dict(os.environ, {key: ""}):
+                self.check(2)
+        self.tf.assert_not_called()
+        self.cloud.assert_not_called()
 
     def test_no_spend_for_unexpected_plan_or_regional_price(self):
         for change in ({"hourly_cost": 0.331}, {"location_cost": {"fra": {"hourly_cost": 0.45}}},
                        {"disk": 80}, {"ram": 8192}, {"vcpu_count": 4}, {"locations": ["ewr"]}):
-            with self.subTest(change=change), patch.dict(self.plan, change), self.assertRaises(ValueError):
-                lab.provision(self.base, NAME)
-        self.responses["regions/fra/availability?type=voc"]["available_plans"] = []
-        with self.assertRaises(ValueError):
-            lab.provision(self.base, NAME)
-        self.assertFalse(self.posts)
+            with self.subTest(change=change), patch.dict(self.plan, change):
+                self.check(1)
+        self.available = []
+        self.check(1)
+        self.tf.assert_not_called()
 
-    def test_never_rent_over_a_previous_run_on_another_page(self):
-        self.responses["instances?per_page=500"] = page("instances", [{"label": "unrelated"}], "a+/=")
-        self.responses["instances?per_page=500&cursor=a%2B%2F%3D"] = page("instances", [dict(self.vm, label="old")])
-        with self.assertRaises(ValueError):
-            lab.provision(self.base, NAME)
-        self.assertFalse(self.posts)
+    def test_collision_prevents_apply(self):
+        self.instances.append(dict(self.vm, label="older"))
+        self.check(1)
+        self.instances.clear()
+        self.groups.append(self.group)
+        self.check(1)
+        self.tf.assert_not_called()
 
-    def test_unexpected_firewall_blocks_paid_request(self):
-        for rules in ([], [dict(self.rule, action="accept", subnet_size=0)], [self.rule, self.rule],
-                      [dict(self.rule, action="accept", source="cloudflare")]):
-            self.responses[RULES + "?per_page=500"] = page("firewall_rules", rules)
-            with self.assertRaises(ValueError):
-                lab.provision(self.base, NAME)
-        self.assertNotIn("instances", [path for path, body in self.posts])
+    def test_ssh_rule_drift_blocks_vm(self):
+        for change in (dict(subnet_size=0), dict(source="cloudflare"), dict(port="80"), dict(action="drop")):
+            with self.subTest(change=change), patch.dict(self.rules[0], change):
+                self.assertIn("SSH rule", self.check(1))
+                self.assertEqual(self.actions, [GROUP])
+                self.actions.clear()
+                self.groups.clear()
+        self.rules = []
+        self.check(1)
+        self.assertEqual(self.actions, [GROUP])
 
-    def test_no_retry_after_ambiguous_create(self):
-        def timeout(method, path, payload=None):
-            result = self.api(method, path, payload)
-            if path == "instances":
-                raise TimeoutError
+    def test_replacement_and_wrong_plan_refused(self):
+        self.vm_action = ["delete", "create"]
+        self.check(1)
+        self.assertEqual(self.actions, [GROUP])
+        self.groups.clear()
+        self.actions.clear()
+        self.vm_action = ["create"]
+        self.vm["plan"] = "other"
+        self.check(1)
+        self.assertEqual(self.actions, [GROUP])
+
+    def test_never_retry_uncertain_vm_apply(self):
+        def uncertain(work, command, *args):
+            result = self.terraform(work, command, *args)
+            if self.actions == [GROUP, VM]:
+                raise LabError("Terraform apply failed")
             return result
-
-        with patch("lab.request", side_effect=timeout), self.assertRaises(TimeoutError):
-            lab.provision(self.base, NAME)
-        self.assertEqual(sum(path == "instances" for path, body in self.posts), 1)
-
-    def test_no_ssh_if_server_changed(self):
-        self.vm["firewall_group_id"] = ""
-        with self.assertRaises(ValueError):
-            lab.provision(self.base, NAME)
+        self.tf.side_effect = uncertain
+        self.assertIn("Terraform apply failed", self.check(1))
+        self.assertEqual(self.actions, [GROUP, VM])
         self.assertFalse((self.base / "ip").exists())
 
-    def test_no_provision_without_authorized_dispatch(self):
-        env = {"GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": "refs/heads/main",
-               "GITHUB_REPOSITORY": "git-rust/git-crab", "GITHUB_REF_PROTECTED": "true",
-               "CONFIRMED": "true", "VULTR_API_KEY": "synthetic"}
-        for key in env:
-            with patch.dict(os.environ, {**env, key: ""}, clear=True), redirect_stderr(io.StringIO()):
-                self.assertEqual(lab.main(), 2)
-        self.assertFalse(self.posts)
+    def test_wrong_firewall_prevents_ssh(self):
+        self.vm["firewall_group_id"] = ""
+        self.check(1)
+        self.assertFalse((self.base / "known_hosts").exists())
 
 
-class Transport(unittest.TestCase):
-    def test_api_origin_auth_and_redaction(self):
-        err = io.StringIO()
-        with patch("lab.HTTPSConnection") as connection, patch.dict(os.environ, VULTR_API_KEY="synthetic"):
-            response = connection.return_value.getresponse.return_value
-            response.status = 403
-            response.read.return_value = b'{"error":"sensitive"}'
-            with self.assertRaises(ValueError), redirect_stderr(err):
-                lab.request("POST", "instances", {"user_data": "private"})
-            self.assertEqual(connection.call_args.args[0], "api.vultr.com")
-            method, path, body, headers = connection.return_value.request.call_args.args
-            self.assertEqual((method, path), ("POST", "/v2/instances"))
-            self.assertEqual(headers["Authorization"], "Bearer synthetic")
-            self.assertEqual(json.loads(body), {"user_data": "private"})
-            self.assertEqual(err.getvalue(), "Vultr POST instances returned HTTP 403\n")
+class Inventory(unittest.TestCase):
+    def test_all_pages_and_opaque_cursor(self):
+        pages = [page("instances", [{"id": 1}], "a+/=", 2), page("instances", [{"id": 2}], total=2)]
+        with patch("lab.cli", side_effect=pages) as cli:
+            self.assertEqual(lab.inventory("instances"), [{"id": 1}, {"id": 2}])
+            self.assertIn("--cursor=a+/=", cli.call_args.args)
 
-    def test_paginated_inventory_rejects_repeated_cursor(self):
-        with patch("lab.request", return_value=page("firewall_groups", [], "again")), self.assertRaises(ValueError):
-            list(lab.inventory("firewalls"))
+    def test_cli_null_slice_requires_an_explicit_zero_total(self):
+        for count in (0, 1):
+            with patch("lab.cli", return_value={"instances": None, "meta": {"total": count, "links": None}}):
+                if count:
+                    with self.assertRaises(LabError):
+                        lab.inventory("instances")
+                else:
+                    self.assertEqual(lab.inventory("instances"), [])
+
+    def test_refuse_partial_and_duplicate_pages(self):
+        for data in (page("instances", [], "again"), page("instances", [], total=1),
+                     page("instances", [{"id": 1}, {"id": 1}])):
+            with self.subTest(data=data), patch("lab.cli", return_value=data), self.assertRaises(LabError):
+                lab.inventory("instances")
+
+    def test_safe_diagnostics_without_guessing_http_status(self):
+        with patch.dict(os.environ, RUNNER_TEMP="."), patch("lab.subprocess.run") as run:
+            run.return_value.returncode = 1
+            run.return_value.stderr = "with vultr_instance.bench[0],\nsecret"
+            run.return_value.stdout = "sensitive"
+            with self.assertRaises(LabError) as error:
+                lab.invoke("terraform", "apply", cwd=Path("."), stage="Terraform apply")
+            self.assertEqual(str(error.exception), "Terraform apply failed (exit 1 on vultr_instance.bench[0])")
+            run.return_value.stderr = r'last error: "{\"status\": 429, \"error\": \"sensitive\"}"'
+            with self.assertRaises(LabError) as error:
+                lab.invoke("vultr-cli", cwd=Path("."), stage="Vultr inventory")
+            self.assertEqual(str(error.exception), "Vultr inventory failed (HTTP 429)")
