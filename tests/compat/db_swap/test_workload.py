@@ -285,6 +285,30 @@ class TestWorkload(unittest.TestCase):
         self.assertIn("issues.repeat", self.client.calls)
         self.assertIn("mr.create", self.client.skips)
 
+    def test_focused_replay_keeps_omitted_mutations_out_of_the_call_trace(self):
+        self.seed()
+        for extra in ((), ("accounts",), ("accounts", "project", "issues"), ("accounts", "project", "git", "mr")):
+            with self.subTest(extra=extra):
+                self.git.reset_mock()
+                replay = Fixture()
+                workload.run(replay, self.workdir, "replay", replay_blocks={"fixture", *extra})
+                self.assertIs(replay.checks["fixture.ids"], True)
+                self.assertEqual("auth.reader" in replay.calls, "accounts" in extra)
+                self.assertEqual("projects.denied" in replay.calls, "project" in extra)
+                self.assertEqual("issues.next" in replay.calls, "issues" in extra)
+                self.assertEqual("mr.note.add" in replay.calls, "mr" in extra)
+                self.assertEqual(self.git.call_count, int("git" in extra))
+
+    def test_focus_cannot_reduce_seed_or_write_without_the_saved_fixture(self):
+        client = Fixture()
+        blocks = {"fixture", "accounts", "project", "git", "issues", "mr"}
+        with self.assertRaises(ValueError):
+            workload.run(client, self.workdir, "seed", replay_blocks=blocks)
+        workload.run(client, self.workdir, "replay", replay_blocks=blocks)
+        self.assertEqual(client.checks, {"fixture.ids": False})
+        self.assertEqual(client.calls, {})
+        self.git.assert_not_called()
+
     def test_malformed_data_never_becomes_an_id(self):
         self.client.responses["groups.create"] = {"id": "not-an-id"}
         self.seed()
