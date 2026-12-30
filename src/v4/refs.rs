@@ -413,6 +413,7 @@ pub(super) async fn branches(
     let sort = branch_sort(q.sort.as_deref().unwrap_or("name_asc"))?;
     let items = references(&repo, "refs/heads/", sort, q.search.as_deref()).await?;
     let total = items.len() as u64;
+    let uri = super::repository_page_uri(&uri, &id, None, &[])?;
     page.response(
         &app.origin,
         &uri,
