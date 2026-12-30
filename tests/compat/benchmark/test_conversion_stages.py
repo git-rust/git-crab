@@ -1,5 +1,6 @@
 """Direct startup, E8 migration and conversion diagnostics have separate receipts."""
 import contextlib
+from copy import deepcopy
 import io
 from pathlib import Path
 import tempfile
@@ -29,14 +30,19 @@ def fixtures():
     for side, receiver in (("ce", "forge"), ("forge", "ce")):
         origin = run_id + "-" + side
         digest = side[0] * 64
-        control[side] = dict(origin=origin, events=44)
-        replay[receiver] = dict(origin=origin)
+        control[side] = dict(origin=origin, events=44, work_item=1, marker=dict(iid=2, deleted=3))
+        offset = 100 if receiver == "forge" else 200
+        ids = dict(projects=dict(git=offset+1, ci=offset+2, registry=offset+3, ui=offset+4),
+                   marker=dict(id=offset+5, iid=2, project_id=offset+4),
+                   namespace_ids=dict(owner=offset+6, pending_group=offset+7))
+        replay[receiver] = dict(origin=origin, work_item=1, **deepcopy(ids))
+        replay[receiver]["marker"].update(deleted=3, retried=True, outsider=404)
         exchange[side + "_to_" + receiver] = dict(
             direct=dict(passed=False, restore="passed", projects=4, origins=[origin], source_sha256=digest,
                         startup="blocked before Rails boot", error="canary@example.invalid"),
             converted=dict(version=1, passed=True, source_sha256=digest, origin=origin, complete=True,
                            single_checkpoint=True, checks=dict.fromkeys(stages.STORES, True)),
-            proof=dict(expected=origin, observed=origin, restarted=True, original_isolated=True,
+            proof=dict(expected=origin, observed=origin, restarted=True, original_isolated=True, **ids,
                        manifest_equal=True, client_verified=True, reads=dict.fromkeys(stages.READS, True)))
     raw = dict(environment=env, exchange=exchange, run_id=run_id, error="",
                rounds=dict(A=dict(state=control), B=dict(state=replay)))
@@ -111,6 +117,59 @@ class StageResults(unittest.TestCase):
         rows = self.review()
         self.assertEqual(rows["converted_round_b"]["status"], "wrong_origin")
         self.assertEqual(rows["converted_reverse"]["status"], "records_present")
+
+    def test_remapped_projects_and_global_marker_ids_are_valid_on_the_same_target(self):
+        for row in self.raw["rounds"]["A"]["state"].values():
+            row["projects"] = dict(git=1, ci=2, registry=3, ui=4)
+            row["marker"].update(id=42, project_id=4)
+            row["namespace_ids"] = dict(owner=1, pending_group=2)
+        self.assertEqual(self.review()["converted_round_b"]["status"], "origins_observed")
+
+    def test_both_targets_require_the_ids_seen_before_inherited_writes(self):
+        for source, dest in (("ce", "forge"), ("forge", "ce")):
+            proof = self.exchange[source + "_to_" + dest]["proof"]
+            target = self.raw["rounds"]["B"]["state"][dest]
+            for key in ("projects", "marker", "namespace_ids"):
+                for field in proof[key]:
+                    with self.subTest(source=source, key=key, field=field):
+                        target[key][field] += 1000
+                        rows = self.review()
+                        self.assertEqual(rows["converted_round_b"]["status"], "unconfirmed_target")
+                        for stage in ("converted_forward", "converted_reverse"):
+                            self.assertEqual(rows[stage]["status"], "records_present")
+                        target[key][field] -= 1000
+
+    def test_partial_target_identity_does_not_substitute_for_either_read(self):
+        for key in ("projects", "marker", "namespace_ids"):
+            for record in (self.exchange["ce_to_forge"]["proof"], self.raw["rounds"]["B"]["state"]["forge"]):
+                original = record.pop(key)
+                self.assertEqual(self.review()["converted_round_b"]["status"], "unconfirmed_target")
+                for missing in (None, {}, "unavailable"):
+                    record[key] = missing
+                    self.assertEqual(self.review()["converted_round_b"]["status"], "unconfirmed_target")
+                record[key] = original
+
+    def test_consistent_but_invalid_bindings_do_not_authorize_replay(self):
+        for key, field, value in (("projects", "git", 102), ("namespace_ids", "owner", 107),
+                                  ("projects", "ci", True), ("namespace_ids", "owner", 2**63),
+                                  ("marker", "id", 0), ("marker", "id", 105.0),
+                                  ("marker", "project_id", 101), ("marker", "iid", 7)):
+            with self.subTest(key=key, field=field, value=value):
+                proof = self.exchange["ce_to_forge"]["proof"]
+                target = self.raw["rounds"]["B"]["state"]["forge"]
+                original = proof[key][field]
+                proof[key][field] = target[key][field] = value
+                self.assertEqual(self.review()["converted_round_b"]["status"], "unconfirmed_target")
+                proof[key][field] = target[key][field] = original
+
+    def test_work_item_and_reserved_iid_cannot_be_substituted_by_a_matching_title(self):
+        target = self.raw["rounds"]["B"]["state"]["ce"]
+        for obj, key, value in ((target, "work_item", True), (target, "work_item", 4),
+                                (target["marker"], "deleted", 4), (target["marker"], "deleted", 3.0)):
+            original = obj[key]
+            obj[key] = value
+            self.assertEqual(self.review()["converted_round_b"]["status"], "unconfirmed_target")
+            obj[key] = original
 
     def test_refuse_substituted_binary_or_checkpoint(self):
         resume = self.exchange["resume"]

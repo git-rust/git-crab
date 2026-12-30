@@ -71,6 +71,32 @@ Use the [reverse inventory](reverse_inventory.md) to trace every reviewed migrat
 [Reconcile both directions](conversion_readiness.md) offline with the retained
 native preflight, synthetic controls and D02 receipts before preparing a clone.
 
+## Check the target of each converted replay
+
+Use the [stage report](conversion_stages.md) with the resumed E8
+`results/final.json`. A converter may assign new global IDs. Compare the
+IDs on each destination immediately before inherited writes with that
+destination's round B state. The [resume driver](../../../tools/e8/resume.sh)
+records the target reads in `exchange.<direction>.proof`.
+
+The four project IDs must stay distinct and stable. The personal namespace
+and group pending deletion must also retain their two distinct IDs.
+Check that the observed marker still belongs to the UI project and keeps
+its target ID and IID. The work item IID, marker IID and reserved deleted
+IID come from round A. Preserve all three across the transfer.
+
+A matching origin alone cannot confirm this binding. Missing, malformed
+or changed IDs yield `converted_round_b.status=unconfirmed_target` and
+stage exit 1. Migration and converter diagnostics remain available.
+The joined report rejects a claimed recovery interval for this replay.
+These checks establish consistency between retained observations. They
+cannot authenticate the capture or establish CE compatibility.
+
+```sh
+python3 -B scripts/compat.py run compat.benchmark.test_conversion_stages --timeout 90
+python3 -B scripts/compat.py run compat.benchmark.test_joined_conversion --timeout 120
+```
+
 ## Check imported CI history against the original round
 
 After a fresh forward import on a [verified private copy](conversion_stages.md#check-a-private-round-a-clone-before-conversion),

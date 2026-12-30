@@ -23,7 +23,7 @@ def inputs():
     exchange["resume"].update(reads_verified_ms=4100, writes_verified_ms=4300, conversion_and_restart_ms=500)
     for side in ("ce", "forge"):
         final["rounds"]["A"]["state"][side].update(
-            marker=dict(deleted=3), pipelines=dict(first=123, last=144, last_artifact_sha256=ARTIFACT_A),
+            pipelines=dict(first=123, last=144, last_artifact_sha256=ARTIFACT_A),
             git=dict(main="a"*40, refs="1"*64), ci=dict(sha="c"*40, status="success", artifact_verified=True),
             registry=dict(tag="1.0.100", file=PACKAGE_A, first_release_verified=True))
         final["rounds"]["B"]["state"][side].update(
@@ -263,6 +263,19 @@ class Conversion(unittest.TestCase):
         self.report["transfer_modes"]["forge_to_ce"] = "direct"
         self.pin()
         self.bundle.command(expected=2)
+
+    def test_rehashed_target_substitution_cannot_supply_converted_timings(self):
+        self.bundle.prepare(serial=False)
+        for dest in ("ce", "forge"):
+            states = self.final["rounds"]["B"]["state"]
+            other = states["forge" if dest == "ce" else "ce"]
+            for key in ("projects", "marker", "namespace_ids"):
+                states[dest][key] = deepcopy(other[key])
+            self.report["rounds"] = deepcopy(self.final["rounds"])
+            self.pin()
+            self.bundle.command(expected=2)
+            self.assertFalse(self.out.exists())
+            self.first, self.final, self.report = inputs()
 
     def test_do_not_silently_drop_conversion_or_replace_its_tables(self):
         self.bundle.prepare()

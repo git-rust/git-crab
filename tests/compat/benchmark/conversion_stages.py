@@ -62,6 +62,34 @@ def converter(item, origin):
                 missing_reads=missing_reads)
 
 
+def same_target(source, proof, target):
+    """Bind the target reads from resume.sh to round B after IDs have been remapped."""
+    def positive(value):
+        return type(value) is int and 0 < value < 2**63
+
+    for name, fields in (("projects", {"git", "registry", "ci", "ui"}),
+                         ("namespace_ids", {"owner", "pending_group"})):
+        ids = proof.get(name)
+        if (not isinstance(ids, dict) or ids.keys() != fields
+                or not all(map(positive, ids.values())) or len(set(ids.values())) != len(fields)
+                or ledger.encode(target.get(name)) != ledger.encode(ids)):
+            return False
+
+    # e8_restored_ids records only the fields returned by the target GET.
+    # The local issue numbers and deletion reservation come from round A.
+    before, after = proof.get("marker"), target.get("marker")
+    if (not isinstance(before, dict) or before.keys() != {"id", "iid", "project_id"}
+            or not all(map(positive, before.values())) or before["project_id"] != proof["projects"]["ui"]
+            or not isinstance(after, dict) or not isinstance(source.get("marker"), dict)):
+        return False
+    if ledger.encode({key: after.get(key) for key in before}) != ledger.encode(before):
+        return False
+    inherited = (source.get("work_item"), source["marker"].get("iid"), source["marker"].get("deleted"))
+    resumed = (target.get("work_item"), after["iid"], after.get("deleted"))
+    return (all(map(positive, inherited)) and len(set(inherited)) == 3
+            and ledger.encode(resumed) == ledger.encode(inherited))
+
+
 def replay(raw, stages):
     exchange = raw["exchange"]
     second = raw["rounds"]["B"]
@@ -80,9 +108,13 @@ def replay(raw, stages):
             or any(stages[key]["status"] != "records_present" for key in ("converted_forward", "converted_reverse"))):
         return "blocked"
     first = raw["rounds"]["A"]["state"]
-    for left, right in (("ce", "forge"), ("forge", "ce")):
-        if first[left]["origin"] != second["state"][right]["origin"]:
-            return "wrong_origin"
+    targets = second["state"]
+    directions = (("ce", "forge"), ("forge", "ce"))
+    if any(first[src]["origin"] != targets[dst]["origin"] for src, dst in directions):
+        return "wrong_origin"
+    for src, dst in directions:
+        if not same_target(first[src], exchange[f"{src}_to_{dst}"]["proof"], targets[dst]):
+            return "unconfirmed_target"
     return "origins_observed"
 
 
