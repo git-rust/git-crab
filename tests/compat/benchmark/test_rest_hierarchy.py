@@ -152,10 +152,16 @@ class Hierarchy(TestCase):
             levels = iter((30, visible))
 
             def api(origin, actor, path, payload=None):
-                if payload is None and actor == "owner":
+                self.assertEqual(origin, ORIGIN)
+                if payload is not None:
+                    self.assertEqual((actor, path), ("owner", f"/groups/{IDS['root']}/members"))
+                    self.assertEqual(payload, dict(user_id=9, access_level=30))
+                    return dict(id=9, access_level=30)
+                if actor == "owner":
+                    self.assertEqual(path, "/groups/23/members/all/9")
                     return dict(id=9, access_level=next(grants))
-                if actor == "outsider":
-                    return dict(id=23, access_level=next(levels), full_path="t02-hierarchy/alpha/leaf")
+                self.assertEqual((actor, path), ("outsider", "/groups/23"))
+                return dict(id=23, access_level=next(levels), full_path="t02-hierarchy/alpha/leaf")
 
             with patch.object(fixture, "exchange", side_effect=[(200, {}, ledger.encode(changed)), (deleted, {}, b"")]):
                 fixture.change_membership(api, ORIGIN, CREDENTIALS, 9, IDS)
