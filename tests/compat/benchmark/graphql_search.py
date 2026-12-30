@@ -294,6 +294,11 @@ def propose(report, rows):
 
 
 def run(args):
+    return sequence(args, queries=QUERIES, roots=ROOTS, prepare=documents, collect=capture, replay=summarize,
+                    bind=propose, receipt_key="search_receipt")
+
+
+def sequence(args, *, queries, roots, prepare, collect, replay, bind, receipt_key):
     ledger.hexadecimal(args.source_sha, 40)
     ledger.hexadecimal(args.binary_sha256)
     live = args.mode == "capture"
@@ -303,38 +308,39 @@ def run(args):
     report, queue = reads.plan.rebuild(args)
     ledger.require(report["scope_approved"] is False and report["local"]["binary_sha256"] == args.binary_sha256
                    and queue["requests_executed"] == dict(ce=0, forge=2)
-                   and QUERIES.keys() <= set(queue["pending"][review.OPS])
-                   and set(ROOTS.values()) <= set(queue["pending"][review.ROOTS]), "wrong initial search scope")
-    docs = documents(report)
+                   and set(queries) <= set(queue["pending"][review.OPS])
+                   and set(roots.values()) <= set(queue["pending"][review.ROOTS]), "wrong initial GraphQL scope")
+    docs = prepare(report)
     if live:
-        ids, rows = capture(args.binary, report, docs)
+        ids, rows = collect(args.binary, report, docs)
     else:
         saved = coverage_audit.pinned(args.capture.parent, args.capture.name, args.receipt)
         ids, rows = saved["ids"], saved["rows"]
-    result = summarize(report, args, docs, ids, rows)
+    result = replay(report, args, docs, ids, rows)
     if live:
         with args.out.open("xb") as target:
             target.write(ledger.encode(result))
         return result
-    ledger.require(ledger.digest(ledger.encode(result)) == args.receipt, "different search evidence")
+    ledger.require(ledger.digest(ledger.encode(result)) == args.receipt, "different GraphQL evidence")
     lock, prior, reviews, _, families = ruby_sources.draft(args, (review.OPS, review.ROOTS))
     ledger.require(lock["plan_sha256"] == result["plan_sha256"], "different draft")
-    patches, cases = propose(report, {(k, name): row for k, items in families.items() for name, row in items.items()})
+    patches, cases = bind(report, {(k, name): row for k, items in families.items() for name, row in items.items()})
     profile = ledger.decode(prior) + cases
     list(ledger.plan_steps(profile))
     files = {"reviews.jsonl": ui_bindings.append(reviews, patches), "profile.json": ledger.encode(profile)}
-    summary = dict(search_receipt=args.receipt, scope_receipt=args.scope_receipt, prior_profile=args.profile_receipt,
+    summary = dict(scope_receipt=args.scope_receipt, prior_profile=args.profile_receipt,
                    cases=len(profile), new_cases=len(cases), new_steps=len(list(ledger.plan_steps(cases))),
-                   operations=len(QUERIES), new_roots=len(ROOTS), differences=result["differences"], approved=False,
+                   operations=len(queries), new_roots=len(roots), differences=result["differences"], approved=False,
                    behavioral_passes=0, paired=False, blocked_legs=list(ledger.LEGS),
                    files={name: ledger.digest(raw) for name, raw in files.items()})
+    summary[receipt_key] = args.receipt
     files["summary.json"] = ledger.encode(summary)
     ui_bindings.publish(args.out, files, args.mode)
     return result
 
 
-def main():
-    cli = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+def main(description=__doc__, driver=run):
+    cli = argparse.ArgumentParser(description=description, allow_abbrev=False)
     modes = cli.add_subparsers(dest="mode", required=True)
     for mode in ("capture", "write", "verify"):
         parser = modes.add_parser(mode, allow_abbrev=False)
@@ -353,10 +359,10 @@ def main():
     args = cli.parse_args()
     os.environ.update(GIT_NO_REPLACE_OBJECTS="1", GIT_NO_LAZY_FETCH="1")
     try:
-        result = run(args)
+        result = driver(args)
     except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError,
             http.client.HTTPException, subprocess.SubprocessError):
-        cli.error("invalid search fixture, inventory or binding")
+        cli.error("invalid GraphQL fixture, inventory or binding")
     print(ledger.encode(dict(receipt=ledger.digest(ledger.encode(result)), requests=result["requests_executed"],
                              differences=len(result["differences"]), behavioral_passes=0)).decode().strip())
     return int(result["outcome"] == "difference")
