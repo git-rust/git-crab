@@ -106,8 +106,23 @@ owner, marker and [CI pipeline export](../../../scripts/export-project-ci-histor
 to the input used by [the CI driver](../../../tools/e8/forward-ci.sh).
 It reconstructs the [staged rows](../../../examples/e8_ci.rs). Each live
 trace must match its project, partition, pipeline, job, size and API digest.
-A pending archive worker must identify that same job in the fenced Redis
-schedule and in the normalized queue. No worker runs during verification.
+For the [Sidekiq snapshot](../../../tools/e8/forward-queues.sh), keep all
+six files in `ci/queues` and the original `ci/queue.json`. Each file must fit
+within 512 KiB. The reader compares the retry and schedule streams with
+the raw Redis records, including their order, due times and
+[fence digests](../../../tools/e8/fence.sh). The fence records a count for
+ready jobs. Their payloads depend on the separate CI receipt. Only idle
+authorization pollers can be ready. Mail retries must remain held. A worker
+ID cannot recur across these queues.
+
+Each pending trace must have exactly one archive worker. Grant refreshes
+must name an exported user. Pipeline previews must match the same project,
+actor, commit and ref in the [round A inputs](../../../tools/e8/ci-preview.jq).
+Report and job authorization workers must reference exported pipelines
+and projects. The reader recomputes the counts by disposition and rejects
+unrecognized workers. The `ci_queues` result contains counts and
+`execution_verified=false`. No worker runs during verification. A recognized
+cleanup or maintenance class does not prove its effect on the target.
 
 The first import must create 22 pipelines. Its retry must match each
 original pair of job IDs under the same pipeline. The SQL result in

@@ -4,15 +4,14 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import sys
 
 import conversion_ci as ci
 import conversion_copies as copies
+import conversion_queues as effects
 import ledger
 
 RECEIPTS = ("SHA256SUMS", "preflight", "first", "retry", "target")
-QUEUES = ("names", "ready", "retry", "retry.raw")
 
 
 def same(actual, expected):
@@ -128,43 +127,6 @@ def reconstruct(rows, traces, files, metadata, index, pins):
     return summaries, sorted(target, key=lambda row: row["id"]), counts
 
 
-def schedule(queues, fence, total, summary, jobs, index):
-    # fence.sh pins Redis ZRANGE WITHSCORES bytes. The queue summary alone
-    # cannot distinguish two archive jobs referring to the same trace.
-    raw = capture(queues, "schedule.raw")
-    digest = ledger.digest(raw)
-    index["queues/schedule.raw"] = digest
-    lines = raw.split(b"\n")[:-1] if raw != b"\n" else []
-    ledger.require(raw.endswith(b"\n") and type(total) is int and len(lines) == 2*total
-                   and fence.splitlines()[-2:] == [f"schedule {total}".encode(), f"{digest}  -".encode()],
-                   "schedule differs from fence")
-    normalized = capture(queues, "schedule", required=False)
-    index["queues/schedule"] = ledger.digest(normalized)
-    stream = normalized.decode().strip()
-    decoder = json.JSONDecoder(object_pairs_hook=ledger.unique)
-    whitespace = re.compile(r"[ \t\r\n]*")
-    start = 0
-    pending = []
-    seen = set()
-    for payload, score in zip(lines[::2], lines[1::2], strict=True):
-        job = ledger.decode(payload)
-        row, stop = decoder.raw_decode(stream, start)
-        start = whitespace.match(stream, stop).end()
-        same(row["job"], job)
-        due = ledger.decode(score)
-        ledger.require(type(due) in (float, int) and type(row["due"]) in (float, int)
-                       and due == row["due"] and isinstance(job["jid"], str) and job["jid"]
-                       and job["jid"] not in seen, "wrong or repeated scheduled job")
-        seen.add(job["jid"])
-        if job["class"] == "Ci::ArchiveTraceWorker":
-            pending.append(ci.positive(job["args"][0]))
-    ledger.require(start == len(stream), "extra scheduled job")
-    same(sorted(pending), sorted(job["id"] for job in jobs if job["pending"]))
-    same(summary["scheduled"], total)
-    same(summary["unarchived"], len(pending))
-    same(summary["classes"].get("archive_trace", 0), len(pending))
-
-
 def compare_imports(reports, rows, counts, target):
     same(reports["preflight"], dict(passed=True, blockers={}, examples=[], counts=counts))
     for stage, action in (("first", "imported"), ("retry", "matched")):
@@ -189,6 +151,11 @@ def verify(checkpoint, forward, ci_pin, e8, source, binary, driver, attempt):
         with copies.directory("fence", root) as folder:
             fence = copies.read(folder, "queues", small=True, required=True)
             ledger.require(ledger.digest(fence) == pins["fence/queues"], "different CE queue fence")
+        identities = {}
+        for name in ("accounts", "members"):
+            data = copies.read(ce, name, small=True, required=True)
+            ledger.require(ledger.digest(data) == pins["ce/"+name], "changed CE access export")
+            identities[name] = [ledger.decode(line) for line in data.splitlines()]
         api = copies.read(ce, "traces.sha256", small=True, required=True)
         ledger.require(ledger.digest(api) == pins["ce/traces.sha256"], "changed CE traces")
     with (copies.directory(out) as parent, copies.directory("ci", parent) as folder,
@@ -203,18 +170,21 @@ def verify(checkpoint, forward, ci_pin, e8, source, binary, driver, attempt):
         data = {k: capture(folder, k) for k in ("pipelines", "manifest", "import.ndjson", "queue.json")}
         index = {k: ledger.digest(v) for k, v in data.items()}
         ledger.require(index["pipelines"] == pins["ce/pipelines"], "different SQL export")
-        index.update({"queues/"+name: copies.read(queues, name) for name in QUEUES})
+        ledger.require(set(os.listdir(queues)) == effects.FILES, "unexpected queue files")
+        retained = {name: capture(queues, name, required=False) for name in effects.FILES}
+        index.update({"queues/"+name: ledger.digest(value) for name, value in retained.items()})
         rows = [ledger.decode(line) for line in data["pipelines"].splitlines()]
         jobs, target, counts = reconstruct(rows, ci.trace_digests(api), files, metadata, index, pins)
-        schedule(queues, fence, raw["exchange"]["checkpoint"]["ce"]["schedule"],
-                 ledger.decode(data["queue.json"]), jobs, index)
+        queue_report = effects.reconcile(retained, fence, raw["exchange"]["checkpoint"]["ce"],
+                                         ledger.decode(data["queue.json"]), jobs, state, rows, identities)
         same(hashes, index)
         live = counts.get("unarchived_traces", 0)
         same(ledger.decode(data["manifest"]), dict(project=state["projects"]["ci"], pipelines=len(rows), jobs=jobs,
                                                   unarchived=live, supplemented=0))
         same([ledger.decode(line) for line in data["import.ndjson"].splitlines()], rows)
         compare_imports(reports, rows, counts, target)
-    return dict(result, ci_receipt=ci_pin, ci_job_links=len(target), ci_indexes_retained=counts["skipped_metadata"])
+    return dict(result, ci_receipt=ci_pin, ci_job_links=len(target), ci_indexes_retained=counts["skipped_metadata"],
+                ci_queues=queue_report)
 
 
 def main(argv=None):
