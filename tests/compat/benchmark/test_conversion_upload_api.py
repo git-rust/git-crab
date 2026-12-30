@@ -3,6 +3,7 @@ import unittest
 from unittest.mock import patch
 
 import conversion_keys
+import conversion_readers as readers
 import conversion_upload as upload
 import conversion_upload_api as api
 import ledger
@@ -55,7 +56,7 @@ class Readback(unittest.TestCase):
             self.assertEqual(path, "/user")
             return self.actors[token.removeprefix("example-")]
 
-        with (patch.object(api.rest_local, "api", side_effect=user),
+        with (patch.object(readers.rest_local, "api", side_effect=user),
               patch.object(api.rest_uploads, "exchange", side_effect=self.request)):
             api.check(None, TOKENS, NAMES, IDS, ITEM, 25, removed=removed, delete=delete)
 
@@ -109,12 +110,12 @@ class Readback(unittest.TestCase):
 
     def test_role_map_checks_source_and_mapped_user_ids_separately(self):
         users = [[ITEM.run, i, name, IDS[role]] for i, (role, name) in enumerate(NAMES.items(), 1)]
-        self.assertEqual(api.identities(ITEM, MAP, users), (NAMES, IDS))
+        self.assertEqual(readers.identities(ITEM.run, ITEM.owner, ITEM.metadata["uploaded_by"], MAP, users), (NAMES, IDS))
         for index, wrong in enumerate(("another", 2, NAMES["outsider"], IDS["reporter"])):
             changed = list(users[0])
             changed[index] = wrong
             with self.subTest(index=index), self.assertRaises(ValueError):
-                api.identities(ITEM, MAP, [changed, *users[1:]])
+                readers.identities(ITEM.run, ITEM.owner, ITEM.metadata["uploaded_by"], MAP, [changed, *users[1:]])
 
     def test_api_option_requires_the_checkpoint_upload(self):
         with self.assertRaisesRegex(ValueError, "requires project upload"):

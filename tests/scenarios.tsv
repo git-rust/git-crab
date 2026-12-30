@@ -594,12 +594,15 @@ compat.benchmark.conversion_issues	tests/compat/benchmark/conversion_issues.py	h
 compat.benchmark.test_conversion_issues	tests/compat/benchmark/test_conversion_issues.py	pr	15	database-exchange	fixture	python	-	-
 compat.benchmark.conversion_grants	tests/compat/benchmark/conversion_grants.py	helper	0	database-exchange	fixture	python	compat.benchmark.test_conversion_grants	-
 compat.benchmark.test_conversion_grants	tests/compat/benchmark/test_conversion_grants.py	pr	20	database-exchange	fixture	python	-	-
+compat.benchmark.conversion_readers	tests/compat/benchmark/conversion_readers.py	helper	0	database-exchange	fixture	python	compat.benchmark.test_conversion_upload_api	-
 compat.benchmark.conversion_upload_api	tests/compat/benchmark/conversion_upload_api.py	helper	0	database-exchange	fixture	python	compat.benchmark.test_conversion_upload_api	-
 compat.benchmark.test_conversion_upload_api	tests/compat/benchmark/test_conversion_upload_api.py	pr	9	database-exchange	fixture	python	-	-
 compat.benchmark.conversion_upload	tests/compat/benchmark/conversion_upload.py	helper	0	database-exchange	fixture	python	compat.benchmark.test_conversion_upload	-
 compat.benchmark.test_conversion_upload	tests/compat/benchmark/test_conversion_upload.py	pr	14	database-exchange	fixture	python	-	-
 compat.benchmark.conversion_lfs	tests/compat/benchmark/conversion_lfs.py	helper	0	database-exchange	fixture	git,python	compat.benchmark.test_conversion_lfs	-
 compat.benchmark.test_conversion_lfs	tests/compat/benchmark/test_conversion_lfs.py	pr	16	database-exchange	fixture	git,python	-	-
+compat.benchmark.conversion_lfs_api	tests/compat/benchmark/conversion_lfs_api.py	helper	0	database-exchange	fixture	git,python	compat.benchmark.test_conversion_lfs_api	-
+compat.benchmark.test_conversion_lfs_api	tests/compat/benchmark/test_conversion_lfs_api.py	pr	9	database-exchange	fixture	git,python	-	-
 compat.benchmark.conversion_keys	tests/compat/benchmark/conversion_keys.py	manual	1	database-exchange	temp	local,git,postgres,python	-	--help
 compat.benchmark.test_conversion_keys	tests/compat/benchmark/test_conversion_keys.py	pr	17	database-exchange	fixture	python	-	-
 compat.benchmark.test_conversion_clone	tests/compat/benchmark/test_conversion_clone.py	pr	6	database-exchange	fixture	python	-	-

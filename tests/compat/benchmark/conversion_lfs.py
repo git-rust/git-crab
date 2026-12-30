@@ -8,6 +8,7 @@ import zlib
 
 import conversion_copies as copies
 import conversion_grants as grants
+import conversion_lfs_api
 import conversion_packages
 import fixtures_local as lab
 import ledger
@@ -225,7 +226,7 @@ def refusal(result, reason, oid):
                    and (reason + oid).encode() in result.stderr, "unconfirmed LFS refusal")
 
 
-def exercise(home, env, binary, folder, raw, accounts, mapping, item):
+def exercise(home, env, binary, folder, raw, accounts, mapping, item, *, api=False):
     env = dict(env, FORGE_REPOS=str(home/"repos"))
     lab.local.verify_database(home, env)
     pid, _, _, owner, name = item.project
@@ -303,6 +304,11 @@ def exercise(home, env, binary, folder, raw, accounts, mapping, item):
     file.write_bytes(item.content)
     ledger.require(readback() == prior, "wrong restored object")
     verify_git(env, repo, item.commit, oid)
-    return dict(source_histories=2, project_grants=3, reachable_pointers=1, bytes=SIZE, stable_retry=True,
-                missing_refused=True, manifest_refused=True, source_corruption_refused=True,
-                destination_corruption_refused=True)
+    result = dict(source_histories=2, project_grants=3, reachable_pointers=1, bytes=SIZE, stable_retry=True,
+                  missing_refused=True, manifest_refused=True, source_corruption_refused=True,
+                  destination_corruption_refused=True)
+    if api:
+        result["api"] = conversion_lfs_api.rehearse(home, env, binary, item, accounts, mapping)
+        ledger.require(readback() == prior, "changed LFS target after restart")
+        verify_git(env, repo, item.commit, oid)
+    return result
