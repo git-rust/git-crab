@@ -20,10 +20,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Prepare the pinned compatibility benchmark
+        run: |
+          [[ $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
+          git submodule update --init --depth 1 -- tools/ce
+          python3 -B tools/ce/benchmark/run prepare "$GITHUB_WORKSPACE"
       - name: Verify offline checkpoint guards
+        working-directory: tools/ce/benchmark
         run: |
           set -euo pipefail
-          [[ $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
           python3 -B tools/e8/test_registry_checkpoint.py
           python3 -B tools/e8/test_registry_lab.py
       - uses: ./.github/actions/server-cache
@@ -44,16 +49,19 @@ jobs:
           container=$(docker create --network none "$image")
           trap 'docker rm --volumes "$container" >/dev/null' EXIT
           docker cp "$container:/opt/gitlab/embedded/bin/registry" "$tools/registry"
-          source tools/e7/registry-service.sh
+          source tools/ce/benchmark/tools/e7/registry-service.sh
           E7_REGISTRY_BIN=$tools/registry
           registry_check_binary
       - name: Rehearse a frozen Registry and independent native restore on loopback only
         run: |
           set -euo pipefail
           [[ $(git rev-parse HEAD) == "$GITHUB_SHA" && -z $(git status --porcelain) ]]
+          cd tools/ce/benchmark
           sudo unshare --net -- sh -euc '
             ip link set lo up
             exec setpriv --reuid="$1" --regid="$2" --clear-groups --no-new-privs \
               env -i PATH=/usr/lib/postgresql/16/bin:/usr/bin:/bin LANG=C.UTF-8 \
+              FORGE_BIN="$6" \
               python3 -B tools/e8/registry_lab.py "$3" "$4" "$5"
-          ' lab "$(id -u)" "$(id -g)" "$RUNNER_TEMP/registry-lab" "$GITHUB_SHA" "${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          ' lab "$(id -u)" "$(id -g)" "$RUNNER_TEMP/registry-lab" "$GITHUB_SHA" "${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
+            "$GITHUB_WORKSPACE/target/debug/forge-server"

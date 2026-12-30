@@ -4,6 +4,7 @@ import csv
 import json
 from pathlib import Path
 import re
+import subprocess
 from urllib.request import urlopen
 
 
@@ -56,16 +57,30 @@ def verify_issue(number, data):
         raise ValueError(f"Check the public destination and scope of issue {number}")
 
 
-def audit(root):
+def exchange_gaps(root, required):
+    companion = root / "tools/ce"
+    if not (companion / ".git").exists():
+        if required:
+            raise ValueError("Run git submodule update --init tools/ce to check the benchmark")
+        return GAPS
+    pinned = subprocess.check_output(["git", "rev-parse", "HEAD:tools/ce"], cwd=root)
+    current = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=companion)
+    if current != pinned:
+        raise ValueError("Expected the pinned tools/ce revision")
+    gaps = json.loads((companion / "benchmark/tools/e8/coverage.json").read_text())["missing"]
+    if set(gaps) != GAPS.keys() or len(gaps) != len(GAPS):
+        raise ValueError("Check exchange rehearsal gaps against the public tracking map")
+    return gaps
+
+
+def audit(root, *, benchmark=False):
     from rest_contract_catalog import PROBES, RESOURCE_FAMILIES
 
     for _, _, key, _ in PROBES:
         followup(key)
     for key, _ in RESOURCE_FAMILIES:
         followup(key)
-    gaps = json.loads((root / "tools/e8/coverage.json").read_text())["missing"]
-    if set(gaps) != GAPS.keys() or len(gaps) != len(GAPS):
-        raise ValueError("Check exchange rehearsal gaps against the public tracking map")
+    gaps = exchange_gaps(root, benchmark)
     web = root / "tests/fixtures/ce-19.6.2/ce-web-routes.tsv"
     with web.open(encoding="utf-8") as handle:
         rows = list(csv.DictReader(handle, delimiter="\t"))
@@ -82,8 +97,12 @@ def audit(root):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--online", action="store_true", help="Check public GitHub issue titles")
+    parser.add_argument("--benchmark", action="store_true", help="Require the pinned tools/ce benchmark")
     args = parser.parse_args()
-    report = audit(Path(__file__).resolve().parents[2])
+    try:
+        report = audit(Path(__file__).resolve().parents[2], benchmark=args.benchmark)
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        parser.error(str(error))
     if args.online:
         for issue in TITLES:
             with urlopen(f"https://api.github.com/repos/git-rust/git-crab/issues/{issue}", timeout=15) as response:

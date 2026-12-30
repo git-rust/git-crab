@@ -46,14 +46,11 @@ jobs:
           while IFS= read -r -d '' path; do
             case "$path" in
               docs/*.md|README.md|README.ru.md|CONTRIBUTING.md|CODE_OF_CONDUCT.md|SECURITY.md|SUPPORT.md|ACCESSIBILITY.md) ;;
-              # Only operator guides. E7/E8 also contain Rust sources and embedded fixtures.
-              tools/e7/README.md|tools/e7/resources.md|tools/e8/reverse/README.md) ;;
-              tools/e8/capacity.md|tools/e8/exchange.md|tools/e8/forward.md|tools/e8/review-history.md) ;;
-              tools/e8/registry-checkpoint.md|tools/e8/registry-lab.md) ;;
               .github/ISSUE_TEMPLATE/*.yml|.github/PULL_REQUEST_TEMPLATE.md) ;;
               AGENTS.md|CLAUDE.md|.github/copilot-instructions.md|.agents/skills/*/SKILL.md) ;;
               Cargo.toml|Cargo.lock|rust-toolchain.toml|*/Cargo.toml|*/Cargo.lock)
                 rust=true dependencies=true ;;
+              .gitmodules|tools/ce) rust=true dependencies=true python=true frontend=true ;;
               deny.toml) dependencies=true ;;
               tests/*.py) rust=true python=true ;;
               ruff.toml) python=true ;;
@@ -315,6 +312,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Prepare the pinned compatibility benchmark
+        run: |
+          git submodule update --init --depth 1 -- tools/ce
+          python3 -B tools/ce/benchmark/run prepare "$GITHUB_WORKSPACE"
       - name: Install Ruff 0.17.6
         run: |
           tool_dir="$(mktemp -d)"
@@ -327,9 +328,12 @@ jobs:
           tar -xOzf "$archive" "$package/ruff" > "$tool_dir/ruff"
           chmod +x "$tool_dir/ruff"
           printf '%s\n' "$tool_dir" >> "$GITHUB_PATH"
-      - name: Lint Python and run offline E8 tests
+      - name: Lint server Python
+        run: ruff check --no-cache tests scripts
+      - name: Lint and test the pinned compatibility benchmark
+        working-directory: tools/ce/benchmark
         run: |
-          ruff check --no-cache tests scripts tools/e8
+          ruff check --no-cache tools/e8
           python3 -B -m unittest discover -s tools/e8
       - name: Test CE import and CI history offline
         run: |

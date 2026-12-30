@@ -14,30 +14,34 @@ rejects both the original candidate and `6e9a2127` itself (migration 382).
 Before round A, verify that the reverse converter supports the candidate's
 migration history and populated tables. Pin one eligible GitCrab build on
 Linux x86_64 and [GitLab FOSS CE 19.6.2](upstream.md) at `1d622aeef067af01274e9569ac3760c8c15c7e1d`.
-Record the binary digest, client versions, enabled services, host limits and
+From the GitCrab root, run `git submodule update --init -- tools/ce`.
+Before measuring, verify that `git -C tools/ce rev-parse HEAD` matches
+the benchmark commit pinned by `git rev-parse HEAD:tools/ce`.
+Record the GitCrab commit, benchmark commit,
+CE version, binary digest, client versions, enabled services, host limits and
 fixture manifest. Repeat both rounds if the build changes.
 
-The [scenario plan](../tools/e8/exchange.md#scenario-assignments-on-27-december-2026)
+The [scenario plan](https://github.com/git-rust/git-crab-compat/blob/main/benchmark/tools/e8/exchange.md#scenario-assignments-on-27-december-2026)
 assigns 601 of 4,001 required IDs. The other 3,400 IDs lack a scenario.
-The 21 capability gaps are separate. [Workload v1](../tools/e8/capacity-v1.json)
+The 21 capability gaps are separate. [Workload v1](https://github.com/git-rust/git-crab-compat/blob/main/benchmark/tools/e8/capacity-v1.json)
 specifies 15 operations, 42 warm-up samples and 740 timed samples per side
 in each round. These are planned counts. Matched capacity remains unmeasured.
 
-- Use the four synthetic projects per side in the [two-way exchange](../tools/e8/exchange.md). Keep independent PostgreSQL clusters, Git storage, LFS, uploads, CI artifacts, package storage, registry data and encryption keys. Record project, ref, object and file counts and byte totals at the same frozen checkpoint. Production data and production credentials are excluded.
+- Use the four synthetic projects per side in the [two-way exchange](https://github.com/git-rust/git-crab-compat/blob/main/benchmark/tools/e8/exchange.md). Keep independent PostgreSQL clusters, Git storage, LFS, uploads, CI artifacts, package storage, registry data and encryption keys. Record project, ref, object and file counts and byte totals at the same frozen checkpoint. Production data and production credentials are excluded.
 - Run Git over HTTPS and SSH, REST, GraphQL, upstream QA, Chromium, Runner, artifact and package clients, private Registry reads and writes, and the isolated callback receiver. Keep the [full inventory](../tests/fixtures/ce-19.6.2/) in scope, including contracts without a client. No narrower pilot is approved.
-- Require zero missing objects, lost acknowledgements, unexpected grants, duplicate deliveries, failed samples or unexplained contract differences. Apply the [per-operation resource checks](../tools/e8/exchange.md#interpret-the-verdict) independently in both rounds. Report time to the first verified read and write, and time to verified rollback. Without an agreed downtime limit, downtime acceptance remains blocked.
+- Require zero missing objects, lost acknowledgements, unexpected grants, duplicate deliveries, failed samples or unexplained contract differences. Apply the [per-operation resource checks](https://github.com/git-rust/git-crab-compat/blob/main/benchmark/tools/e8/exchange.md#interpret-the-verdict) independently in both rounds. Report time to the first verified read and write, and time to verified rollback. Without an agreed downtime limit, downtime acceptance remains blocked.
 - Before a replay, prove both original stores are isolated and independently restorable. Verify opposite origins, protected reads, deletes, IDs, digests and queue receipts on each target. Evaluate direct boot and conversion separately. Rehearse rollback before writes, after a confirmed write and after a lost response. Preserve the original snapshots through both replays.
 
 ## Evidence available before the run
 
-The [direct exchange baseline](../tests/compat/db_swap/compat_report.md) tested `58ccee643db4f43a16f5182710dc3d08058a76d7`. Its binary and reference image digests are recorded there. It cannot certify the newer candidate.
+The [direct exchange baseline](https://github.com/git-rust/git-crab-compat/blob/main/benchmark/tests/compat/db_swap/compat_report.md) tested `58ccee643db4f43a16f5182710dc3d08058a76d7`. Its binary and reference image digests are recorded there. It cannot certify the newer candidate.
 
 | Baseline observation | Result | Consequence |
 | --- | --- | --- |
 | Clean CE fixture | 126 passed, 1 failed, 0 skipped | Investigate the failed reference assertion |
 | Clean GitCrab fixture | 124 passed, 3 failed, 0 skipped | Keep failing cases in the next run |
 | Paired clean observations | 89 matched, 38 differed | Passing side-specific checks can still hide differences |
-| Direct CE to GitCrab | Startup failed after [creating `_sqlx_migrations` on the CE copy](../tests/compat/db_swap/compat_report.md#database-copies) | [#256](https://github.com/git-rust/git-crab/pull/256) later added a project ID check before SQLx runs |
+| Direct CE to GitCrab | Startup failed after [creating `_sqlx_migrations` on the CE copy](https://github.com/git-rust/git-crab-compat/blob/main/benchmark/tests/compat/db_swap/compat_report.md#database-copies) | [#256](https://github.com/git-rust/git-crab/pull/256) later added a project ID check before SQLx runs |
 | Direct GitCrab to CE | Startup failed | CE could not load its settings |
 | After direct exchange | 0 of 118 planned replay cases ran per side | All replay results remain blocked |
 | Candidate conversion, rollback and downtime | Missing | No switchover decision can rely on these results |
@@ -132,7 +136,7 @@ GitCrab binary SHA-256 was `ce56b98c3d8786d9fa1587a5b3746b9f1751a5ce3d328c11e58c
 
 ### README preview
 
-The [isolated README comparison](https://github.com/git-rust/git-crab/actions/runs/51962018157/job/160657208959) passed on `c783f17`. The [E8 notes](../tools/e8/exchange.md#readme-preview) record the role-specific assertions. The separate diff job failed during completion on CE and remains open under [#46](https://github.com/git-rust/git-crab/issues/46).
+The [isolated README comparison](https://github.com/git-rust/git-crab/actions/runs/51962018157/job/160657208959) passed on `c783f17`. The [README preview checks](https://github.com/git-rust/git-crab-compat/blob/main/benchmark/tools/e8/exchange.md#readme-preview) record the role-specific assertions. The separate diff job failed during completion on CE and remains open under [#46](https://github.com/git-rust/git-crab/issues/46).
 
 ### Paired profiles on 26 December
 
@@ -215,8 +219,8 @@ with binary SHA-256 `eb64ecedf2dbb0e877edda4502da7aefd81063f2a27f7dadaba44352795
 - [Import and restore](https://github.com/git-rust/git-crab/actions/runs/52063688931/job/160982313795) passed all ten checkpoints with no skips. A separate review with two versions retained by tags survived restore and two replays. For [two reviews with deleted source branches](https://github.com/git-rust/git-crab/issues/31), the job checked all four versions only on CE.
 - [Runner 19.6.0](https://github.com/git-rust/git-crab/actions/runs/52063684864/job/160982300234) verified a push on CE and another on the converted GitCrab copy. Each produced one accepted webhook and one pipeline. Two jobs succeeded per pipeline and the untagged job was canceled before it started. On each side Runner retried the producer trace after a lost acknowledgment. [Replay and restart](https://github.com/git-rust/git-crab/issues/40#issuecomment-8113258923) created no additional work on GitCrab.
 
-The jobs used separate fixtures. Neither ran both [exchange rounds](../tools/e8/exchange.md).
-The [21 capability gaps](../tools/e8/coverage.json) still include webhooks,
+The jobs used separate fixtures. Neither ran both [exchange rounds](https://github.com/git-rust/git-crab-compat/blob/main/benchmark/tools/e8/exchange.md).
+The [21 capability gaps](https://github.com/git-rust/git-crab-compat/blob/main/benchmark/tools/e8/coverage.json) still include webhooks,
 merge requests, reviews and import/export. Full replacement remains **NO-GO**.
 
 ### Firefox QA on 27 December
