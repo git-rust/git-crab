@@ -1,0 +1,290 @@
+name: Original GitLab CE 19.6.2 E2E
+
+on:
+  pull_request:
+  push:
+    branches: [main, cleanup/gitlab-e2e]
+  schedule:
+    - cron: '17 2 * * 1'
+  workflow_dispatch:
+    inputs:
+      target:
+        type: choice
+        description: Server to test
+        options: [gitcrab, gitlab, both]
+        default: both
+      suite:
+        type: choice
+        description: GitLab QA selection
+        options: [all, ordinary, api, browser, pending, orchestrated, smtp, webhooks, migrations, repository_storage, gitaly, registry, integrations, identity, webide, metrics, pages, service_ping_disabled, geo]
+        default: all
+      browser:
+        type: choice
+        description: Headless browser
+        options: [chrome, firefox]
+        default: chrome
+      shard_count:
+        type: number
+        description: Ordinary shards per server (1 to 96)
+        default: 12
+      retry_failed:
+        type: boolean
+        description: Keep a second attempt for failed examples
+        default: false
+      seed:
+        type: number
+        description: RSpec seed
+        default: 20261
+
+permissions:
+  contents: read
+
+env:
+  SHARD_COUNT: ${{ github.event.inputs.shard_count || '12' }}
+  QA_BROWSER: ${{ inputs.browser || 'chrome' }}
+  QA_SEED: ${{ github.event.inputs.seed || '20261' }}
+  RETRY_FAILED: ${{ inputs.retry_failed || false }}
+  GITLAB_E2E_TRUSTED_RUNNER: >-
+    ${{ github.repository == 'git-rust/git-crab' && github.ref == 'refs/heads/main' &&
+    (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '1' || '0' }}
+  PYTHONDONTWRITEBYTECODE: '1'
+
+jobs:
+  unit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ruby/setup-ruby@34b365e1e32b15356c6b9ac5c747c8bcfc9ffd5b
+        with:
+          ruby-version: '3.4.10'
+          bundler: '4.0.19'
+          bundler-cache: false
+      - run: python3 -B -m unittest discover -s deploy/gitlab_e2e -t .
+      - run: ruby -c deploy/gitlab_e2e/events.rb
+      - run: bash deploy/test-prepare-gitlab-qa.sh
+
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      build: ${{ steps.plan.outputs.build }}
+      target: ${{ steps.select.outputs.target }}
+      suite: ${{ steps.select.outputs.suite }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: /usr/bin/python3 -B deploy/test-gitlab-e2e-workflow.py
+      - name: Restrict the QA profiles before creating jobs
+        id: select
+        env:
+          REQUEST_TARGET: ${{ inputs.target }}
+          REQUEST_SUITE: ${{ inputs.suite }}
+        run: |
+          set -euo pipefail
+          case "$GITHUB_EVENT_NAME:$GITHUB_REF" in
+            pull_request:*|push:refs/heads/main) target=gitcrab; suite=ordinary ;;
+            schedule:refs/heads/main|push:refs/heads/cleanup/gitlab-e2e) target=both; suite=all ;;
+            workflow_dispatch:*) target=$REQUEST_TARGET; suite=$REQUEST_SUITE ;;
+            *) exit 1 ;;
+          esac
+          [[ $target =~ ^(gitlab|gitcrab|both)$ && $suite =~ ^[a-z_]+$ ]] || exit 1
+          if [[ $target != gitcrab || $suite != ordinary ]]; then
+            [[ $GITHUB_REPOSITORY == git-rust/git-crab ]] || exit 1
+            [[ $GITHUB_REF == refs/heads/main || ( $GITHUB_EVENT_NAME == push && $GITHUB_REF == refs/heads/cleanup/gitlab-e2e ) ]] || exit 1
+          fi
+          printf 'target=%s\nsuite=%s\n' "$target" "$suite" >> "$GITHUB_OUTPUT"
+      - name: Plan whole spec files and separate service profiles
+        id: plan
+        env:
+          TARGET: ${{ steps.select.outputs.target }}
+          SUITE: ${{ steps.select.outputs.suite }}
+        run: |
+          set -euo pipefail
+          [[ $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
+          plan=$(./scripts/gitlab-e2e --mode plan --target "$TARGET" --suite "$SUITE" \
+            --browser "$QA_BROWSER" --shard-count "$SHARD_COUNT" --seed "$QA_SEED" | jq -ce 'select(.include | length > 0 and length <= 256)')
+          if [[ $GITHUB_REF != refs/heads/main ]]; then
+            jq -e 'all(.include[]; .profile | IN("ordinary","blocked","pending","smtp","webhooks","metrics","service_ping_disabled","migrations","repository_storage"))' <<< "$plan" >/dev/null
+          fi
+          if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
+            jq -e 'all(.include[]; .target == "gitcrab" and (.profile | IN("ordinary","blocked")))' <<< "$plan" >/dev/null
+          fi
+          build=$(jq 'any(.include[]; .target == "gitcrab" and .profile != "blocked")' <<< "$plan")
+          printf 'matrix=%s\nbuild=%s\n' "$plan" "$build" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+      digest: ${{ steps.binary.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/server-cache
+      - name: Build this GitCrab revision once
+        id: binary
+        run: |
+          set -euo pipefail
+          [[ $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
+          cargo build --locked -p forge-server --bin forge-server
+          sha256sum target/debug/forge-server | awk '{print "digest=" $1}' >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        id: upload
+        with:
+          name: gitcrab-server-${{ github.run_attempt }}
+          path: target/debug/forge-server
+          compression-level: 1
+          retention-days: 1
+          if-no-files-found: error
+
+  shards:
+    needs: [plan, build]
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 210
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      TARGET: ${{ matrix.target }}
+      PROFILE: ${{ matrix.profile }}
+      SHARD: ${{ matrix.shard }}
+      SUITE: ${{ needs.plan.outputs.suite }}
+      FORGE_BIN: ${{ github.workspace }}/target/debug/forge-server
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: matrix.target == 'gitcrab' && matrix.profile != 'blocked' && needs.build.result == 'success'
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact }}
+          merge-multiple: true
+          path: target/debug
+      - name: Verify the shared candidate
+        if: matrix.target == 'gitcrab' && matrix.profile != 'blocked'
+        env:
+          DIGEST: ${{ needs.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          printf '%s  %s\n' "$DIGEST" "$FORGE_BIN" | sha256sum --strict -c -
+          chmod 700 "$FORGE_BIN"
+      - uses: ruby/setup-ruby@34b365e1e32b15356c6b9ac5c747c8bcfc9ffd5b
+        if: matrix.profile != 'blocked'
+        with:
+          ruby-version: '3.4.10'
+          bundler: '4.0.19'
+          bundler-cache: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        id: gems
+        if: matrix.profile != 'blocked'
+        with:
+          path: ${{ runner.temp }}/qa/gems
+          key: qa-${{ runner.os }}-${{ runner.arch }}-3.4.10-4.0.19-1d622aeef067af01274e9569ac3760c8c15c7e1d
+      - name: Prepare the locked original QA tools
+        id: prepare
+        if: matrix.profile != 'blocked'
+        run: |
+          set -euo pipefail
+          umask 077
+          if [[ $PROFILE == webhooks ]]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends libnss-wrapper
+          fi
+          bash deploy/prepare-gitlab-qa.sh "$RUNNER_TEMP/qa"
+          echo "$RUNNER_TEMP/qa/ruby/bin" >> "$GITHUB_PATH"
+          echo /usr/lib/postgresql/16/bin >> "$GITHUB_PATH"
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        if: >-
+          github.ref == 'refs/heads/main' && github.event_name != 'pull_request' &&
+          matrix.shard == 1 && matrix.profile != 'blocked' &&
+          (matrix.target == 'gitcrab' || needs.plan.outputs.target == 'gitlab') &&
+          steps.gems.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/qa/gems
+          key: ${{ steps.gems.outputs.cache-primary-key }}
+      - name: Run stock QA and record unavailable examples
+        if: always() && !cancelled()
+        timeout-minutes: 155
+        env:
+          SETUP_FAILED: ${{ matrix.profile != 'blocked' && steps.prepare.outcome != 'success' }}
+        run: |
+          set -euo pipefail
+          umask 077
+          unset QA_RSPEC_DRY_RUN SPEC_OPTS RSPEC_OPTS
+          args=()
+          if [[ $SETUP_FAILED == true ]]; then args+=(--setup-failed); fi
+          if [[ $RETRY_FAILED == true ]]; then args+=(--retry-failed); fi
+          ./scripts/gitlab-e2e --mode run --target "$TARGET" --suite "$SUITE" \
+            --shard-count "$SHARD_COUNT" --shard "$SHARD" --browser "$QA_BROWSER" --seed "$QA_SEED" \
+            --root "$RUNNER_TEMP/qa" --output "$RUNNER_TEMP/results" "${args[@]}"
+      - name: Remove the private runtime even on failure
+        if: always()
+        run: rm -rf -- "${RUNNER_TEMP:?}/qa"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: gitlab-results-${{ github.run_attempt }}-${{ matrix.target }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/results/result-*.json
+          if-no-files-found: error
+          retention-days: 3
+
+  report:
+    needs: [unit, plan, build, shards]
+    if: always() && needs.plan.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      TARGET: ${{ needs.plan.outputs.target }}
+      SUITE: ${{ needs.plan.outputs.suite }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: gitlab-results-${{ github.run_attempt }}-*
+          path: ${{ runner.temp }}/inputs
+      - name: Check completeness and render the comparison
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/inputs"
+          args=()
+          if [[ $RETRY_FAILED == true ]]; then args+=(--retry-failed); fi
+          ./scripts/gitlab-e2e --mode report --target "$TARGET" --suite "$SUITE" \
+            --shard-count "$SHARD_COUNT" --browser "$QA_BROWSER" --seed "$QA_SEED" \
+            --inputs "$RUNNER_TEMP/inputs" --output "$RUNNER_TEMP/report" "${args[@]}"
+      - name: Publish job summary
+        if: always()
+        run: cat "$RUNNER_TEMP/report/summary.md" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: gitlab-e2e-report-${{ github.run_attempt }}
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/report/summary.md
+            ${{ runner.temp }}/report/report.md
+            ${{ runner.temp }}/report/report.html
+            ${{ runner.temp }}/report/report.json
+            ${{ runner.temp }}/report/junit.xml
+      - name: Require every scheduled job to succeed
+        if: >-
+          always() && (needs.unit.result != 'success' || needs.shards.result != 'success' ||
+          (needs.plan.outputs.build == 'true' && needs.build.result != 'success'))
+        run: exit 1

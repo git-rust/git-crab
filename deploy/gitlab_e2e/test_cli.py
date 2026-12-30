@@ -1,0 +1,251 @@
+"""Verify matrix selection, disposable attempts and failure handling offline."""
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
+from io import StringIO
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from deploy.gitlab_e2e import cli
+
+
+def example(path, number=1, profile="ordinary", reason="", category="api"):
+    return dict(id=f"{path}[{number}]", path=path, title="Example", category=category,
+                profile=profile, reason=reason, services=["postgresql"], scenario=profile)
+
+
+ROWS = [
+    example("a", 1), example("a", 2), example("b", category="browser"), example("c"),
+    example("d", profile="smtp"), example("e", profile="webhooks"),
+    example("f", profile="pending"), example("g", profile="geo", reason="Geo requires a secondary site"),
+]
+
+
+class Cli(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.output = self.root / "output"
+        self.labs = []
+        self.runner = Mock(side_effect=self.passed)
+        self.report = Mock(return_value=2)
+        self.trusted = Mock(return_value=False)
+        self.prepare = self.enterContext(patch("subprocess.run", side_effect=self.provision))
+        self.enterContext(patch.dict(os.environ, {"PATH": os.environ["PATH"]}, clear=True))
+        self.enterContext(patch.dict(sys.modules, {
+            "deploy.ce_lab": SimpleNamespace(PIN="gitlab-ce"),
+            "deploy.gitlab_e2e.catalog": SimpleNamespace(catalog=lambda: ROWS),
+            "deploy.gitlab_e2e.lab": SimpleNamespace(lab=self.lab),
+            "deploy.gitlab_e2e.runner": SimpleNamespace(run=self.runner),
+            "deploy.gitlab_e2e.services": SimpleNamespace(runner_allowed=self.trusted,
+                                                         IMAGES={"smtp": "smtp-image", "webhooks": "webhook-image"}),
+        }))
+
+    @staticmethod
+    def provision(cmd, **kwargs):
+        if cmd[0] == "bash":
+            Path(cmd[-1]).mkdir()
+
+    @contextmanager
+    def lab(self, root, target, profile, browser, *, services):
+        self.labs.append((target, profile))
+        yield "http://127.0.0.1:1234", {}
+
+    @staticmethod
+    def passed(root, url, env, cases, *, seed, timeout):
+        return [dict(id=case["id"], status="passed", started=True, duration=0.1, stage="rspec", reason="")
+                for case in cases]
+
+    def execute(self, *args):
+        return cli.main(["--mode", "run", "--shard", "1", "--root", str(self.root),
+                         "--output", str(self.output), *args])
+
+    def documents(self):
+        return [json.loads(path.read_text()) for path in sorted(self.output.glob("result-*.json"))]
+
+    def test_matrix_has_separate_profiles_and_no_empty_shards(self):
+        out = StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(cli.main(["--mode", "plan", "--target", "both", "--shard-count", "8"]), 0)
+        matrix = json.loads(out.getvalue())["include"]
+        self.assertEqual(len(matrix), 14)
+        for target in ("gitlab", "gitcrab"):
+            jobs = [job for job in matrix if job["target"] == target]
+            self.assertEqual([job["shard"] for job in jobs], list(range(1, 8)))
+            self.assertCountEqual([job["profile"] for job in jobs],
+                                  ["ordinary"] * 3 + ["smtp", "webhooks", "pending", "blocked"])
+        self.runner.assert_not_called()
+        self.prepare.assert_not_called()
+
+    def test_selection_and_balancing_preserve_files(self):
+        shards = cli.partition(ROWS, 2)
+        self.assertEqual(shards, cli.partition(list(reversed(ROWS)), 2))
+        self.assertCountEqual([row["id"] for _, group in shards for row in group], [row["id"] for row in ROWS])
+        self.assertEqual([len(group) for profile, group in shards if profile == "ordinary"], [2, 2])
+        self.assertTrue(any([x["path"] for x in group] == ["a", "a"] for _, group in shards))
+        for suite, paths in (("ordinary", "aabc"), ("orchestrated", "deg"),
+                             ("api", "aacdefg"), ("browser", "b"), ("webhooks", "e")):
+            self.assertCountEqual([x["path"] for x in cli.select(ROWS, suite)], paths)
+
+    def test_blocked_needs_no_dependencies(self):
+        self.assertEqual(self.execute("--suite", "geo"), 2)
+        record, = self.documents()[0]["records"]
+        self.assertEqual(record["status"], "blocked")
+        self.assertEqual(record["reason"], ROWS[-1]["reason"])
+        self.assertEqual(self.labs, [])
+        self.prepare.assert_not_called()
+
+    def test_privileged_cases_are_separated_before_planning(self):
+        privileged = dict(example("a", 3), services=["runner", "privileged_runner"])
+        cases = [ROWS[0], privileged]
+        active, blocked = cli.partition(cli.restrict(cases), 1)
+        self.assertEqual(active, ("ordinary", [ROWS[0]]))
+        self.assertEqual(blocked[0], "blocked")
+        self.assertEqual(blocked[1][0]["id"], privileged["id"])
+        self.assertEqual(blocked[1][0]["reason"], "unavailable_service")
+        self.trusted.return_value = True
+        self.assertEqual(cli.partition(cli.restrict(cases), 1), [("ordinary", cases)])
+        self.assertFalse(privileged["reason"])
+
+    def test_trusted_runner_stays_in_dedicated_shards_within_budget(self):
+        self.trusted.return_value = True
+        rows = [*ROWS[:4], dict(example("c", 2), services=["runner", "privileged_runner"])]
+        for requested in (1, 2, 3, 10):
+            shards = cli.partition(cli.restrict(rows), requested)
+            self.assertEqual(len(shards), min(requested, 3))
+            self.assertCountEqual([row["id"] for _, group in shards for row in group], [row["id"] for row in rows])
+            if requested > 1:
+                runners, = [group for _, group in shards if "runner" in cli.services(group)]
+                self.assertEqual([row["path"] for row in runners], ["c", "c"])
+
+    def test_report_rechecks_runner_restrictions(self):
+        catalog = sys.modules["deploy.gitlab_e2e.catalog"]
+        rows = [dict(example("d"), services=["runner", "privileged_runner"])]
+        with patch.object(catalog, "catalog", return_value=rows), patch("deploy.gitlab_e2e.report.report", self.report):
+            cli.main(["--mode", "report", "--output", str(self.output), "--inputs", str(self.root / "inputs")])
+        self.assertEqual(self.report.call_args.args[0][0]["reason"], "unavailable_service")
+
+    def test_only_selected_images_are_pulled(self):
+        self.assertEqual(self.execute("--suite", "smtp", "--target", "gitlab"), 0)
+        self.assertCountEqual([c.args[0][-1] for c in self.prepare.call_args_list], ["gitlab-ce", "smtp-image"])
+
+    def test_gitcrab_migrations_also_need_source_ce(self):
+        catalog = sys.modules["deploy.gitlab_e2e.catalog"]
+        with patch.object(catalog, "catalog", return_value=[example("x", profile="migrations")]):
+            self.assertEqual(self.execute("--suite", "migrations"), 0)
+        self.assertCountEqual([c.args[0][-1] for c in self.prepare.call_args_list], ["gitlab-ce", "smtp-image"])
+
+    def test_pull_error_with_safe_setup_status(self):
+        self.prepare.side_effect = OSError("private output")
+        err = StringIO()
+        with redirect_stderr(err):
+            self.assertEqual(self.execute("--suite", "webhooks"), 2)
+        self.assertIn("docker", err.getvalue())
+        self.assertNotIn("private output", err.getvalue())
+        result, = self.documents()
+        self.assertEqual(result["records"][0]["stage"], "dependencies")
+        self.assertNotIn("private output", json.dumps(result))
+        self.assertEqual(self.labs, [])
+
+    def test_failed_setup_preserves_ids_without_root(self):
+        self.assertEqual(cli.main(["--mode", "run", "--shard", "1", "--target", "gitlab",
+                                   "--suite", "ordinary", "--output", str(self.output), "--setup-failed"]), 2)
+        rows = self.documents()[0]["records"]
+        self.assertEqual(len(rows), 4)
+        self.assertTrue(all(x["status"] == "setup_error" and not x["started"] for x in rows))
+        self.assertEqual(self.labs, [])
+
+    def test_retry_uses_fresh_lab_only_for_failed_and_keeps_first_failure(self):
+        def flaky(*args, **kwargs):
+            rows = self.passed(*args, **kwargs)
+            if self.runner.call_count == 1:
+                rows[0].update(status="failed", reason="assertion")
+            return rows
+        self.runner.side_effect = flaky
+        self.assertEqual(self.execute("--suite", "ordinary", "--retry-failed"), 1)
+        first, retry = self.documents()
+        self.assertEqual((first["attempt"], retry["attempt"]), (1, 2))
+        self.assertEqual(len(first["records"]), 4)
+        self.assertEqual(first["records"][0]["status"], "failed")
+        self.assertEqual([r["id"] for r in retry["records"]], [first["records"][0]["id"]])
+        self.assertEqual(len(self.labs), 2)
+
+    def test_missing_result_and_private_errors_never_pass(self):
+        def incomplete(*args, **kwargs):
+            rows = self.passed(*args, **kwargs)
+            rows[1]["private"] = "not-for-publication"
+            return rows[:-1]
+        self.runner.side_effect = incomplete
+        self.assertEqual(self.execute("--suite", "ordinary"), 2)
+        result, = self.documents()
+        self.assertNotIn("not-for-publication", json.dumps(result))
+        self.assertEqual(len(result["records"]), 4)
+        self.assertEqual([r["status"] for r in result["records"]], ["passed", "setup_error", "passed", "not_run"])
+
+    def test_cleanup_failure_cannot_pass(self):
+        @contextmanager
+        def cleanup(*args, **kwargs):
+            yield "http://127.0.0.1:1234", {}
+            raise RuntimeError("private output")
+        err = StringIO()
+        with patch.object(sys.modules["deploy.gitlab_e2e.lab"], "lab", cleanup), redirect_stderr(err):
+            self.assertEqual(self.execute("--suite", "smtp"), 2)
+        self.assertRegex(err.getvalue(), r"teardown.*test_cli.py:\d+")
+        self.assertNotIn("private output", err.getvalue())
+        result, = self.documents()
+        self.assertEqual(result["records"][0]["reason"], "cleanup_failed")
+        self.assertNotIn("private output", json.dumps(result))
+
+    def test_timeout_during_cleanup_preserves_started(self):
+        @contextmanager
+        def cleanup(*args, **kwargs):
+            yield "http://127.0.0.1:1234", {}
+            raise subprocess.TimeoutExpired(["private"], 10)
+        with patch.object(sys.modules["deploy.gitlab_e2e.lab"], "lab", cleanup), redirect_stderr(StringIO()):
+            self.assertEqual(self.execute("--suite", "smtp"), 2)
+        record, = self.documents()[0]["records"]
+        self.assertEqual((record["status"], record["stage"], record["started"]), ("timeout", "teardown", True))
+        self.assertEqual(record["duration"], 0.1)
+
+    def test_all_shards_continue_after_exception_and_local_build_once(self):
+        def interrupted(*args, **kwargs):
+            if self.runner.call_count == 1:
+                raise RuntimeError("private")
+            return self.passed(*args, **kwargs)
+        self.runner.side_effect = interrupted
+        with patch.object(sys, "platform", "linux"), redirect_stdout(StringIO()), redirect_stderr(StringIO()), \
+                patch("deploy.gitlab_e2e.report.report", self.report):
+            status = cli.main(["--target", "both", "--suite", "all", "--output", str(self.output)])
+        self.assertEqual(status, 2)
+        self.assertEqual(self.runner.call_count, 8)
+        self.assertEqual([c.args[0][0] for c in self.prepare.call_args_list].count("cargo"), 1)
+        self.assertEqual([c.args[0][0] for c in self.prepare.call_args_list].count("bash"), 1)
+        self.assertCountEqual([c.args[0][-1] for c in self.prepare.call_args_list if c.args[0][0] == "docker"],
+                              ["gitlab-ce", "smtp-image", "webhook-image"])
+        self.assertEqual(self.report.call_args.args[1], [c["id"] for c in ROWS])
+        self.assertEqual(self.report.call_args.args[2], ["gitcrab", "gitlab"])
+
+    def test_pull_request_cannot_enable_trusted_activities(self):
+        with patch.dict(os.environ, GITHUB_EVENT_NAME="pull_request", GITHUB_REF="refs/heads/main",
+                        GITHUB_REPOSITORY="git-rust/git-crab"):
+            with self.assertRaises((SystemExit, ValueError)), redirect_stderr(StringIO()):
+                self.execute("--suite", "smtp")
+        self.assertEqual(self.labs, [])
+
+    def test_report_inputs_must_be_separate(self):
+        with self.assertRaises(SystemExit), redirect_stderr(StringIO()), \
+                patch("deploy.gitlab_e2e.report.report", self.report):
+            cli.main(["--mode", "report", "--output", str(self.output), "--inputs", str(self.output)])
+        self.report.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

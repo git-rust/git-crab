@@ -1,0 +1,95 @@
+"""Check GitLab QA routing, artifacts and failure handling without running a lab."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+import yaml
+
+
+WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/gitlab-e2e.yml"
+
+
+class Workflow(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.workflow = yaml.safe_load(WORKFLOW.read_text())
+        cls.jobs = cls.workflow["jobs"]
+
+    def test_isolation(self):
+        self.assertEqual(self.workflow["permissions"], {"contents": "read"})
+        events = self.workflow.get("on", self.workflow.get(True))
+        self.assertEqual(set(events), {"pull_request", "push", "workflow_dispatch", "schedule"})
+        self.assertIn("main", events["push"]["branches"])
+        self.assertTrue(events["schedule"])
+        self.assertNotIn("secrets.", WORKFLOW.read_text())
+        for job in self.jobs.values():
+            self.assertEqual(job["runs-on"], "ubuntu-24.04")
+            self.assertIn("timeout-minutes", job)
+            for step in job["steps"]:
+                self.assertNotIn("continue-on-error", step)
+                action = step.get("uses", "")
+                if action and not action.startswith("./"):
+                    self.assertRegex(action, r"@[a-f0-9]{40}$")
+                if action.startswith("actions/checkout@"):
+                    self.assertFalse(step["with"]["persist-credentials"])
+                if "run" in step:
+                    subprocess.run(["bash", "-n"], input=step["run"], text=True, check=True)
+
+    def test_plan(self):
+        script = next(s["run"] for s in self.jobs["plan"]["steps"] if s.get("id") == "select")
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp, "options")
+            for event, ref, requested, expected in (
+                ("pull_request", "pull/1/merge", "all", ("gitcrab", "ordinary")),
+                ("push", "heads/main", "all", ("gitcrab", "ordinary")),
+                ("schedule", "heads/main", "ordinary", ("both", "all")),
+                ("workflow_dispatch", "heads/main", "smtp", ("both", "smtp")),
+                ("workflow_dispatch", "heads/main", "smtp\ntarget=both", None),
+                ("workflow_dispatch", "heads/other", "smtp", None),
+                ("workflow_dispatch", "heads/other", "ordinary", ("gitcrab", "ordinary")),
+            ):
+                with self.subTest(event=event, ref=ref, requested=requested):
+                    out.write_text("")
+                    env = dict(os.environ, GITHUB_EVENT_NAME=event, GITHUB_REF=f"refs/{ref}",
+                               GITHUB_REPOSITORY="git-rust/git-crab", GITHUB_OUTPUT=str(out),
+                               REQUEST_TARGET="gitcrab" if requested == "ordinary" else "both",
+                               REQUEST_SUITE=requested)
+                    run = subprocess.run(["bash", "-eo", "pipefail", "-c", script], env=env)
+                    self.assertEqual(run.returncode == 0, expected is not None)
+                    if expected:
+                        selected = dict(line.split("=", 1) for line in out.read_text().splitlines())
+                        self.assertEqual((selected["target"], selected["suite"]), expected)
+
+    def test_offline_checks_run_independently(self):
+        unit = self.jobs["unit"]
+        self.assertNotIn("unit", self.jobs["shards"]["needs"])
+        self.assertIn("unit", self.jobs["report"]["needs"])
+        self.assertIn("python3 -B -m unittest discover -s deploy/gitlab_e2e -t .", json.dumps(unit))
+        self.assertIn("needs.unit.result", json.dumps(self.jobs["report"]))
+
+    def test_failure_and_artifact_boundaries(self):
+        self.assertEqual(WORKFLOW.read_text().count("cargo build --locked"), 1)
+        shards = self.jobs["shards"]
+        self.assertFalse(shards["strategy"]["fail-fast"])
+        self.assertLessEqual(shards["strategy"]["max-parallel"], 8)
+        run = next(s for s in shards["steps"] if "--mode run" in s.get("run", ""))
+        self.assertIn("steps.prepare.outcome", run["env"]["SETUP_FAILED"])
+        self.assertIn("--setup-failed", run["run"])
+        self.assertIn("--retry-failed", run["run"])
+        self.assertIn("always()", run["if"])
+        report = self.jobs["report"]
+        self.assertIn("always()", report["if"])
+        self.assertIn("GITHUB_STEP_SUMMARY", json.dumps(report))
+        for job, names in ((shards, {"result-*.json"}),
+                           (report, {"report.md", "report.json", "report.html", "junit.xml", "summary.md"})):
+            upload, = [s for s in job["steps"] if s.get("uses", "").startswith("actions/upload-artifact@")]
+            self.assertIn("always()", upload["if"])
+            self.assertEqual(upload["with"]["if-no-files-found"], "error")
+            self.assertEqual({Path(p).name for p in upload["with"]["path"].splitlines()}, names)
+
+
+if __name__ == "__main__":
+    unittest.main()

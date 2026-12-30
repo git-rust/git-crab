@@ -1,0 +1,69 @@
+# frozen_string_literal: true
+
+require 'json'
+
+class GitCrabEvents
+  RSpec::Core::Formatters.register self, :start, :example_started, :example_finished, :dump_summary
+
+  def initialize(output)
+    @output = output
+  end
+
+  def start(notification)
+    emit('suite', RSpec.configuration.seed, notification.count, !!RSpec.configuration.dry_run?)
+  end
+
+  def example_started(notification)
+    example = notification.example
+    # RSpec also emits example_started for every descendant of a failed before(:context).
+    running = RSpec.current_example.equal?(example) && !example.skipped?
+    emit(running ? 'start' : 'excluded', example.id, Time.now.to_f)
+  end
+
+  def example_finished(notification)
+    example = notification.example
+    result = example.execution_result
+    status = result.status
+    status = :skipped if result.example_skipped?
+    reason = case status
+             when :failed then failure(example)
+             when :skipped then 'upstream_skip'
+             when :pending then 'upstream_pending'
+             else ''
+             end
+    emit('finish', example.id, status, result.run_time, reason)
+  end
+
+  def dump_summary(summary)
+    emit('summary', summary.example_count, summary.failure_count, summary.errors_outside_of_examples_count)
+  end
+
+  private
+
+  def emit(*fields)
+    @output.puts JSON.generate(fields)
+    @output.flush
+  end
+
+  def failure(example)
+    error = example.exception
+    errors = error.respond_to?(:all_exceptions) ? error.all_exceptions : [error]
+    errors.each do |exception|
+      message = exception.message
+      if message.start_with?("Couldn't set application settings ") &&
+          message.match?(/allow_local_requests_from_web_hooks_and_services[^}]*}, code: '422'/)
+        return 'application_settings_422'
+      end
+      if message.match?(/\ASetting feature flag hide_incident_management_features to (true|false) failed with /) &&
+          message.match?(/\b404 Not Found\b|`404`|"(status|code)"\s*:\s*404\b/i)
+        return 'feature_flag_404'
+      end
+      if example.id.include?('/2_plan/email/trigger_email_notification_spec.rb[') &&
+          exception.class.name.to_s.end_with?('RetriesExceededError') &&
+          Array(exception.backtrace).any? { |line| line.match?(/trigger_email_notification_spec\.rb:.*mailhog_json/) }
+        return 'missing_notification'
+      end
+    end
+    errors.any? { |e| e.class.name == 'RSpec::Expectations::ExpectationNotMetError' } ? 'assertion' : 'exception'
+  end
+end

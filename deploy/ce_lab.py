@@ -135,7 +135,15 @@ def ssh_relay(http_relay):
 
 
 @contextmanager
-def disposable(peer=False, project_runner=False, with_container=False, with_ssh=False, *, external_diffs=False):
+def disposable(peer=False, project_runner=False, with_container=False, with_ssh=False, *, external_diffs=False,
+               ce_network=None, ce_config=""):
+    network = {"internal": True}
+    if ce_network is not None:
+        require(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", ce_network))
+        details, = json.loads(run("docker", "--host", "unix:///var/run/docker.sock",
+                                  "network", "inspect", ce_network))
+        require(details["Internal"] is True)
+        network = {"external": True, "name": ce_network}
     os.umask(0o077)
     os.chdir(Path(__file__).resolve().parents[1])
     project = "rollback-" + secrets.token_hex(12)
@@ -158,9 +166,9 @@ def disposable(peer=False, project_runner=False, with_container=False, with_ssh=
         if external_diffs:
             config += "\ngitlab_rails['external_diffs_enabled'] = true\n"
         isolated.write_text(json.dumps({
-            "networks": {"default": {"internal": True}},
+            "networks": {"default": network},
             "services": {"gitlab": {"environment": {"GITLAB_OMNIBUS_CONFIG": config +
-                         "\ngitlab_rails['gitlab_email_enabled'] = false\n"}}}}))
+                         "\ngitlab_rails['gitlab_email_enabled'] = false\n" + ce_config}}}}))
         compose += ["-f", str(isolated)]
         print("Starting isolated CE lab", flush=True)
         try:

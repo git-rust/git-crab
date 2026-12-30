@@ -1,0 +1,172 @@
+"""Offline reconciliation against the complete, pinned list of example IDs."""
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from xml.etree import ElementTree as ET
+
+if __package__:
+    from .report import report, validate_record
+else:
+    from report import report, validate_record
+
+
+PIN = Path(__file__).resolve().parents[2] / "tests/fixtures/ce-19.6.2/ce-19.6.2-contract-ids.json"
+IDS = json.loads(PIN.read_bytes())["qa"]
+
+
+def result(key, status="passed", **override):
+    return dict(id=key, status=status, started=True, duration=0.125, stage="rspec",
+                reason="" if status == "passed" else "assertion") | override
+
+
+class Report(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.inputs = self.root / "artifacts"
+        self.inputs.mkdir()
+        self.catalog = [dict(id=key, title="Example <script> | &", path=key.split("[")[0],
+                             category="api" if "/api/" in key else "browser", services=["postgresql"],
+                             scenario="Test::Instance::All", profile="ordinary", reason="") for key in IDS]
+
+    def shard(self, name, records, **change):
+        file = self.inputs / name / "result-1.json"
+        file.parent.mkdir()
+        file.write_text(json.dumps(dict(target="gitcrab", browser="chrome", seed=20261,
+                                        attempt=1, records=records) | change))
+        return file
+
+    def render(self, code, selected=IDS, targets=("gitcrab",), retry=False):
+        self.out = self.root / f"report-{len(list(self.root.iterdir()))}"
+        self.assertEqual(report(self.catalog, selected, list(targets), self.inputs, self.out,
+                                seed=20261, browser="chrome", retry_failed=retry), code)
+        self.assertEqual({p.name for p in self.out.iterdir()},
+                         {"report.md", "summary.md", "report.json", "report.html", "junit.xml"})
+        data = json.loads((self.out / "report.json").read_bytes())
+        self.assertEqual([r["id"] for r in data["cases"]], IDS)
+        return data
+
+    def test_preflight_codes_belong_only_to_setup_errors(self):
+        for stage, reason in (("dependencies", "bundle_unavailable"),
+                              ("scenario", "invalid_arguments"),
+                              ("setup", "authentication_failed")):
+            with self.subTest(stage=stage):
+                validate_record(result(IDS[0], "setup_error", started=False, stage=stage, reason=reason),
+                                self.catalog[0])
+                with self.assertRaises(ValueError):
+                    validate_record(result(IDS[0], "failed", reason=reason), self.catalog[0])
+
+    def test_all_368_and_escaped_output(self):
+        self.shard("one", [result(k) for k in IDS[::2]])
+        self.shard("two", [result(k) for k in IDS[1::2]])
+        data = self.render(0)
+        first = data["totals"]["gitcrab"]["first"]
+        self.assertEqual((first["started"], first["statuses"]["passed"], first["seconds"]), (368, 368, 46))
+        self.assertEqual(len(ET.parse(self.out / "junit.xml").findall(".//testcase")), 368)
+        self.assertNotIn("<script>", (self.out / "report.html").read_text())
+        self.assertIn(IDS[-1], (self.out / "report.md").read_text())
+
+    def test_first_results_survive_retry(self):
+        a, b, c, d = IDS[:4]
+        self.shard("gc", [result(a), result(b, "failed"), result(c, "failed"), result(d)])
+        self.shard("ce", [result(a), result(b), result(c, "failed"), result(d, "failed")], target="gitlab")
+        self.shard("retry-gc", [result(b), result(c, "failed")], attempt=2)
+        self.shard("retry-ce", [result(c, "failed"), result(d, "failed")], target="gitlab", attempt=2)
+        data = self.render(1, IDS[:4], ("gitlab", "gitcrab"), retry=True)
+        self.assertEqual([r["comparison"] for r in data["cases"][:4]],
+                         ["both_passed", "gitcrab_failed", "both_failed", "gitlab_failed"])
+        self.assertEqual(data["cases"][1]["flaky"], ["gitcrab"])
+        self.assertEqual(data["totals"]["gitcrab"]["first"]["reasons"], {"assertion": 2})
+        self.assertEqual(data["totals"]["gitcrab"]["retry"]["statuses"]["passed"], 1)
+        self.assertEqual(len(ET.parse(self.out / "junit.xml").findall(".//failure")), 7)
+
+    def test_missing_and_blocked_do_not_disappear(self):
+        self.shard("missing", [result(IDS[0]), result(IDS[1], "blocked", started=False,
+                                                      stage="setup", reason="unavailable_service")])
+        data = self.render(2)
+        first = data["totals"]["gitcrab"]["first"]
+        self.assertEqual((sum(first["statuses"].values()), first["statuses"]["not_run"]), (368, 366))
+        self.assertEqual(first["reasons"]["missing_result"], 366)
+        self.assertEqual(first["started"], 1)
+        self.assertEqual(data["cases"][1]["comparison"], "infrastructure")
+
+    def test_incomplete_execution_fails(self):
+        for status, reason in (("skipped", "upstream_skip"), ("pending", "upstream_pending"),
+                               ("timeout", "timeout"), ("setup_error", "setup_failed")):
+            with self.subTest(status=status):
+                file = self.shard(status, [result(IDS[0], status, started=False, reason=reason)])
+                self.render(2, IDS[:1])
+                file.unlink()
+
+    def test_invalid_record_never_reaches_artifacts(self):
+        for override in (dict(started=1), dict(started=False), dict(duration=-1), dict(duration=float("nan")),
+                         dict(stage="sensitive"), dict(reason="sensitive"), dict(exception="sensitive"),
+                         dict(id=IDS[1]), dict(reason="upstream_skip"), dict(status="failed", reason="upstream_skip"),
+                         dict(status="pending", reason="assertion"), dict(status="failed", reason="missing_result")):
+            with self.subTest(override=override), self.assertRaises(ValueError):
+                validate_record(result(IDS[0], **override), self.catalog[0])
+        self.shard("bad", [result(IDS[0], "failed", reason="sensitive")])
+        self.render(2, IDS[:1])
+        for path in self.out.iterdir():
+            self.assertNotIn("sensitive", path.read_text())
+
+    def test_duplicate_unexpected_or_wrong_run(self):
+        self.shard("ok", [result(IDS[0])])
+        for i, change in enumerate(({}, {"seed": True}, {"attempt": 2}, {"target": "gitlab"},
+                                    {"browser": "firefox"}, {"seed": 42}, {"unexpected": True},
+                                    {"records": [result(IDS[-1])]}, {"records": []})):
+            with self.subTest(change=change):
+                file = self.shard(str(i), **(dict(records=[result(IDS[0])]) | change))
+                data = self.render(2, IDS[:1])
+                if not change:
+                    self.assertEqual(data["totals"]["gitcrab"]["first"]["statuses"]["passed"], 0)
+                file.unlink()
+
+    def test_missing_first_or_retry(self):
+        self.shard("retry", [result(IDS[0])], attempt=2)
+        self.shard("failed", [result(IDS[1], "failed")])
+        self.render(2, IDS[:2], retry=True)
+
+    def test_blocker_cannot_be_submitted_as_success(self):
+        reason = "Requires a secondary Geo site."
+        self.catalog[0]["reason"] = reason
+        self.shard("contradiction", [result(IDS[0])])
+        self.shard("expected", [result(IDS[0], "blocked", started=False, stage="plan", reason=reason)],
+                   target="gitlab")
+        data = self.render(2, IDS[:1], ("gitlab", "gitcrab"))
+        self.assertEqual(data["totals"]["gitcrab"]["first"]["statuses"]["passed"], 0)
+        self.assertEqual(data["totals"]["gitlab"]["first"]["reasons"], {reason: 1})
+
+    def test_corrupt_or_duplicate_fields_do_not_hide_valid_sibling(self):
+        self.shard("valid", [result(IDS[0])])
+        self.shard("broken", [result(IDS[1])]).write_bytes(b"not JSON")
+        duplicate = self.shard("duplicate", [result(IDS[2])])
+        duplicate.write_text(duplicate.read_text().replace('{"id":', '{"id":"sensitive","id":'))
+        data = self.render(2, IDS[:3])
+        self.assertEqual(data["problems"], {"invalid_shard": 2, "missing_first": 2})
+        self.assertEqual(data["totals"]["gitcrab"]["first"]["statuses"]["passed"], 1)
+
+    def test_cleanup_error_after_start_and_known_gaps_are_counted(self):
+        records = [result(k, "setup_error", stage="setup", started=False, reason="application_settings_422")
+                   for k in IDS[:2]] + [result(IDS[2], "setup_error", stage="teardown", reason="cleanup_failed")]
+        self.shard("failure", records)
+        data = self.render(2, IDS[:3])
+        first = data["totals"]["gitcrab"]["first"]
+        self.assertEqual(first["started"], 1)
+        self.assertEqual(list(first["reasons"].items()), [("application_settings_422", 2), ("cleanup_failed", 1)])
+
+    def test_empty_selection_duplicate_ids_and_catalog_drift(self):
+        for selected in ([], IDS[:1] * 2, ["unknown"]):
+            self.render(2, selected)
+        self.catalog[1] = self.catalog[0]
+        self.assertEqual(report(self.catalog, IDS, ["gitcrab"], self.inputs, self.root / "bad",
+                                seed=20261, browser="chrome"), 2)
+        self.catalog[1] = {}
+        self.assertEqual(report(self.catalog, IDS, ["gitcrab"], self.inputs, self.root / "bad",
+                                seed=20261, browser="chrome"), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

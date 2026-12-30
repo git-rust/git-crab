@@ -1,0 +1,188 @@
+# Run original GitLab CE 19.6.2 examples
+
+[gitlab-e2e](../../scripts/gitlab-e2e) runs the original GitLab FOSS QA scenarios
+through `bundle exec ruby bin/qa`. It selects examples by their upstream RSpec IDs.
+The [catalog](catalog.py) accounts for 368 declarations (93 API and 275 browser),
+including examples that need services the lab cannot provide. Only an observed
+test result counts as a pass.
+
+## Choose a run
+
+Start at the repository root. Inspect the matrix without installing Ruby, starting
+servers or building Rust.
+
+```sh
+./scripts/gitlab-e2e --mode plan --target both --suite all --shard-count 12
+```
+
+On a disposable Linux host, choose one of these runs. The default is GitCrab
+with all profiles. Use `both` to compare the same selection and seed on each server.
+
+```sh
+./scripts/gitlab-e2e --target gitcrab --suite smtp
+./scripts/gitlab-e2e --target gitcrab --suite webhooks
+./scripts/gitlab-e2e --target gitcrab --suite all
+./scripts/gitlab-e2e --target gitlab --suite all
+./scripts/gitlab-e2e --target both --suite all
+./scripts/gitlab-e2e --target gitcrab --retry-failed
+```
+
+- `--suite api` and `--suite browser` filter by upstream category across profiles.
+  `--suite orchestrated` selects everything outside `ordinary` and `pending`.
+  Each profile name below also works as a suite.
+- `--browser chrome` and `--seed 20261` are the defaults. Firefox uses
+  `--browser firefox`. The scenario timeout defaults to 3600 seconds per attempt.
+  Set `--timeout` between 1 and 7200 seconds.
+- The CLI prints the report directory. Use `--output` to choose a new or empty
+  directory outside the checkout. Local runs discard intermediate shard records.
+
+## Prepare a disposable host
+
+Use a non-root account in an isolated Linux x86_64 VM. CI uses Ubuntu 24.04.
+The runner creates its own databases, accounts and synthetic projects. Do not
+supply an existing server, database, production data or credentials.
+
+- Install Bash, Git, Python 3.12, standard build tools, curl and OpenSSH.
+  Preparation fetches the pinned QA checkout and installs its frozen gems.
+  Preinstall Ruby 3.4.10 and Bundler 4.0.19 to avoid building Ruby locally.
+- Provide Chrome or Chromium and a matching ChromeDriver on `PATH`, or Firefox
+  and geckodriver. Preparation checks the driver even for API selections.
+- GitCrab needs the [server prerequisites](../../CONTRIBUTING.md) and PostgreSQL
+  16 server tools on `PATH`. Local mode builds the locked `forge-server` binary
+  once with two jobs unless `FORGE_BIN` points to an existing candidate.
+- CE and service containers use the VM's local Docker daemon at
+  `/var/run/docker.sock`. Allow image pulls during preparation. Webhooks need
+  `libnss-wrapper`. CE metrics use loopback ports 8082 and 8083.
+
+Budget one server, its database, a browser and any profile services per active
+shard. Migration scenarios also start a separate CE source, so a CE migration
+can have two CE containers running at once. Allow disk space for the Rust build,
+QA gems and Docker images. Run one shard at a time per VM. Local mode does this
+serially. Every target, shard and retry gets a fresh lab. Keep QA directories
+private and separate between concurrent jobs. Dispose of the VM after the run.
+
+## Profiles and limits
+
+| Profile | Examples | Lab requirements |
+| --- | ---: | --- |
+| `ordinary` | 296 | Whole spec files. Some examples require extra services or a special topology. |
+| `pending` | 4 | Separate ordinary lab. RSpec determines the outcome. |
+| `smtp` | 7 | Disposable MailHog. |
+| `webhooks` | 10 | Disposable Smocker and local hostname resolution. |
+| `migrations` | 15 | Separate CE import source and MailHog for the SMTP scenario. |
+| `metrics` | 3 | Puma and Sidekiq metrics endpoints. |
+| `service_ping_disabled` | 1 | Instance with Service Ping disabled. |
+| `repository_storage`, `gitaly` | 5 + 7 | Blocked by missing storage, replica or mutual TLS configurations. |
+| `registry`, `integrations`, `identity` | 7 + 5 + 3 | Blocked by missing registry, external integration or identity infrastructure. |
+| `webide`, `pages`, `geo` | 3 + 1 + 1 | Require a trusted browser origin, Pages routing or EE Geo replication respectively. |
+
+The catalog blocks 72 examples, including those requiring GDK Cells, Praefect,
+an instance runner or a Docker executor that mounts the host socket. Another
+51 examples require a privileged runner. Only GitHub-hosted jobs on the
+`main` branch of `git-rust/git-crab` may run those examples, on push, schedule
+or manual dispatch. Local and pull request runs record them as blocked.
+
+For `all`, this leaves 245 eligible examples locally and 296 in a trusted
+job per target. These numbers describe the plan. Check actual starts in the
+report. The blocked examples make the full selection incomplete.
+
+## CI and replay
+
+The [workflow](../../.github/workflows/gitlab-e2e.yml) selects GitCrab
+`ordinary` for pull requests and pushes to `main`. The weekly schedule selects
+`both` and `all`. Use manual dispatch on `main` to choose a narrower run.
+CI builds the candidate once and checks its SHA-256 on download. Up to six
+shards run on separate hosts. A failing shard does not cancel its siblings.
+
+`--shard-count` balances ordinary spec files across up to 96 shards per target
+(default 1 locally, 12 in CI). Other profiles are grouped by scenario.
+Blocked IDs get their own group. Use the one-based shard numbers in the plan.
+For a single job, pass `--mode run`, one target, `--shard`, a prepared
+`--root`, and an external `--output`. Provide `FORGE_BIN` for a prebuilt
+GitCrab candidate. Use the same selection and runner context as the plan.
+
+Each `result-*.json` contains `target`, `seed`, `browser`, `attempt` (1 or 2)
+and `records`. Each record has `id`, `status`, `started`, `duration` in seconds,
+`stage` and `reason`. Keep raw logs, browser captures, exception text and
+credentials out of artifacts. To rebuild reports from a single workflow run,
+unpack all its shard artifacts below `$INPUTS` and match the original target,
+suite, seed, browser and retry setting. Use the same checkout and runner
+context. Local report validation also applies local restrictions. For trusted
+runner results, use the report artifact produced by the workflow.
+
+```sh
+OUT=$(mktemp -d)
+./scripts/gitlab-e2e --mode report --inputs "$INPUTS" --output "$OUT" \
+  --target both --suite all --browser chrome --seed 20261 --shard-count 12
+```
+
+## Read the report
+
+`summary.md` supplies the job summary. `report.md` and `report.html` compare
+examples side by side. `report.json` includes all 368 IDs with per-target
+attempts, comparisons, totals, reason counts and reconciliation problems.
+Totals count the selected IDs only. `junit.xml` separates targets and attempts.
+
+| Status | Meaning |
+| --- | --- |
+| `passed`, `failed` | RSpec started the example and reported a result. |
+| `pending`, `skipped` | Upstream reported a pending example or a skip. |
+| `setup_error` | Preparation, hooks, result collection or cleanup failed. |
+| `blocked` | The plan lacks a required service, profile or permitted runner. |
+| `not_run` | No valid result, or the example or target was outside the selection. |
+| `timeout` | The attempt exceeded its time limit. |
+
+Read `started` separately. A failure in `before(:context)` or a declared skip
+can produce RSpec events without executing the example. A dynamic skip can
+occur after execution starts. Compare first attempts before attributing a
+failure to GitCrab. A diagnostic such as `feature_flag_404` requires an explicit
+upstream marker. It does not by itself establish the cause.
+
+With `--retry-failed`, only failed IDs get one retry. A subsequent pass marks
+the example flaky and preserves the original failure. The report returns
+`0` only when every selected example passed on every requested target,
+`1` for complete runs with failures and `2` for incomplete or invalid evidence.
+Missing, duplicate or unexpected results invalidate the run. An incomplete
+selection takes precedence over failures.
+
+## Reproduce the inventory
+
+The [metadata run](https://github.com/git-rust/git-crab/actions/runs/52828432751)
+checked the two upstream declaration digests. To repeat the check on a clean
+checkout, prepare a private QA root outside the repository.
+
+```sh
+git submodule update --init --depth 1 -- tools/ce
+ROOT=$(mktemp -d)
+QA_BROWSER=chrome bash deploy/prepare-gitlab-qa.sh "$ROOT"
+python3 -B -m deploy.gitlab_e2e.refresh_catalog --root "$ROOT" --check
+```
+
+[refresh_catalog.py](refresh_catalog.py) uses `--test-metadata-only` on GitLab
+FOSS revision `1d622aeef067af01274e9569ac3760c8c15c7e1d`. It checks both
+[metadata hashes](../../tests/fixtures/ce-19.6.2/ce-qa-19.6.2.json) and all
+[368 pinned IDs](../../tests/fixtures/ce-19.6.2/ce-19.6.2-contract-ids.json).
+Omit `--check` to regenerate [declarations.json](declarations.json) after
+validation. It stores only `id`, `full_description`, `line` and `declared_tags`
+in ID order. Metadata collection executes zero examples.
+
+## Add a profile
+
+1. Read the upstream spec and its scenario in `qa/qa/scenario/test/`.
+   Map existing IDs, services and the original scenario in [catalog.py](catalog.py).
+   Keep a specific blocker for every unmet prerequisite.
+2. Add disposable resources and teardown to [services.py](services.py) and
+   [lab.py](lab.py). Test failed setup, cleanup and retry isolation for both targets.
+3. Register the profile and image preparation in [cli.py](cli.py) and update
+   the workflow choices. Test selection, blocked reasons, whole-file sharding,
+   result validation and the pinned inventory.
+4. Run the offline tests below, inspect the plan, then run the profile against
+   both targets. Check actual starts and compare original results before
+   reporting compatibility.
+
+```sh
+python3 -B -m unittest discover -s deploy/gitlab_e2e -t .
+python3 -B deploy/test-gitlab-e2e-workflow.py
+```
+
+The workflow test needs PyYAML. Keep the upstream examples and assertions unchanged.
