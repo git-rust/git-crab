@@ -12,7 +12,7 @@ test('both CE operation validation controls are pinned', () => {
   }
 });
 
-// Use the checkout and captures from tools/e8/exchange.md, without altering them.
+// Use the checkout and captures from tools/ce/benchmark/tools/e8/exchange.md, without altering them.
 const { CE_CHECKOUT, OUT, CONTROL = OUT } = process.env;
 test('validate the original catalog and reject changes to either control', {
   skip: !CE_CHECKOUT || !OUT,
@@ -136,7 +136,7 @@ test('missing introspection, incomplete wrappers and partial responses fail clos
 });
 
 const { createHash, randomUUID } = require('node:crypto');
-const { compareResponses } = require('./graphql_catalog.cjs');
+const { compareResponses, compareRun } = require('./graphql_catalog.cjs');
 const { browser_roots: roots } = require('../fixtures/ce-19.6.2/api-contracts.json');
 
 const candidate = 'a'.repeat(40);
@@ -174,6 +174,17 @@ function pairedFixture() {
   }
   return { docs, run, ce: evidence('ce'), forge: evidence('forge') };
 }
+
+test('the GraphQL candidate takes precedence over the historical benchmark setting', () => {
+  const { docs, ce, forge, run } = pairedFixture();
+  const env = { FORGE_TEST_GRAPHQL_RUN: run, E8_FORGE_SHA: candidate };
+  assert.equal(compareRun(docs, ce, forge, env).candidate, candidate);
+  env.FORGE_TEST_GRAPHQL_SHA = 'b'.repeat(40);
+  assert.throws(() => compareRun(docs, ce, forge, env), /unrelated ce browser evidence/);
+  delete env.E8_FORGE_SHA;
+  env.FORGE_TEST_GRAPHQL_SHA = candidate;
+  assert.equal(compareRun(docs, ce, forge, env).candidate, candidate);
+});
 
 test('complete paired evidence separates upstream missing field and pagination drift', () => {
   const { docs, ce, forge, run } = pairedFixture();

@@ -98,7 +98,7 @@ GitCrab покрывает часть GitLab CE. Для второй колон�
 
 ### Сборка из исходников в Linux
 
-Установите [нужную версию Rust](rust-toolchain.toml), Git, `flock` и PostgreSQL. Запустите PostgreSQL и возьмите локальную роль, которой можно создавать базы. Каталог сокета поправьте под свою систему.
+Установите [нужную версию Rust](rust-toolchain.toml), Git с поддержкой `git show-ref --exists`, `flock` из util-linux с параметром `--no-fork` и PostgreSQL. Запустите PostgreSQL и возьмите локальную роль, которой можно создавать базы. Каталог сокета поправьте под свою систему.
 
 ```sh
 cargo build --locked --bin forge-server
@@ -132,6 +132,8 @@ git -C demo push -u origin HEAD:main
 [Руководство для участников](CONTRIBUTING.md) проведет через первый PR. Для одной из проверок хватит Python. Соблюдайте [правила поведения](CODE_OF_CONDUCT.md).
 
 ## Документация
+
+[GitLab CE Compatibility and Performance Benchmark](https://github.com/git-rust/git-crab-compat/tree/main/benchmark) сравнивает GitCrab и GitLab FOSS CE 19.6.2 на временных стендах. Для сравнения выполните `git submodule update --init tools/ce` из корня репозитория и следуйте инструкции в `tools/ce/benchmark/README.md`. Для сборки и запуска GitCrab подмодуль не нужен.
 
 Вся документация на английском.
 

@@ -123,6 +123,10 @@ The summary on standard output holds counts, sizes and digests without names or 
 }
 ```
 
+If any project reports `records.pipelines` greater than zero, the summary sets `status` to `needs_action` unless the plan is blocked. Its `required_preflights` array lists `ci_history_preflight_required` with the project and pipeline totals. The private `--details` file lists each affected project and its pipeline count.
+
+In the manifest, `support.pipelines` remains `supported` because GitCrab has a CI history importer. Run [`import-ci-history --preflight`](#import-ci-history) against the prepared target with each project's export and staged files. This check requires no `--accept-finding`.
+
 `--details` lists the affected paths and IDs and the largest files and projects. `staging_bytes` adds the snapshot, one unpacked copy of all project data and a second copy of the largest project. The same input always produces the same manifest. A manifest above 4 MiB blocks the plan, because the later commands reject it. Record `manifest_sha256` when you approve it. The [JSON schema](schemas/migration-manifest-v1.schema.json) describes the format.
 
 The command trusts the declared versions, times and counts. It verifies file sizes and digests, and it does not read inside the archives. Compare the inventory with the source database before you approve the manifest.
@@ -432,7 +436,7 @@ Check `container_expiration_policy.status` before removing `--dry-run`. Only `en
 
 Restore the external Registry's blobs and metadata database separately. GitCrab issues authorization tokens for the Registry. Verify the signing certificate, repository and tag lists and download manifests, configurations and layers by both tag and digest. Test an owner, a read-only Reporter, an outsider and an anonymous client. A matching tag list alone cannot prove blob availability.
 
-Use the [nested Registry restore rehearsal](../tools/e8/registry-checkpoint.md) to check a moved tag, shared layers and a deleted manifest. Keep cleanup paused until the storage check and both isolated OCI client phases pass. The offline storage verdict alone leaves client verification outstanding.
+Use the [nested Registry restore rehearsal](https://github.com/git-rust/git-crab-compat/blob/main/benchmark/tools/e8/registry-checkpoint.md) to check a moved tag, shared layers and a deleted manifest. Keep cleanup paused until the storage check and both isolated OCI client phases pass. The offline storage verdict alone leaves client verification outstanding.
 
 ## Import project records
 
@@ -578,7 +582,7 @@ does not establish that the commits or external files are recoverable.
 ### Locate missing review commits before importing
 
 For an inline-only project, check the frozen target project's bare copy
-against the [regular versions](../tools/e8/forward-reviews.sql) and the
+against the [regular versions](../scripts/export-review-diffs.sql) and the
 independent inventory above. Use the same CE snapshot for all three.
 Use a self-contained, non-shallow SHA-1 repository with the approved branches
 and tags. Verify its identity, refs and integrity first. Set `CHECKOUT` to the
@@ -594,7 +598,7 @@ status 2 if either SQL export fails, before Python can read partial output.
   psql -XqAt -v ON_ERROR_STOP=1 -v project_id=42 \
     -f "$CHECKOUT/scripts/export-review-versions.sql" > versions.json || exit 2
   psql -XqAt -v ON_ERROR_STOP=1 -v project_id=42 \
-    -f "$CHECKOUT/tools/e8/forward-reviews.sql" > reviews.ndjson || exit 2
+    -f "$CHECKOUT/scripts/export-review-diffs.sql" > reviews.ndjson || exit 2
   python3 -B "$CHECKOUT/scripts/check_review_heads.py" --project 42 \
     --repository project.git --source reviews.ndjson --inventory versions.json \
     --report private-review-check.json
@@ -1146,7 +1150,7 @@ administrator comments on the added line of the new version, the Developer
 replies and the administrator resolves the thread and closes the MR.
 After branch deletion, the default branch and tags must remain unchanged
 in both the upstream project and any fork.
-Compare the two versions with the [regular diff inventory](../tools/e8/forward-reviews.sql)
+Compare the two versions with the [regular diff inventory](../scripts/export-review-diffs.sql)
 and CE REST, including SHA triples, commit identities and patch bytes.
 Verify closure metrics independently of state events. Both readers open
 the original discussion address. Compare the order, authors, timestamps,

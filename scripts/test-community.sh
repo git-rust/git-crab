@@ -4,7 +4,7 @@ set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
-git ls-files -z | tar -cf - --null -T - | tar -xf - -C "$work"
+git ls-files -z -- . ":(exclude)tools/ce" | tar -cf - --null -T - | tar -xf - -C "$work"
 cd "$work"
 
 reject() {
@@ -25,14 +25,28 @@ mv .agents/skills/duplicate saved
 ln -s ../../.agents/skills/gitcrab-contribute .claude/skills/duplicate
 reject '.claude/skills/duplicate' python3 scripts/check-community.py
 mv .claude/skills/duplicate saved-alias
-cp tools/e8/reverse/README.md saved-guide
-printf '\n[Broken](missing-reverse-guide.md)\n' >> tools/e8/reverse/README.md
-reject 'missing-reverse-guide.md' python3 scripts/check-community.py
-mv saved-guide tools/e8/reverse/README.md
+cp deploy/README.md saved-guide
+printf '\n[Broken](missing-deployment-guide.md)\n' >> deploy/README.md
+reject 'missing-deployment-guide.md' python3 scripts/check-community.py
+mv saved-guide deploy/README.md
 printf '\n[Broken](missing-contributor-page.md)\n' >> README.md
 reject 'missing-contributor-page.md' python3 scripts/check-community.py
 
 touch scripts/package-ce.py
 if [[ -f web/ce.zip ]]; then mv web/ce.zip saved-archive; fi
 reject 'web/ce.zip' ./scripts/doctor ui
-echo 'Verified duplicate skill, broken link and missing archive checks.'
+
+mkdir incompatible
+cat > incompatible/git <<'EOF'
+#!/bin/sh
+[ "$1" = --version ] || exit 1
+echo 'test tool'
+EOF
+chmod +x incompatible/git
+ln -s git incompatible/flock
+ln -s git incompatible/rustup
+for mode in rust server; do
+    reject 'git show-ref --exists' env PATH="$work/incompatible:$PATH" ./scripts/doctor "$mode"
+done
+reject 'flock --no-fork' env PATH="$work/incompatible:$PATH" ./scripts/doctor server
+echo 'Verified duplicate skill, broken link, missing archive and tool checks.'

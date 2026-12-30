@@ -2,7 +2,7 @@
 
 Run commands from the GitCrab root. Use a clean checkout of [GitLab FOSS CE 19.6.2](../../docs/upstream.md) and disposable accounts on separate servers. These tests write projects and change permissions. Keep credentials and results outside the checkout. The scripts use `forge` for the GitCrab side of a comparison.
 
-For clean instances, bidirectional PostgreSQL and Git storage exchange, and a per-case report, see the [direct database benchmark](db_swap/README.md).
+For clean instances, bidirectional PostgreSQL and Git storage exchange, and a per-case report, see the [direct database benchmark](https://github.com/git-rust/git-crab-compat/blob/main/benchmark/tests/compat/db_swap/README.md) in the [GitLab CE Compatibility and Performance Benchmark](https://github.com/git-rust/git-crab-compat/tree/main/benchmark).
 
 ## Manual isolated profiles
 
@@ -101,7 +101,7 @@ python3 -B scripts/compat.py run --tier pr
 
 | Tier | Scope | How to run |
 | --- | --- | --- |
-| `pr` | Repository files, confidential issue visibility, project lifecycle, project summary, the local half of paired Git LFS and offline tests for helpers and database exchange | Quality runs these after the existing smoke step with the default server binary and Git LFS installed |
+| `pr` | Repository files, confidential issue visibility, project lifecycle, project summary, the local half of paired Git LFS and offline tests for REST routes, QA and UI helpers | Quality runs these after the existing smoke step with the default server binary and Git LFS installed |
 | `existing` | Existing Git, PostgreSQL, SSH, API, permission and recovery smoke and local route observations | Quality keeps its original invocation. Select `smoke` or `compat.route_observations` locally |
 | `packaged` | Chromium plus python-gitlab smoke and the [README DOM checks](#project-summary-and-readme) | Use the embedded assets or set `FORGE_STOCK_ASSETS_DIR` to an external package. Run `python3 -B scripts/compat.py run --tier packaged --timeout 600` |
 | `isolated` | Disposable CE writes, paired Git LFS and the official Runner | Select a name with `--allow-external` on an isolated machine. No CI credentials are required by the PR tier |
@@ -209,12 +209,14 @@ A successful reference and a denied control are required. The four outcomes are 
 
 Catalog format 3 preserves the method, template, subsystem and evidence fields from format 2. Use `tracking.key` for ownership. Both `tracking.issue` and `tests[].issue` are now nullable. A null value means no scoped public issue is assigned. Each test has its own `key`. Old bare numbers referred to a different tracker. Regenerate reports before following links.
 
-Run `python3 tests/compat/public_tracking.py` to resolve web states and the missing list from the exchange rehearsal in `tools/e8/coverage.json`. Web work belongs to [#20](https://github.com/git-rust/git-crab/issues/20). Native QA and schema integration belong to [#43](https://github.com/git-rust/git-crab/issues/43). The exchange report keeps its list of strings. The separate tracking report maps each label to a key and an optional public issue. Its web keys are the original family and state joined by a slash.
+Run `python3 tests/compat/public_tracking.py` to map web states and known gaps to public issues. With `tools/ce` initialized, the script also checks its revision against the GitCrab pin and compares the labels with the [exchange inventory](https://github.com/git-rust/git-crab-compat/blob/main/benchmark/tools/e8/coverage.json). Use `--benchmark` to require this check. Without the submodule, the default command uses the local tracking map.
+
+Web work belongs to [#20](https://github.com/git-rust/git-crab/issues/20). Native QA and schema integration belong to [#43](https://github.com/git-rust/git-crab/issues/43). The exchange report keeps its list of strings. The separate tracking report maps each label to a key and an optional public issue. Its web keys are the original family and state joined by a slash.
 
 ```sh
 python3 tests/compat/test_tracking.py
 python3 tests/compat/test_route_inventory.py
-python3 tests/compat/public_tracking.py --online > "$OUT/public-tracking.json"
+python3 tests/compat/public_tracking.py --benchmark --online > "$OUT/public-tracking.json"
 ```
 
 The optional online check compares the public issue number and title and rejects pull requests. Verify the scope before changing a destination in `public_tracking.py`.
@@ -323,7 +325,7 @@ GitCrab checkout and executable digest. Standalone reports omit the paired
 run ID and round. The candidate report retains evidence hashes
 for each suite on both targets.
 Each run creates new local projects. A round label alone cannot establish
-that an instance was restored or that a full E8 exchange passed.
+that an instance was restored or that the full two-way exchange passed.
 
 In `report.json`, `qa_plan` retains the pinned declaration IDs, ordinary
 dry-run selection, exclusions, pending reasons, services and environment
@@ -408,7 +410,7 @@ For paired evidence, use a clean candidate checkout and a fresh output directory
 ```sh
 set -eu
 test -z "$(git status --porcelain)"
-export E8_FORGE_SHA=$(git rev-parse HEAD)
+export FORGE_TEST_GRAPHQL_SHA=$(git rev-parse HEAD)
 export FORGE_TEST_GRAPHQL_RUN=$(node -p 'require("node:crypto").randomUUID()')
 export FORGE_TEST_GRAPHQL_OPERATIONS="$OUT/page-operations.json"
 node tests/compat/graphql_catalog.cjs --browser-operations --paired --upstream "$CE_CHECKOUT" \
@@ -425,6 +427,8 @@ node tests/compat/graphql_catalog.cjs --compare-responses --upstream "$CE_CHECKO
   --ce-responses "$OUT/ce-responses.json" --forge-responses "$OUT/forge-responses.json" \
   --output "$OUT/browser-results.json"
 ```
+
+Set `FORGE_TEST_GRAPHQL_SHA` to the GitCrab server commit. The comparison accepts the legacy `E8_FORGE_SHA` when the new variable is unset.
 
 To save introspection from the same two servers, also set `FORGE_TEST_GRAPHQL_SCHEMA` to a separate fresh file for each invocation, such as `$OUT/forge-schema.json` or `$OUT/ce-schema.json`. The manual workflow enables this capture after the replay and validates the two files before reporting success.
 

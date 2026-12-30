@@ -98,7 +98,7 @@ Use [Docker Compose](deploy/dockerhub.md) to start GitCrab and PostgreSQL with p
 
 ### Run locally on Linux with Bash
 
-Install the [pinned Rust toolchain](rust-toolchain.toml), Git, `flock`, and PostgreSQL. Start PostgreSQL and use a local role that can create a database. Adjust the socket directory for your installation.
+Install the [pinned Rust toolchain](rust-toolchain.toml), Git with `git show-ref --exists`, util-linux `flock` with `--no-fork`, and PostgreSQL. Start PostgreSQL and use a local role that can create a database. Adjust the socket directory for your installation.
 
 ```sh
 cargo build --locked --bin forge-server
@@ -134,6 +134,8 @@ The [contributing guide](CONTRIBUTING.md) walks you through a first PR, includin
 ## Deployment and compatibility
 
 The default build embeds the [GitLab CE 19.6.2 frontend](docs/ce-assets.md). GitCrab serves the assets, navigation and supported CE pages from the same origin. See the [frontend guide](frontend/README.md) to open the pinned Vue sources and trace a browser request through the Rust handlers. The [reference environment](docs/ce-web.md) runs a separate GitLab CE server for comparison.
+
+The [GitLab CE Compatibility and Performance Benchmark](https://github.com/git-rust/git-crab-compat/tree/main/benchmark) compares GitCrab with GitLab FOSS CE 19.6.2 on disposable instances. To run it, use `git submodule update --init tools/ce` from the repository root and follow `tools/ce/benchmark/README.md`. GitCrab builds and runs without this submodule.
 
 The installed command is `gitcrab`. The Cargo target and existing `forge-server` executable, `FORGE_*` settings, database names and stored identifiers remain compatible with earlier deployments. GitCrab preserves GitLab protocol names, import formats, client interfaces and upstream attribution.
 

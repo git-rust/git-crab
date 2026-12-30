@@ -1599,7 +1599,7 @@ pub(super) async fn for_commit(
     Path((id, reference)): Path<(String, String)>,
     Query(mut q): Query<List>,
 ) -> WebResult<Response> {
-    let (project, repo) = readable_repository(&app, &headers, &id).await?;
+    let (project, repo) = super::readable_commit_repository(&app, &headers, &id).await?;
     let sha = super::tree::resolve(&repo, Some(&reference)).await?;
     crate::push_events::drain(&app, repo.id)
         .await

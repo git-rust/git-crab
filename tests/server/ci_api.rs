@@ -10,10 +10,10 @@ fn project(config: &str, check: impl FnOnce(Api<'_>, Api<'_>, &str)) {
     });
 }
 
-fn project_with_server(
+fn project_with_server<T>(
     config: &str,
-    check: impl FnOnce(Api<'_>, Api<'_>, &str, &Postgres, &Path, TestProcess),
-) {
+    check: impl FnOnce(Api<'_>, Api<'_>, &str, &Postgres, &Path, TestProcess) -> T,
+) -> T {
     let root = tempfile::tempdir().unwrap();
     let db = Postgres::start(root.path());
     let (app, base) = serve(db.forge(), root.path());
@@ -33,7 +33,7 @@ fn project_with_server(
     if !config.is_empty() {
         commit_config(owner, &path, config);
     }
-    check(owner, member, &path, &db, root.path(), app);
+    check(owner, member, &path, &db, root.path(), app)
 }
 
 fn commit_config(owner: Api<'_>, project: &str, config: &str) -> Value {
@@ -1383,6 +1383,101 @@ excluded:
             assert_eq!(jobs[0]["name"], "test_job");
         }
     });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn skipping_branch_pipelines_for_open_mrs_is_independent_of_source_removal() -> anyhow::Result<()> {
+    use anyhow::Context;
+
+    let config = format!(
+        "workflow:\n  rules:\n    - if: $CI_MERGE_REQUEST_IID\n    - if: $CI_COMMIT_BRANCH\n{GATE}"
+    );
+    project_with_server(&config, |owner, reporter, p, _, root, _app| {
+        let project = owner.get(p);
+        let path = project["path_with_namespace"]
+            .as_str()
+            .context("missing project path")?;
+        let work = root.join("checkout");
+        let remote = format!("{}/{path}.git", owner.base);
+        checked(owner.user.git(root).args(["clone", &remote]).arg(&work));
+        let git = |args: &[&str]| checked(owner.user.git(&work).args(args));
+        git(&["checkout", "-b", "topic"]);
+        let push = |message: &str, expected: &[&str]| -> std::io::Result<()> {
+            std::fs::write(work.join("sample"), message)?;
+            git(&["add", "sample"]);
+            git(&["commit", "-m", message]);
+            git(&["push", "origin", "topic"]);
+            let sha = super::transport::revision(owner.user, &work, "HEAD");
+            let list = format!("{p}/pipelines?sha={sha}");
+            let rows = super::wait_for(15, message, || match owner.get(&list) {
+                Value::Array(rows) if rows.len() >= expected.len() => Some(rows),
+                _ => None,
+            });
+            assert_eq!(rows.len(), expected.len(), "{message}");
+            for &source in expected {
+                assert!(
+                    rows.iter()
+                        .any(|row| row["sha"] == sha && row["source"] == source),
+                    "{message}: missing {source}"
+                );
+            }
+            Ok(())
+        };
+        let settings = |skip: bool, remove: bool| -> serde_json::Result<()> {
+            let detail = owner.get(p);
+            assert_eq!(detail["remove_source_branch_after_merge"], remove);
+            assert_eq!(detail["ci_skip_branch_pipelines_for_mrs"], skip);
+            assert!(
+                reporter
+                    .get(p)
+                    .get("ci_skip_branch_pipelines_for_mrs")
+                    .is_none()
+            );
+            let query = json!({
+                "query":"query($path: ID!) { project(fullPath: $path) { ciCdSettings { skipBranchPipelinesForMrs } } }",
+                "variables":{"path":path}
+            });
+            let body = owner.expect("POST", "/api/graphql", Some(query), 200);
+            let graph: Value = serde_json::from_str(&body)?;
+            assert!(graph.get("errors").is_none(), "{graph}");
+            assert_eq!(
+                graph["data"]["project"]["ciCdSettings"]["skipBranchPipelinesForMrs"],
+                skip
+            );
+            Ok(())
+        };
+
+        settings(false, true)?;
+        owner.put(p, json!({"ci_skip_branch_pipelines_for_mrs":true}));
+        push("No merge request", &["push"])?;
+        let mr = owner.post(
+            &format!("{p}/merge_requests"),
+            json!({"source_branch":"topic","target_branch":"main","title":"Topic"}),
+        );
+        assert_eq!(mr["force_remove_source_branch"], true);
+        let disable = json!({"ci_skip_branch_pipelines_for_mrs":false});
+        reporter.expect("PUT", p, Some(disable.clone()), 403);
+        settings(true, true)?;
+        push("Open merge request", &["merge_request_event"])?;
+        owner.put(p, json!({"remove_source_branch_after_merge":false}));
+        settings(true, false)?;
+        push("Keep source branch", &["merge_request_event"])?;
+        owner.put(p, disable);
+        settings(false, false)?;
+        let both = ["merge_request_event", "push"];
+        push("Reenable branch pipelines", &both)?;
+        let detail = format!("{p}/merge_requests/{}", mr["iid"]);
+        assert_eq!(owner.get(&detail)["force_remove_source_branch"], true);
+        owner.put(p, json!({"remove_source_branch_after_merge":true}));
+        settings(false, true)?;
+        push("Restore removal default", &both)?;
+        owner.put(&detail, json!({"state_event":"close"}));
+        owner.put(p, json!({"skip_branch_pipelines_for_mrs":true}));
+        settings(true, true)?;
+        push("Closed merge request", &["push"])?;
+        Ok(())
+    })
 }
 
 #[test]

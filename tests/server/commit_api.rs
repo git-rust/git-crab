@@ -645,6 +645,80 @@ fn private_branch_list_hides_the_project_from_anonymous_readers() {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn repository_error_body_hides_private_projects() {
+    fixture(|base, scope, _, owner, outsider| {
+        let expected = json!({"message":"404 Project Not Found"});
+        for project in ["/api/v4/projects/owner%2Fhistory", scope] {
+            for route in [
+                "branches/main",
+                "commits",
+                "commits/main",
+                "commits/main/refs",
+                "commits/main/sequence",
+                "commits/main/diff",
+                "commits/main/comments",
+                "commits/main/merge_requests",
+            ] {
+                let path = format!("{project}/repository/{route}");
+                api(base, &path, owner, "GET", None, 200);
+                assert_eq!(
+                    get_error(base, &path, outsider, 404),
+                    expected,
+                    "outsider {path}"
+                );
+                let (status, body) = super::request(base, &path, &[]);
+                assert_eq!(status, 404, "anonymous {path}");
+                assert_eq!(
+                    serde_json::from_str::<Value>(&body).ok().as_ref(),
+                    Some(&expected),
+                    "anonymous {path}"
+                );
+            }
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn repository_error_body_identifies_missing_refs_for_reporter() {
+    fixture(|base, scope, _, owner, reporter| {
+        let user = api(base, "/api/v4/user", reporter, "GET", None, 200);
+        api(
+            base,
+            &format!("{scope}/members"),
+            owner,
+            "POST",
+            Some(json!({"user_id":user["id"],"access_level":20})),
+            201,
+        );
+        for project in ["/api/v4/projects/owner%2Fhistory", scope] {
+            for (resource, suffix, message) in [
+                ("branches", "", "404 Branch Not Found"),
+                ("commits", "", "404 Commit Not Found"),
+                ("commits", "/sequence", "404 Commit Not Found"),
+            ] {
+                let route = format!("{project}/repository/{resource}");
+                api(
+                    base,
+                    &format!("{route}/main{suffix}"),
+                    reporter,
+                    "GET",
+                    None,
+                    200,
+                );
+                let path = format!("{route}/unknown{suffix}");
+                assert_eq!(
+                    get_error(base, &path, reporter, 404),
+                    json!({"message":message}),
+                    "{path}"
+                );
+            }
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn commit_history_links_full_final_and_empty_offset_pages() {
     fixture(|base, scope, sha, owner, reader| {
         let user = api(base, "/api/v4/user", reader, "GET", None, 200);

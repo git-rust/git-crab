@@ -39,19 +39,22 @@ def run(*args, env=None, cwd=None, check=True):
     return result
 
 @contextlib.contextmanager
-def process(args, env, log):
+def process(args, env, log, *, guard=contextlib.nullcontext):
     with log.open("wb") as output:
-        proc = subprocess.Popen(args, env=env, stdout=output, stderr=output)
+        proc = None
         try:
+            with guard():
+                proc = subprocess.Popen(args, env=env, stdout=output, stderr=output)
             yield proc
         finally:
-            if proc.poll() is None:
-                proc.send_signal(signal.SIGINT)
-                try:
-                    proc.wait(timeout=8)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait()
+            with guard():
+                if proc is not None and proc.poll() is None:
+                    proc.send_signal(signal.SIGINT)
+                    try:
+                        proc.wait(timeout=8)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait()
 
 def wait_for(probe, proc, log):
     for _ in range(200):
@@ -63,7 +66,7 @@ def wait_for(probe, proc, log):
     raise TimeoutError(log.read_text())
 
 @contextlib.contextmanager
-def cluster(root, env):
+def cluster(root, env, *, guard=contextlib.nullcontext):
     data, sock = root / "pg", root / "socket"
     sock.mkdir(mode=0o700)
     args = ["initdb", "-D", data, "-A", "trust", "-E", "UTF8", "--no-locale"]
@@ -71,14 +74,16 @@ def cluster(root, env):
         args.extend(["-L", directory])
     run(*args, env=env)
     log = root / "pg.log"
-    with process(["postgres", "-D", data, "-k", sock, "-c", "listen_addresses="], env, log) as pg:
+    with process(["postgres", "-D", data, "-k", sock, "-c", "listen_addresses="], env, log, guard=guard) as pg:
         wait_for(lambda: run("pg_isready", "-h", sock, env=env, check=False).returncode == 0, pg, log)
         yield f"postgresql://{urllib.parse.quote(getpass.getuser())}@localhost/postgres?host={urllib.parse.quote(str(sock),safe='')}"
 
 @contextlib.contextmanager
-def application(root, env, repos=None, with_process=False, *, binary=None, port=0):
+def application(root, env, repos=None, with_process=False, *, binary=None, port=0, guard=contextlib.nullcontext):
     log = root / "app.log"
-    with process([binary or BINARY, "serve", "--listen", f"127.0.0.1:{port}", "--ssh-listen", "127.0.0.1:0", "--repos", repos or (root / "repos")], env, log) as app:
+    args = [binary or BINARY, "serve", "--listen", f"127.0.0.1:{port}", "--ssh-listen", "127.0.0.1:0",
+            "--repos", repos or (root / "repos")]
+    with process(args, env, log, guard=guard) as app:
         def listeners_ready():
             output = log.read_text()
             return re.search(r"^SSH listening on 127\.0\.0\.1:\d+ .+\n",output,re.M) and re.search(r"^Listening on 127\.0\.0\.1:\d+\n",output,re.M)

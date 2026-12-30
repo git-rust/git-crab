@@ -66,6 +66,12 @@ pub(super) async fn resolve(repo: &Repo, reference: Option<&str>) -> WebResult<S
     Err(missing())
 }
 
+pub(super) async fn resolve_commit(repo: &Repo, reference: &str) -> WebResult<String> {
+    resolve(repo, Some(reference))
+        .await
+        .map_err(|error| super::not_found_as(error, "404 Commit Not Found"))
+}
+
 pub(super) async fn tree(
     State(app): State<App>,
     OriginalUri(uri): OriginalUri,

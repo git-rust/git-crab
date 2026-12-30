@@ -580,7 +580,7 @@ pub(super) async fn commit_diff(
     Query(query): Query<DiffQuery>,
 ) -> WebResult<Response> {
     let page = query.pagination.validate()?;
-    let (_, repo) = super::readable_repository(&app, &headers, &id).await?;
+    let (_, repo) = super::readable_commit_repository(&app, &headers, &id).await?;
     let sha = super::tree::resolve(&repo, Some(&reference)).await?;
     let base = first_parent(&repo, &sha).await?;
     let bytes = file_patch(&repo, base.as_deref(), &sha, true).await?;

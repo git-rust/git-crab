@@ -948,6 +948,7 @@ struct ProjectPermissions {
     generate_description: bool,
 }
 
+// Boxing large field futures keeps the generated Project resolver small when projects nest.
 #[Object(name = "Project")]
 impl ProjectObject {
     async fn wiki_pages(
@@ -1767,7 +1768,7 @@ impl ProjectObject {
         first: Option<i32>,
         last: Option<i32>,
     ) -> Result<Option<mr_list::MergeRequestConnection>> {
-        mr_list::list(
+        Box::pin(mr_list::list(
             ctx,
             self,
             mr_list::Filters {
@@ -1807,7 +1808,7 @@ impl ProjectObject {
                 first,
                 last,
             },
-        )
+        ))
         .await
     }
 
@@ -1878,7 +1879,7 @@ impl ProjectObject {
         if !self.0.code_visible() {
             return pipeline_needs::guest_summary(ctx, &self.0, iid).await;
         }
-        pipeline_needs::pipeline(ctx, &self.0, iid).await
+        Box::pin(pipeline_needs::pipeline(ctx, &self.0, iid)).await
     }
 
     async fn job(
@@ -1903,7 +1904,7 @@ impl ProjectObject {
         after: Option<String>,
         before: Option<String>,
     ) -> Result<Option<pipeline_needs::CiJobConnection>> {
-        pipeline_needs::artifact_management::jobs(
+        Box::pin(pipeline_needs::artifact_management::jobs(
             ctx,
             &self.0,
             pipeline_needs::artifact_management::Filter {
@@ -1919,7 +1920,7 @@ impl ProjectObject {
                 after,
                 before,
             },
-        )
+        ))
         .await
     }
 
@@ -1946,7 +1947,12 @@ impl ProjectObject {
         ctx: &Context<'_>,
         request_id: String,
     ) -> Result<Option<mr_list::pipeline_tab::PipelineCreationRequest>> {
-        mr_list::pipeline_tab::project_creation_request(ctx, &self.0, &request_id).await
+        Box::pin(mr_list::pipeline_tab::project_creation_request(
+            ctx,
+            &self.0,
+            &request_id,
+        ))
+        .await
     }
 
     async fn project_plan_limits(&self, ctx: &Context<'_>) -> Result<Option<ProjectPlanLimits>> {

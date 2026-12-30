@@ -15,6 +15,7 @@ use uuid::Uuid;
 
 pub const LIST_LIMIT: u64 = 8 * 1024 * 1024;
 const PREVIEW_LIMIT: u64 = 128 * 1024;
+const HEAD_COMMIT: &str = "HEAD^{commit}";
 
 pub struct Repo {
     pub id: Uuid,
@@ -28,6 +29,17 @@ pub struct Repo {
 
 mod arguments;
 use arguments::repository_args;
+
+#[derive(Debug)]
+struct HeadReadError(std::process::ExitStatus);
+
+impl std::fmt::Display for HeadReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Git could not resolve HEAD ({})", self.0)
+    }
+}
+
+impl std::error::Error for HeadReadError {}
 
 impl Repo {
     pub(crate) fn for_import(id: Uuid, path: std::path::PathBuf, owner: String) -> Self {
@@ -285,7 +297,7 @@ impl Repo {
     // Resolve supported refs exactly, then use the immutable ID for the rest of this request.
     pub async fn commit(&self, requested: Option<&str>) -> WebResult<Option<String>> {
         let rev = match requested {
-            None | Some("HEAD") => "HEAD^{commit}".to_owned(),
+            None | Some("HEAD") => HEAD_COMMIT.to_owned(),
             Some(sha) if sha.len() == 40 && sha.bytes().all(|byte| byte.is_ascii_hexdigit()) => {
                 format!("{sha}^{{commit}}")
             }
@@ -307,13 +319,63 @@ impl Repo {
                 ));
             }
         };
-        let commit = self
-            .output(&["rev-parse", "--verify", "--end-of-options", &rev], 128)
-            .await?;
-        if commit.is_none() && requested.is_some_and(|r| r != "HEAD") {
+        let (status, commit) = self.resolve_commit(&rev).await?;
+        if status.success() {
+            return Ok(Some(commit));
+        }
+        if requested.is_some_and(|r| r != "HEAD") {
             return Err(missing());
         }
-        Ok(commit.map(|bytes| String::from_utf8_lossy(&bytes).trim().to_owned()))
+        if status.code() == Some(1) {
+            return self.check_missing_head(status).await;
+        }
+        Err(internal(HeadReadError(status)))
+    }
+
+    async fn resolve_commit(&self, rev: &str) -> WebResult<(std::process::ExitStatus, String)> {
+        let (status, commit) = self
+            .run(
+                git(),
+                &["rev-parse", "--verify", "--quiet", "--end-of-options", rev],
+                128,
+            )
+            .await?;
+        Ok((status, String::from_utf8_lossy(&commit).trim().to_owned()))
+    }
+
+    async fn check_missing_head(
+        &self,
+        failure: std::process::ExitStatus,
+    ) -> WebResult<Option<String>> {
+        let Some(target) = self
+            .output(&["symbolic-ref", "--quiet", "HEAD"], 4096)
+            .await?
+        else {
+            return Err(internal(HeadReadError(failure)));
+        };
+        let branch = std::str::from_utf8(&target)
+            .map_err(internal)?
+            .trim_end_matches('\n');
+        if !branch.starts_with("refs/heads/") {
+            return Err(internal(HeadReadError(failure)));
+        }
+        // A branch can exist even when its commit object cannot be read.
+        let (status, _) = self
+            .run(git(), &["show-ref", "--exists", branch], 128)
+            .await?;
+        match status.code() {
+            Some(2) => Ok(None),
+            Some(0) => {
+                // The first push may have published the branch since rev-parse.
+                let (retry, commit) = self.resolve_commit(HEAD_COMMIT).await?;
+                if retry.success() {
+                    Ok(Some(commit))
+                } else {
+                    Err(internal(HeadReadError(retry)))
+                }
+            }
+            _ => Err(internal(HeadReadError(status))),
+        }
     }
 }
 
@@ -583,4 +645,39 @@ pub async fn commits(
         });
     }
     Ok(Json(commits))
+}
+
+#[tokio::test]
+async fn first_commit_published_during_head_lookup() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let run = |args: &[&str]| -> anyhow::Result<String> {
+        let result = git()
+            .into_std()
+            .current_dir(root.path())
+            .args([
+                "-c",
+                "user.name=Owner",
+                "-c",
+                "user.email=owner@example.invalid",
+            ])
+            .args(args)
+            .output()?;
+        anyhow::ensure!(result.status.success(), "Git fixture setup failed");
+        Ok(String::from_utf8(result.stdout)?.trim().to_owned())
+    };
+    run(&["init", "--template=", "-b", "main"])?;
+    let repo = Repo::for_import(Uuid::nil(), root.path().join(".git"), "owner".into());
+    let (status, _) = repo
+        .resolve_commit(HEAD_COMMIT)
+        .await
+        .map_err(|e| anyhow::anyhow!(e.1))?;
+    assert_eq!(status.code(), Some(1));
+    run(&["commit", "--allow-empty", "-m", "First"])?;
+    let head = run(&["rev-parse", "HEAD"])?;
+    let resolved = repo
+        .check_missing_head(status)
+        .await
+        .map_err(|e| anyhow::anyhow!(e.1))?;
+    assert_eq!(resolved, Some(head));
+    Ok(())
 }

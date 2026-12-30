@@ -106,6 +106,14 @@ impl<'a> Manifest<'a> {
         Ok(content)
     }
 
+    pub fn pipeline_counts(&self) -> impl Iterator<Item = (&str, u64)> {
+        self.projects.iter().filter_map(|planned| {
+            let project = &planned.project;
+            let &records = project.records.get("pipelines")?;
+            (records > 0).then_some((project.path.as_str(), records))
+        })
+    }
+
     pub fn totals(&self, capture: &Capture) -> Totals {
         let captured_bytes = capture.captured_bytes();
         let sizes = || self.projects.iter().map(|planned| planned.project.bytes());

@@ -199,6 +199,99 @@ fn plans_generated_instances_deterministically() {
 }
 
 #[test]
+fn pipeline_counts_require_preflight_without_changing_import_support() -> anyhow::Result<()> {
+    let mut snapshot = Snapshot::with_projects(3);
+    snapshot.inventory[3]["records"]["pipelines"] = json!(2);
+    snapshot.inventory[4]["records"]["pipelines"] = json!(3);
+    snapshot.inventory[5]["records"]["pipelines"] = json!(0);
+    let (summary, first) = snapshot.accepted("first.json");
+    let manifest: Value = serde_json::from_slice(&first)?;
+    assert_eq!(manifest["projects"][0]["support"]["pipelines"], "supported");
+    assert_eq!(manifest["projects"][2]["support"]["pipelines"], "absent");
+    assert_eq!(manifest["findings"], json!([]));
+    assert!(manifest.get("required_preflights").is_none());
+    assert_eq!(summary["findings"], json!([]));
+    assert_eq!(summary["status"], "needs_action");
+    let requirements = &summary["required_preflights"];
+    let action = &requirements[0]["action"];
+    assert!(
+        action
+            .as_str()
+            .is_some_and(|s| s.contains("import-ci-history --preflight"))
+    );
+    assert_eq!(
+        requirements,
+        &json!([{"code":"ci_history_preflight_required", "projects":2, "records":5, "action":action}])
+    );
+    assert!(!summary.to_string().contains("alice/demo"));
+    let details: Value =
+        serde_json::from_slice(&fs::read(snapshot.root.path().join("first.json.details"))?)?;
+    assert_eq!(
+        details["required_preflights"],
+        json!([
+            {"code":"ci_history_preflight_required", "subject":"alice/demo:pipelines", "records":2, "action":action},
+            {"code":"ci_history_preflight_required", "subject":"team/app:pipelines", "records":3, "action":action}
+        ])
+    );
+    snapshot.inventory.reverse();
+    let (retry, second) = snapshot.accepted("second.json");
+    assert_eq!(first, second);
+    assert_eq!(summary, retry);
+    Ok(())
+}
+
+#[test]
+fn pipeline_preflight_totals_do_not_mask_blockers_or_overflow() -> anyhow::Result<()> {
+    #[derive(serde::Deserialize)]
+    struct Summary {
+        required_preflights: Vec<Total>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct Total {
+        records: u128,
+    }
+
+    let mut snapshot = Snapshot::with_projects(2);
+    snapshot.inventory[3]["records"]["pipelines"] = json!(u64::MAX);
+    snapshot.inventory[4]["records"]["pipelines"] = json!(u64::MAX);
+    snapshot.inventory[4]["records"]["epics"] = json!(1);
+    let result = snapshot.plan("blocked.json");
+    assert!(!result.status.success());
+    let summary: Value = serde_json::from_slice(&result.stdout)?;
+    assert_eq!(summary["status"], "blocked");
+    assert_eq!(summary["findings"][0]["code"], "unsupported_records");
+    assert_eq!(summary["required_preflights"][0]["projects"], 2);
+    let exact: Summary = serde_json::from_slice(&result.stdout)?;
+    assert_eq!(
+        exact.required_preflights[0].records,
+        2 * u128::from(u64::MAX)
+    );
+    assert!(!snapshot.root.path().join("blocked.json").exists());
+    Ok(())
+}
+
+#[test]
+fn zero_or_missing_pipelines_need_no_preflight() -> anyhow::Result<()> {
+    let mut snapshot = Snapshot::with_projects(2);
+    snapshot.inventory[3]["records"]["pipelines"] = json!(0);
+    let (summary, bytes) = snapshot.accepted("empty.json");
+    let manifest: Value = serde_json::from_slice(&bytes)?;
+    assert_eq!(manifest["projects"][0]["support"]["pipelines"], "absent");
+    assert!(
+        manifest["projects"][1]["support"]
+            .get("pipelines")
+            .is_none()
+    );
+    assert_eq!(summary["status"], "ready");
+    assert_eq!(summary["required_preflights"], json!([]));
+    let details: Value =
+        serde_json::from_slice(&fs::read(snapshot.root.path().join("empty.json.details"))?)?;
+    assert_eq!(details["required_preflights"], json!([]));
+    Ok(())
+}
+
+#[test]
 fn separates_empty_disabled_and_uncaptured_stores() {
     let mut snapshot = Snapshot::with_projects(1);
     // Nobody uses the external registry, so an uncaptured one only needs a decision.

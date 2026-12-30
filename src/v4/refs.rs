@@ -471,9 +471,11 @@ pub(super) async fn branch(
             repo.project_url = Some(app.origin.join(&path).map_err(internal)?);
             (project, repo)
         }
-        Err(error) => return Err(error),
+        Err(error) => return Err(super::project_not_found(error)),
     };
-    let item = one(&repo, "refs/heads/", &name).await?;
+    let item = one(&repo, "refs/heads/", &name)
+        .await
+        .map_err(|error| super::not_found_as(error, "404 Branch Not Found"))?;
     super::json::response(&branch_values(&repo, &project, vec![item]).await?.remove(0))
 }
 
