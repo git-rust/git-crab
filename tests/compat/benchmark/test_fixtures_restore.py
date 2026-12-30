@@ -348,7 +348,7 @@ class Restore(unittest.TestCase):
         for alias, project in graph["projects"].items():
             tenant.paths[alias] = tenant.paths[project["namespace"]] + "/" + alias
         tenant.tokens["owner"] = "owner"
-        tenant.commits = ["a"*40]
+        tenant.commits = [f"{i+1:040x}" for i in range(len(graph["git"]["titles"]))]
         rows = [dict(id=i+101, iid=i+1, title=title, project_id=10, state="opened", author=dict(id=9),
                      created_at=clock.isoformat(), updated_at=clock.isoformat())
                 for i, title in enumerate(graph["issues"])]
@@ -379,6 +379,19 @@ class Restore(unittest.TestCase):
             for row in rows:
                 replies[f"/{kind}/{row['id']}"] = deepcopy(row)
         replies["/projects/13"].update(import_status="finished", forked_from_project=deepcopy(projects[0]))
+        for alias, ident in tenant.ids["projects"].items():
+            path = f"/projects/{ident}"
+            empty = alias in ("company", "open")
+            replies[path].update(empty_repo=empty, default_branch="main")
+            replies[path+"/repository/tags?per_page=100"] = []
+            heads = {}
+            if not empty:
+                heads = {name: tenant.commits[index] for name, index in tenant.graph["git"]["tips"].items()}
+            marker = tenant.graph["issues"][-1]
+            if alias == "private" and marker in (restore.BRANCH, restore.RESTORED):
+                heads[marker] = tenant.commits[-1]
+            replies[path+"/repository/branches?per_page=100"] = [
+                dict(name=name, default=name == "main", commit=dict(id=tip)) for name, tip in reversed(heads.items())]
         return replies
 
     def check_inventory(self, replies):
@@ -505,6 +518,52 @@ class Restore(unittest.TestCase):
             with self.subTest(op=op), self.assertRaises(ValueError):
                 self.check_inventory(replies)
 
+    def test_project_summary_must_keep_default_branch_and_empty_state(self):
+        tenant, _ = self.seeded()
+        for ident in tenant.ids["projects"].values():
+            path = f"/projects/{ident}"
+            empty = ident in (11, 12)
+            for patch_row in (dict(default_branch="point-000"), dict(empty_repo=not empty), dict(empty_repo=int(empty))):
+                replies = self.inventory(tenant)
+                replies[path].update(patch_row)
+                with self.subTest(path=path, patch=patch_row), self.assertRaisesRegex(ValueError, "repository state"):
+                    self.check_inventory(replies)
+
+    def test_unscheduled_heads_on_empty_sibling_projects_block_sampling(self):
+        tenant, _ = self.seeded()
+        for ident in (11, 12):
+            replies = self.inventory(tenant) | self.grants(tenant)
+            replies[f"/projects/{ident}/repository/branches?per_page=100"].append(
+                dict(name="main", default=True, commit=dict(id=tenant.commits[-1])))
+            with (self.subTest(project=ident), patch.object(restore, "account_check"),
+                  patch.object(tenant, "request", side_effect=lambda role, method, path, **kw: replies[path]),
+                  patch.object(tenant, "readback") as read, self.assertRaisesRegex(ValueError, "checkpoint branches")):
+                restore.sample(tenant)
+            read.assert_not_called()
+
+    def test_reject_duplicated_missing_or_retargeted_seed_heads_and_wrong_default_flags(self):
+        tenant, _ = self.seeded()
+        for ident in (10, 13):
+            for op in ("missing", "duplicate", "extra", "retarget", "retyped", "default", "name"):
+                replies = self.inventory(tenant)
+                heads = replies[f"/projects/{ident}/repository/branches?per_page=100"]
+                if op == "missing":
+                    heads.pop()
+                elif op == "duplicate":
+                    heads[1] = heads[0]
+                elif op == "extra":
+                    heads.append(dict(heads[0], name=fixtures.RETIRED))
+                elif op == "retarget":
+                    heads[0]["commit"] = heads[1]["commit"]
+                elif op == "retyped":
+                    heads[0]["default"] = 1
+                elif op == "default":
+                    heads[1]["default"] = True
+                else:
+                    heads[0]["name"] = "other"
+                with self.subTest(project=ident, op=op), self.assertRaisesRegex(ValueError, "checkpoint branches"):
+                    self.check_inventory(replies)
+
     def write(self, original, rows, name, **edits):
         tenant = copy(original)
         now = datetime(2025, 1, 2, tzinfo=timezone.utc)
@@ -521,7 +580,7 @@ class Restore(unittest.TestCase):
         self.assertIsNone(tenant.window)
         return tenant, [marker, *reversed(rows)]
 
-    def observe_restart(self, tenant, rows, *, detail=None, inventory=None, grants=None):
+    def observe_restart(self, tenant, rows, *, detail=None, inventory=None, grants=None, history=None):
         lease = fixtures.Lease("restarted", 1, "owner", "db", "repos")
         tenant.origin = fixtures.Origin(lease, lambda: lease, "admin")
         marker = rows[0]
@@ -548,7 +607,7 @@ class Restore(unittest.TestCase):
         with (patch.object(restore, "account_check"), patch.object(restore.repeat, "database"),
               patch.object(restore, "role_access"),
               patch.object(fixtures.client, "request", side_effect=respond) as request):
-            restore.observe(tenant, marker["iid"], marker["title"])
+            restore.observe(tenant, marker["iid"], marker["title"], history=history)
             return [call.args[3] for call in request.call_args_list]
 
     def test_restored_and_source_markers_keep_independent_issue_pages_on_restart(self):
@@ -573,6 +632,39 @@ class Restore(unittest.TestCase):
             replies["/projects/13"]["forked_from_project"]["id"] = 12
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, "fork parent"):
                 self.observe_restart(tenant, issues, inventory=replies)
+
+    def test_tag_in_any_repository_blocks_restart_even_with_unchanged_heads(self):
+        original, rows = self.seeded()
+        for name in (restore.BRANCH, restore.RESTORED):
+            tenant, issues = self.write(original, rows, name)
+            for ident in tenant.ids["projects"].values():
+                replies = self.inventory(tenant)
+                replies[f"/projects/{ident}/repository/tags?per_page=100"].append(dict(name="unexpected"))
+                with self.subTest(marker=name, project=ident), self.assertRaisesRegex(ValueError, "checkpoint tags"):
+                    self.observe_restart(tenant, issues, inventory=replies)
+
+    def test_restart_binds_marker_to_private_project_and_rejects_cross_copy_branch(self):
+        original, rows = self.seeded()
+        for name, other in ((restore.BRANCH, restore.RESTORED), (restore.RESTORED, restore.BRANCH)):
+            tenant, issues = self.write(original, rows, name)
+            for ident, branch in ((10, other), (13, name)):
+                replies = self.inventory(tenant)
+                replies[f"/projects/{ident}/repository/branches?per_page=100"].append(
+                    dict(name=branch, default=False, commit=dict(id=tenant.commits[-1])))
+                with self.subTest(marker=name, project=ident), self.assertRaisesRegex(ValueError, "checkpoint branches"):
+                    self.observe_restart(tenant, issues, inventory=replies)
+
+    def test_restart_accepts_only_the_exact_prior_git_writes_for_its_copy(self):
+        original, rows = self.seeded()
+        tenant, issues = self.write(original, rows, restore.RESTORED)
+        replies = self.inventory(tenant)
+        tip = "e"*40
+        replies["/projects/10/repository/branches?per_page=100"].append(
+            dict(name="f04-developer-restored", default=False, commit=dict(id=tip)))
+        self.observe_restart(tenant, issues, inventory=replies, history={"restored": tip})
+        for history in ({}, {"written": tip}, {"restored": "f"*40}):
+            with self.subTest(history=history), self.assertRaisesRegex(ValueError, "checkpoint branches"):
+                self.observe_restart(tenant, issues, inventory=replies, history=history)
 
     def test_restart_rejects_wrong_team_or_fork_membership_without_a_change_to_private_members(self):
         original, rows = self.seeded()

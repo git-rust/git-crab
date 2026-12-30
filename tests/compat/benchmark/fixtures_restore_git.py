@@ -39,9 +39,14 @@ def expected(graph, phases):
     return rows
 
 
-def verify_heads(session, marker, history):
-    tips = session.original | {marker: session.original["main"]}
+def private_heads(original, marker, history):
+    tips = original | {marker: original["main"]}
     tips.update({branch(phase, "developer"): tip for phase, tip in history.items()})
+    return tips
+
+
+def verify_heads(session, marker, history):
+    tips = private_heads(session.original, marker, history)
     ledger.require(session.heads("private") == tips and session.heads("personal") == session.original,
                    "changed private or fork heads")
 
