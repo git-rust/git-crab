@@ -4,6 +4,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 
 import conversion_copies as copies
+import conversion_issue_counter as counter
 from conversion_issues import check, instant, matches
 import conversion_readers as readers
 from fixtures_local import local
@@ -167,7 +168,7 @@ def observe(app, tokens, names, ids, item, stored, *, close):
     return None
 
 
-def exercise(home, env, binary, folder, raw, accounts, mapping):
+def exercise(home, env, binary, folder, raw, accounts, mapping, *, high=None, mode=None):
     item = plan(folder, raw, accounts)
     users = home/"mapped-users.tsv"
 
@@ -193,6 +194,8 @@ def exercise(home, env, binary, folder, raw, accounts, mapping):
     ledger.require(ledger.encode(read()) == ledger.encode(original), "issues changed on retry")
     control(home, env, item, original)
     ledger.require(ledger.encode(read()) == ledger.encode(original), "issue control did not roll back")
+    if mode:
+        before = counter.reserve(home, env, item, high, mode)
     start = readers.prepare(home, env, binary, mapping, run=item.run, owner=item.owner, owner_id=item.owner_id)
     with start() as session:
         closed = observe(*session, item, original, close=True)
@@ -200,8 +203,25 @@ def exercise(home, env, binary, folder, raw, accounts, mapping):
     after_close(original, changed, closed)
     apply(0)
     ledger.require(ledger.encode(read()) == ledger.encode(changed), "import overwrote local edit")
+    result = dict(starts=2, imports=3, imported_issues=2, imported_events=44, native_closures=1,
+                  wrong_parent_rejected=True, stable_ids=True, deleted_iid_reservation_verified=False)
     with start() as session:
         observe(*session, item, changed, close=False)
-    ledger.require(ledger.encode(read()) == ledger.encode(changed), "issue restart drift")
-    return dict(starts=2, imports=3, imported_issues=2, imported_events=44, native_closures=1,
-                wrong_parent_rejected=True, stable_ids=True, deleted_iid_reservation_verified=False)
+        if mode:
+            counter.verify(home, env, item, before)
+            ledger.require(ledger.encode(read()) == ledger.encode(changed), "issue restart drift")
+            fresh = counter.allocation(*session, item, before+1, create=True)
+            ledger.require(fresh.created >= closed and all(fresh.id != r["id"] for r in changed["issues"]),
+                           "allocation did not create a fresh issue")
+    if mode:
+        expected = dict(changed, counts=[3, 2, 45])
+        counter.readback(home, env, item, fresh)
+        ledger.require(ledger.encode(read()) == ledger.encode(expected), "allocation changed imported history")
+        with start() as session:
+            ledger.require(counter.allocation(*session, item, fresh.iid, create=False) == fresh, "changed local issue")
+        counter.readback(home, env, item, fresh)
+        result.update(starts=3, **counter.measure(item, high, before, fresh.iid))
+    else:
+        expected = changed
+    ledger.require(ledger.encode(read()) == ledger.encode(expected), "issue restart drift")
+    return result
