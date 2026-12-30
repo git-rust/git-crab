@@ -279,6 +279,35 @@ It still exits 1 with `excess.slots` of 40,208. This mode starts no
 workers and issues no evidence. An oversized execution with `--out`
 still exits 2 before creating a directory.
 
+### Offline batch rehearsal
+
+For a worker-only rehearsal, keep both the original schedule digest and
+the non-null `slot_batches_sha256` printed by `--slot-batches`. Run all
+ranges together in a fresh private directory outside the inventory and
+checkout. Use the same parallelism as the estimate.
+
+```bash
+python3 -B scripts/compat.py run compat.benchmark.test_shard_batches --timeout 90
+python3 -B "$b/shard_batches.py" --run "$RUN" --scope "$SCOPE" \
+  --profile "$PROFILE" --bindings "$BINDINGS" --parallel 3 \
+  --schedule-sha256 "$FULL_SHA256" --batch-sha256 "$BATCH_SHA256" \
+  --out "$NEW_PRIVATE_DIR"
+```
+
+Save the returned `owner_receipt` separately. Repeat the command with
+`--verify-owner "$OWNER_RECEIPT"` to check the files without launching
+children. An incomplete attempt must stay in its own directory.
+
+The controller rebuilds the full schedule and all boundaries before
+launch. It checks each batch of at most 100,000 blocked observations
+before issuing the next ticket. The case cap, per-case cap, deadline,
+worker ownership and prerequisite order span the whole run. Budget disk
+for **all** tickets and worker files. Verification regenerates the expected
+output one job at a time. This path creates no F02 ledger or release
+evidence and cannot be used for matched performance or paired scoring.
+
+### Single-ledger rehearsal
+
 The same limits apply during execution. Altering concurrency can change
 the wave deadline but cannot reduce the number of observations. Never
 drop retries, legs or cases to fit a full plan. A draft estimate carries
