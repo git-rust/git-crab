@@ -132,6 +132,18 @@ def project_members(page, call, api, path):
     page.set_viewport_size({"width": 1440, "height": 900})
     page.get_by_test_id("groups-list-tab").click()
     row = page.get_by_role("row").filter(has_text="Invitees")
+    row.get_by_role("button", name="Guest", exact=True).click()
+    drawer = page.get_by_test_id("role-details-drawer")
+    drawer.get_by_role("combobox").click()
+    page.get_by_role("option", name="Reporter").first.click()
+    with page.expect_response(lambda r: r.request.method == "PUT" and "/-/members/project/" in r.url) as updated:
+        drawer.get_by_role("button", name="Update role").click()
+    assert updated.value.status == 204
+    drawer.get_by_role("button", name="Close drawer").click()
+    page.reload()
+    expect(row.get_by_role("button", name="Reporter", exact=True)).to_be_visible()
+    assert any(member["username"] == "colleague" and member["access_level"] == 20
+               for member in call(api + "/members/all"))
     row.get_by_test_id("remove-group-link-button").click()
     with page.expect_navigation():
         dialog.get_by_role("button", name="Remove group", exact=True).click()

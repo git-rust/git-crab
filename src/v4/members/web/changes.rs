@@ -25,6 +25,7 @@ pub(super) struct Edit {
     group_member: Option<Patch>,
     group_link: Option<Patch>,
     access_level: Option<i32>,
+    group_access: Option<i32>,
     member_role_id: Option<i64>,
 }
 
@@ -62,6 +63,7 @@ pub(super) async fn update(
     Json(edit): Json<Edit>,
 ) -> WebResult<StatusCode> {
     // The drawer sends a flat role. The table sends a nested patch.
+    let group_link = route.0 == "project" && route.2.starts_with("link-");
     let patch = match (
         route.0.as_str(),
         edit.project_member,
@@ -69,12 +71,17 @@ pub(super) async fn update(
         edit.group_link,
     ) {
         (_, None, None, None) => Patch {
-            access_level: edit.access_level,
+            access_level: if group_link {
+                edit.group_access
+            } else {
+                edit.access_level
+            },
             expires_at: None,
             member_role_id: edit.member_role_id,
         },
-        ("project", None, None, Some(patch)) if route.2.starts_with("link-") => patch,
-        ("project", Some(patch), None, None) | ("group", None, Some(patch), None) => patch,
+        ("project", None, None, Some(patch)) if group_link => patch,
+        ("project", Some(patch), None, None) if !group_link => patch,
+        ("group", None, Some(patch), None) => patch,
         _ => return Err(bad_request("Invalid member update")),
     };
     if patch.member_role_id.is_some()

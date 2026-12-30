@@ -3,7 +3,8 @@
  * inputs unconditionally. Hide only fields with no GitCrab write service.
  * Select direct labels so the nested Forks row cannot hide Repository.
  */
-#js-shared-permissions .gl-mt-4:has(input[name$="[enforce_auth_checks_on_uploads]"]),
+#js-shared-permissions label:has(> input[name$="[enforce_auth_checks_on_uploads]"]),
+#js-shared-permissions .gl-mt-4:has(input[name$="[enforce_auth_checks_on_uploads]"]):not(:has(input[name="project[request_access_enabled]"])),
 #js-shared-permissions .project-feature-row:has(> label:is(
   [for="forking_access_level"],
   [for="analytics_access_level"],
