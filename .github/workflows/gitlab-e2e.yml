@@ -3,7 +3,7 @@ name: Original GitLab CE 19.6.2 E2E
 on:
   pull_request:
   push:
-    branches: [main, cleanup/gitlab-e2e]
+    branches: [main]
   schedule:
     - cron: '17 2 * * 1'
   workflow_dispatch:
@@ -97,14 +97,12 @@ jobs:
           case "$GITHUB_EVENT_NAME:$GITHUB_REF" in
             pull_request:*|push:refs/heads/main) target=gitcrab; suite=ordinary ;;
             schedule:refs/heads/main) target=both; suite=all ;;
-            push:refs/heads/cleanup/gitlab-e2e) target=both; suite=orchestrated ;;
             workflow_dispatch:*) target=$REQUEST_TARGET; suite=$REQUEST_SUITE ;;
             *) exit 1 ;;
           esac
           [[ $target =~ ^(gitlab|gitcrab|both)$ && $suite =~ ^[a-z_]+$ ]] || exit 1
           if [[ $target != gitcrab || $suite != ordinary ]]; then
-            [[ $GITHUB_REPOSITORY == git-rust/git-crab ]] || exit 1
-            [[ $GITHUB_REF == refs/heads/main || ( $GITHUB_EVENT_NAME == push && $GITHUB_REF == refs/heads/cleanup/gitlab-e2e ) ]] || exit 1
+            [[ $GITHUB_REPOSITORY == git-rust/git-crab && $GITHUB_REF == refs/heads/main ]] || exit 1
           fi
           printf 'target=%s\nsuite=%s\n' "$target" "$suite" >> "$GITHUB_OUTPUT"
       - name: Plan whole spec files and separate service profiles
@@ -117,10 +115,7 @@ jobs:
           [[ $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
           plan=$(./scripts/gitlab-e2e --mode plan --target "$TARGET" --suite "$SUITE" \
             --browser "$QA_BROWSER" --shard-count "$SHARD_COUNT" --seed "$QA_SEED" | jq -ce 'select(.include | length > 0 and length <= 256)')
-          if [[ $GITHUB_REF != refs/heads/main ]]; then
-            jq -e 'all(.include[]; .profile | IN("ordinary","blocked","pending","smtp","webhooks","metrics","service_ping_disabled","migrations","repository_storage"))' <<< "$plan" >/dev/null
-          fi
-          if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
+          if [[ $GITHUB_EVENT_NAME == pull_request || $GITHUB_REF != refs/heads/main ]]; then
             jq -e 'all(.include[]; .target == "gitcrab" and (.profile | IN("ordinary","blocked")))' <<< "$plan" >/dev/null
           fi
           plan=$(jq -c '.include[] |= (.prepare = (.profile != "blocked" and
@@ -205,7 +200,7 @@ jobs:
         if: matrix.prepare
         with:
           path: ${{ runner.temp }}/qa/gems
-          key: qa-${{ github.ref == 'refs/heads/cleanup/gitlab-e2e' && 'cleanup-gitlab-e2e-' || '' }}${{ runner.os }}-${{ runner.arch }}-3.4.10-4.0.19-1d622aeef067af01274e9569ac3760c8c15c7e1d
+          key: qa-${{ runner.os }}-${{ runner.arch }}-3.4.10-4.0.19-1d622aeef067af01274e9569ac3760c8c15c7e1d
       - name: Prepare the locked original QA tools
         id: prepare
         if: matrix.prepare
@@ -221,8 +216,7 @@ jobs:
           echo /usr/lib/postgresql/16/bin >> "$GITHUB_PATH"
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         if: >-
-          ((github.ref == 'refs/heads/main' && github.event_name != 'pull_request') ||
-           (github.ref == 'refs/heads/cleanup/gitlab-e2e' && github.event_name == 'push')) &&
+          github.ref == 'refs/heads/main' && github.event_name != 'pull_request' &&
           matrix.shard == 1 && matrix.prepare &&
           (matrix.target == 'gitcrab' || needs.plan.outputs.build == 'false') &&
           steps.gems.outputs.cache-hit != 'true'

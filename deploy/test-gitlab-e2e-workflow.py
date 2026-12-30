@@ -22,7 +22,7 @@ class Workflow(unittest.TestCase):
         self.assertEqual(self.workflow["permissions"], {"contents": "read"})
         events = self.workflow.get("on", self.workflow.get(True))
         self.assertEqual(set(events), {"pull_request", "push", "workflow_dispatch", "schedule"})
-        self.assertIn("main", events["push"]["branches"])
+        self.assertEqual(events["push"]["branches"], ["main"])
         self.assertTrue(events["schedule"])
         self.assertNotIn("secrets.", WORKFLOW.read_text())
         for job in self.jobs.values():
@@ -45,8 +45,9 @@ class Workflow(unittest.TestCase):
             for event, ref, requested, expected in (
                 ("pull_request", "pull/1/merge", "all", ("gitcrab", "ordinary")),
                 ("push", "heads/main", "all", ("gitcrab", "ordinary")),
-                ("push", "heads/cleanup/gitlab-e2e", "all", ("both", "orchestrated")),
-                ("workflow_dispatch", "heads/cleanup/gitlab-e2e", "orchestrated", None),
+                ("push", "heads/other", "all", None),
+                ("workflow_dispatch", "heads/main", "orchestrated", ("both", "orchestrated")),
+                ("workflow_dispatch", "heads/other", "orchestrated", None),
                 ("schedule", "heads/main", "ordinary", ("both", "all")),
                 ("workflow_dispatch", "heads/main", "smtp", ("both", "smtp")),
                 ("workflow_dispatch", "heads/main", "smtp\ntarget=both", None),
@@ -65,24 +66,40 @@ class Workflow(unittest.TestCase):
                         selected = dict(line.split("=", 1) for line in out.read_text().splitlines())
                         self.assertEqual((selected["target"], selected["suite"]), expected)
 
-    def matrix(self, suite):
-        plan = next(s["run"] for s in self.jobs["plan"]["steps"] if s.get("id") == "plan")
+    def matrix(self, suite, event="workflow_dispatch"):
+        scripts = {s["id"]: s["run"] for s in self.jobs["plan"]["steps"] if "id" in s}
         root = WORKFLOW.parents[2]
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp, "options")
-            env = dict(os.environ, GITHUB_EVENT_NAME="push", GITHUB_REF="refs/heads/cleanup/gitlab-e2e",
+            env = dict(os.environ, GITHUB_EVENT_NAME=event, GITHUB_REF="refs/heads/main",
+                       GITHUB_REPOSITORY="git-rust/git-crab",
                        GITHUB_SHA=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip(),
-                       GITHUB_OUTPUT=str(out), TARGET="both", SUITE=suite, SHARD_COUNT="12",
+                       GITHUB_OUTPUT=str(out), REQUEST_TARGET="both", REQUEST_SUITE=suite, SHARD_COUNT="12",
                        QA_BROWSER="chrome", QA_SEED="20261")
-            subprocess.run(["bash", "-c", plan], cwd=root, env=env, check=True)
+            subprocess.run(["bash", "-c", scripts["select"]], cwd=root, env=env, check=True)
+            selected = dict(line.split("=", 1) for line in out.read_text().splitlines())
+            env.update(TARGET=selected["target"], SUITE=selected["suite"])
+            subprocess.run(["bash", "-c", scripts["plan"]], cwd=root, env=env, check=True)
             data = dict(line.split("=", 1) for line in out.read_text().splitlines())
             return data["build"], json.loads(data["matrix"])["include"]
+
+    def test_schedule_includes_both_servers_and_all_kinds_of_examples(self):
+        build, jobs = self.matrix("ordinary", event="schedule")
+        self.assertEqual(build, "true")
+        for target in ("gitlab", "gitcrab"):
+            profiles = {job["profile"] for job in jobs if job["target"] == target}
+            self.assertTrue({"ordinary", "pending", "migrations", "repository_storage", "blocked"} <= profiles)
+        self.assertFalse(any(job["prepare"] for job in jobs if job["profile"] == "blocked"))
 
     def test_storage_skips_only_the_unavailable_candidate(self):
         build, jobs = self.matrix("repository_storage")
         self.assertEqual(build, "false")
         self.assertEqual({job["target"] for job in jobs}, {"gitlab", "gitcrab"})
-        self.assertEqual({job["target"] for job in jobs if job["prepare"]}, {"gitlab"})
+        active = [(job["target"], job["profile"]) for job in jobs if job["prepare"]]
+        self.assertEqual(active, [("gitlab", "repository_storage")])
+        self.assertEqual(self.jobs["build"]["if"], "needs.plan.outputs.build == 'true'")
+        prepare = next(step for step in self.jobs["shards"]["steps"] if step.get("id") == "prepare")
+        self.assertEqual(prepare["if"], "matrix.prepare")
 
     def test_orchestrated_pairs_services_and_runs_migrations(self):
         build, jobs = self.matrix("orchestrated")
@@ -108,14 +125,14 @@ class Workflow(unittest.TestCase):
                        "tests/compat/test_qa_report.py", "deploy/test-ce-profiles.py"):
             self.assertTrue(any(script in check for check in checks), script)
 
-    def test_gems_cache_has_one_writer_and_isolates_the_trial_branch(self):
+    def test_gems_cache_has_one_writer_on_main(self):
         steps = self.jobs["shards"]["steps"]
         restore = next(s for s in steps if s.get("id") == "gems")
         save, = [s for s in steps if s.get("uses", "").startswith("actions/cache/save@")]
-        self.assertIn("refs/heads/cleanup/gitlab-e2e", restore["with"]["key"])
+        self.assertNotIn("github.ref", restore["with"]["key"])
         self.assertEqual(save["with"]["key"], "${{ steps.gems.outputs.cache-primary-key }}")
         self.assertEqual(restore["with"]["path"], save["with"]["path"])
-        for guard in ("github.event_name == 'push'", "github.ref == 'refs/heads/cleanup/gitlab-e2e'",
+        for guard in ("github.event_name != 'pull_request'", "github.ref == 'refs/heads/main'",
                       "matrix.shard == 1", "matrix.target == 'gitcrab'", "steps.gems.outputs.cache-hit != 'true'"):
             self.assertIn(guard, save["if"])
 
