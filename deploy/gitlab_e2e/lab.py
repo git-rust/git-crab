@@ -181,6 +181,9 @@ def lab(root: Path, target: str, profile: str, browser: str, *, services=()):
         host = {key: os.environ[key] for key in keys if key in os.environ}
         host["DOCKER_HOST"] = "unix:///var/run/docker.sock"
         with native.isolated(env | host), ExitStack() as stack:
+            # tempfile caches its first TMPDIR lookup across attempts, even after the lab is removed.
+            stack.callback(setattr, tempfile, "tempdir", tempfile.tempdir)
+            tempfile.tempdir = directory
             env.update(ce_lab.qa_browser(root))
             config = stack.enter_context(integrations.services(work, target, profile))
             network = config["ce_network"]

@@ -46,6 +46,7 @@ class Lab(unittest.TestCase):
             "QA_PEER_PASSWORD": "peer-password", "QA_PEER_TOKEN": "peer-token",
             "QA_TOKEN": "bootstrap-token",
         }
+        self.real_disposable = lab.ce_lab.disposable
         self.ce = self.mock(lab.ce_lab, "disposable", return_value=nullcontext((self.private, "target")))
         self.cluster = self.mock(lab.native.smoke, "cluster", return_value=nullcontext("fresh-db"))
         self.app = self.mock(lab.native.smoke, "application", return_value=nullcontext(ORIGIN))
@@ -113,6 +114,33 @@ class Lab(unittest.TestCase):
         self.assertEqual(sum(call.args[1] == "grant-instance-admin" for call in self.command.call_args_list), 2)
         self.runner.assert_not_called()
         self.ce.assert_not_called()
+
+    def test_ce_retry_uses_the_new_lab_tempdir(self):
+        self.ce.side_effect = self.real_disposable
+        self.mock(lab.ce_lab, "empty", return_value=True)
+        relay = self.mock(lab.ce_lab, "Lab")
+        relay.return_value.__enter__.return_value.server_address = ("127.0.0.1", 12345)
+        private = {k: v for k, v in self.private.items() if k != "FORGE_TEST_CE_URL"}
+        setup = self.mock(lab.ce_lab, "setup", return_value=(private, "target"))
+        config = {"services": {"gitlab": {"image": lab.ce_lab.PIN, "volumes": [{"type": "volume"}],
+                                          "environment": {"GITLAB_OMNIBUS_CONFIG": ""}}}}
+        self.command.side_effect = [json.dumps(config), "", ""] * 2
+        with patch.object(tempfile, "tempdir", None):
+            for _ in range(2):
+                with lab.lab(self.root, "gitlab", "webhooks", "chrome") as (_, env):
+                    overlay = Path(setup.call_args.args[0][-1])
+                    self.assertTrue(overlay.is_file())
+                    self.assertEqual(overlay.parent.parent, Path(env["TMPDIR"]))
+                self.assertFalse(overlay.parent.parent.exists())
+            self.assertIsNone(tempfile.tempdir)
+
+    def test_lab_restores_the_host_tempdir_after_failure(self):
+        with patch.object(tempfile, "tempdir", str(self.root)):
+            with self.assertRaisesRegex(RuntimeError, "interrupted"), \
+                    lab.lab(self.root, "gitcrab", "ordinary", "chrome") as (_, env):
+                self.assertEqual(tempfile.gettempdir(), env["TMPDIR"])
+                raise RuntimeError("interrupted")
+            self.assertEqual(tempfile.tempdir, str(self.root))
 
     def test_gitlab_no_host_db_and_explicit_runner(self):
         self.config.update(ce_network="internal-test", ce_config="smtp", qa_env={"QA_SERVICE": "local"})
