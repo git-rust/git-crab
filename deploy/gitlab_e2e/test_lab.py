@@ -135,11 +135,13 @@ class Lab(unittest.TestCase):
             self.assertIsNone(tempfile.tempdir)
 
     def test_lab_restores_the_host_tempdir_after_failure(self):
-        with patch.object(tempfile, "tempdir", str(self.root)):
-            with self.assertRaisesRegex(RuntimeError, "interrupted"), \
-                    lab.lab(self.root, "gitcrab", "ordinary", "chrome") as (_, env):
+        def interrupted_attempt():
+            with lab.lab(self.root, "gitcrab", "ordinary", "chrome") as (_, env):
                 self.assertEqual(tempfile.gettempdir(), env["TMPDIR"])
                 raise RuntimeError("interrupted")
+
+        with patch.object(tempfile, "tempdir", str(self.root)):
+            self.assertRaisesRegex(RuntimeError, "^interrupted$", interrupted_attempt)
             self.assertEqual(tempfile.tempdir, str(self.root))
 
     def test_gitlab_no_host_db_and_explicit_runner(self):
