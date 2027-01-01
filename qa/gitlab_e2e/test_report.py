@@ -37,19 +37,119 @@ class Report(unittest.TestCase):
     def shard(self, name, records, **change):
         file = self.inputs / name / "result-1.json"
         file.parent.mkdir()
-        file.write_text(json.dumps(dict(target="gitcrab", browser="chrome", seed=20261,
+        file.write_text(json.dumps(dict(target="gitcrab", browser="chrome", seed=20261, shard=1,
                                         attempt=1, run=CI_RUN, records=records) | change))
         return file
 
     def render(self, code, selected=IDS, targets=("gitcrab",), retry=False, **options):
         self.out = self.root / f"report-{len(list(self.root.iterdir()))}"
+        options.setdefault("shard_by_id", dict.fromkeys(set(selected).intersection(IDS), 1))
         self.assertEqual(report(self.catalog, selected, list(targets), self.inputs, self.out,
                                 seed=20261, browser="chrome", retry_failed=retry, **options), code)
         self.assertEqual({p.name for p in self.out.iterdir()},
                          {"report.md", "summary.md", "report.json", "report.html", "junit.xml"})
         data = json.loads((self.out / "report.json").read_bytes())
+        self.assertEqual(data["exit"], code)
         self.assertEqual([r["id"] for r in data["cases"]], IDS)
         return data
+
+    def test_missing_shard_does_not_count_as_the_first_partition(self):
+        path = self.shard("old", [result(IDS[0])])
+        receipt = json.loads(path.read_bytes())
+        del receipt["shard"]
+        path.write_text(json.dumps(receipt))
+        data = self.render(2, IDS[:1])
+        first = data["cases"][0]["gitcrab"][0]
+        self.assertEqual(first["status"], "not_run")
+        self.assertNotIn("shard", first)
+        self.assertEqual(data["problems"]["invalid_shard"], 1)
+
+    def test_receipt_requires_a_positive_integer_shard(self):
+        a, b = IDS[:2]
+        self.shard("valid", [result(b)], shard=2)
+        for i, number in enumerate((True, False, 1.0, "1", 0, -1, None, [], {})):
+            with self.subTest(shard=number):
+                path = self.shard(str(i), [result(a)], shard=number)
+                data = self.render(2, IDS[:2], shard_by_id={a: 1, b: 2})
+                self.assertEqual(data["problems"]["invalid_shard"], 1)
+                self.assertEqual(data["cases"][0]["gitcrab"][0]["status"], "not_run")
+                self.assertNotIn("shard", data["cases"][0]["gitcrab"][0])
+                self.assertEqual(data["cases"][1]["gitcrab"], [result(b, shard=2)])
+                path.unlink()
+
+    def test_shard_plan_must_cover_exactly_the_selected_ids(self):
+        a, b = IDS[:2]
+        self.shard("valid", [result(a)])
+        out = self.root / "bad"
+        for plan in ({}, {a: 1, b: 2}, {b: 1}, {a: True}, {a: 1.0}, {a: 0}, {a: -1}):
+            with self.subTest(plan=plan):
+                self.assertEqual(report(self.catalog, [a], ["gitcrab"], self.inputs, out,
+                                        seed=20261, browser="chrome", shard_by_id=plan), 2)
+                self.assertFalse(out.exists())
+
+    def test_exchanged_ids_are_rejected_without_discarding_their_neighbors(self):
+        a, b, c, d = IDS[:4]
+        self.shard("one", [result(b), result(c)])
+        self.shard("two", [result(a), result(d)], shard=2)
+        data = self.render(2, IDS[:4], shard_by_id={a: 1, b: 2, c: 1, d: 2})
+        self.assertEqual(data["problems"]["shard_mismatch"], 2)
+        self.assertEqual(data["totals"]["gitcrab"]["first"]["started"], 2)
+        for row in data["cases"][:2]:
+            self.assertEqual(row["gitcrab"][0]["status"], "not_run")
+            self.assertNotIn("shard", row["gitcrab"][0])
+        self.assertEqual(data["cases"][2]["gitcrab"], [result(c, shard=1)])
+        self.assertEqual(data["cases"][3]["gitcrab"], [result(d, shard=2)])
+
+    def test_retry_must_come_from_the_original_shard(self):
+        a, b = IDS[:2]
+        self.shard("one", [result(a, "failed")])
+        self.shard("two", [result(b, "failed")], shard=2)
+        self.shard("retry", [result(a), result(b)], shard=2, attempt=2)
+        data = self.render(2, IDS[:2], retry=True, shard_by_id={a: 1, b: 2})
+        self.assertEqual(data["problems"]["shard_mismatch"], 1)
+        first, retry = data["cases"][0]["gitcrab"]
+        self.assertEqual(first, result(a, "failed", shard=1))
+        self.assertEqual(retry["status"], "not_run")
+        self.assertNotIn("shard", retry)
+        self.assertEqual(data["cases"][0]["flaky"], [])
+        self.assertEqual(data["cases"][1]["gitcrab"], [result(b, "failed", shard=2), result(b, shard=2)])
+        self.assertEqual(data["cases"][1]["flaky"], ["gitcrab"])
+        self.assertEqual(data["flaky"], 1)
+
+    def test_duplicate_shard_discards_both_files_even_for_disjoint_ids(self):
+        a, b, c = IDS[:3]
+        self.shard("other", [result(c)], shard=2)
+        self.shard("ce", [result(a), result(b)], target="gitlab")
+        self.shard("ce-other", [result(c)], shard=2, target="gitlab")
+        for i, (first, last) in enumerate(((a, b), (b, a))):
+            with self.subTest(first=first):
+                left = self.shard(f"first-{i}", [result(first)])
+                right = self.shard(f"last-{i}", [result(last)])
+                data = self.render(2, IDS[:3], ("gitlab", "gitcrab"), shard_by_id={a: 1, b: 1, c: 2})
+                self.assertEqual(data["problems"]["duplicate_shard"], 1)
+                self.assertEqual(data["totals"]["gitlab"]["first"]["started"], 3)
+                self.assertEqual(data["totals"]["gitcrab"]["first"]["started"], 1)
+                self.assertEqual(data["comparisons"], {"infrastructure": 2, "both_passed": 1})
+                for row in data["cases"][:2]:
+                    self.assertNotIn("shard", row["gitcrab"][0])
+                left.unlink()
+                right.unlink()
+
+    def test_duplicate_retry_preserves_first_attempt_and_other_retries(self):
+        a, b = IDS[:2]
+        self.shard("first", [result(a, "failed")])
+        self.shard("second", [result(b, "failed")], shard=2)
+        self.shard("retry-a", [result(a)], attempt=2)
+        self.shard("retry-a-again", [result(a, "failed")], attempt=2)
+        self.shard("retry-b", [result(b)], shard=2, attempt=2)
+        data = self.render(2, IDS[:2], retry=True, shard_by_id={a: 1, b: 2})
+        self.assertEqual(data["problems"]["duplicate_shard"], 1)
+        self.assertEqual(data["problems"]["duplicate_record"], 1)
+        self.assertEqual(data["cases"][0]["gitcrab"][0], result(a, "failed", shard=1))
+        self.assertEqual(data["cases"][0]["gitcrab"][1]["status"], "not_run")
+        self.assertNotIn("shard", data["cases"][0]["gitcrab"][1])
+        self.assertEqual(data["cases"][1]["gitcrab"], [result(b, "failed", shard=2), result(b, shard=2)])
+        self.assertEqual(data["flaky"], 1)
 
     def test_replay_requires_a_single_run_and_reference(self):
         self.shard("a", [result(IDS[0])], run=CI_RUN)
@@ -125,8 +225,8 @@ class Report(unittest.TestCase):
 
     def test_all_368_and_escaped_output(self):
         self.shard("one", [result(k) for k in IDS[::2]])
-        self.shard("two", [result(k) for k in IDS[1::2]])
-        data = self.render(0)
+        self.shard("two", [result(k) for k in IDS[1::2]], shard=2)
+        data = self.render(0, shard_by_id={key: 1 + i % 2 for i, key in enumerate(IDS)})
         first = data["totals"]["gitcrab"]["first"]
         self.assertEqual((first["started"], first["statuses"]["passed"], first["seconds"]), (368, 368, 46))
         self.assertEqual(len(ET.parse(self.out / "junit.xml").findall(".//testcase")), 368)
@@ -202,7 +302,8 @@ class Report(unittest.TestCase):
     def test_invalid_record_never_reaches_artifacts(self):
         for override in (dict(started=1), dict(started=False), dict(duration=-1), dict(duration=float("nan")),
                          dict(stage="sensitive"), dict(reason="sensitive"), dict(exception="sensitive"),
-                         dict(id=IDS[1]), dict(reason="upstream_skip"), dict(status="failed", reason="upstream_skip"),
+                         dict(id=IDS[1]), dict(shard=1), dict(reason="upstream_skip"),
+                         dict(status="failed", reason="upstream_skip"),
                          dict(status="pending", reason="assertion"), dict(status="failed", reason="missing_result")):
             with self.subTest(override=override), self.assertRaises(ValueError):
                 validate_record(result(IDS[0], **override), self.catalog[0])
@@ -265,7 +366,7 @@ class Report(unittest.TestCase):
         self.assertEqual(data["problems"], {"cleanup_failed": 2, "teardown_timeout": 1})
         self.assertEqual(data["cases"][0]["comparison"], "both_passed")
         self.assertEqual(data["cases"][1]["comparison"], "gitcrab_failed")
-        self.assertEqual(data["cases"][1]["gitcrab"], [result(b, "failed"), result(b)])
+        self.assertEqual(data["cases"][1]["gitcrab"], [result(b, "failed", shard=1), result(b, shard=1)])
         self.assertEqual(data["flaky"], 1)
         self.assertIn("cleanup_failed · 2", (self.out / "summary.md").read_text())
 
@@ -280,7 +381,7 @@ class Report(unittest.TestCase):
         self.shard("ok", [result(IDS[0])], problems=[code])
         data = self.render(2, IDS[:1])
         self.assertEqual(data["problems"], {code: 1})
-        self.assertEqual(data["cases"][0]["gitcrab"], [result(IDS[0])])
+        self.assertEqual(data["cases"][0]["gitcrab"], [result(IDS[0], shard=1)])
         for status in ("failed", "setup_error"):
             with self.subTest(status=status), self.assertRaises(ValueError):
                 validate_record(result(IDS[0], status, reason=code), self.catalog[0])
@@ -302,7 +403,7 @@ class Report(unittest.TestCase):
         self.shard("ce", [result(IDS[0])], target="gitlab")
         data = self.render(2, IDS[:1], ("gitlab", "gitcrab"))
         self.assertEqual(data["comparisons"], {"infrastructure": 1})
-        self.assertEqual(data["cases"][0]["gitcrab"], [error])
+        self.assertEqual(data["cases"][0]["gitcrab"], [error | {"shard": 1}])
         self.assertNotIn("<ol>", (self.out / "report.html").read_text())
         for override in ({"status": "failed"}, {"stage": "rspec"}):
             with self.assertRaises(ValueError):
@@ -318,8 +419,8 @@ class Report(unittest.TestCase):
         data = self.render(2, [key], ("gitlab", "gitcrab"))
         self.assertEqual(data["problems"], {})
         self.assertEqual(data["comparisons"], {"infrastructure": 1})
-        self.assertEqual(data["cases"][0]["gitcrab"], [blocker])
-        self.assertEqual(data["cases"][0]["gitlab"], [result(key)])
+        self.assertEqual(data["cases"][0]["gitcrab"], [blocker | {"shard": 1}])
+        self.assertEqual(data["cases"][0]["gitlab"], [result(key, shard=1)])
         for target, row, record in (("gitlab", case, blocker), ("gitcrab", case, result(key)),
                                     ("gitcrab", case | {"profile": "ordinary"}, blocker),
                                     ("gitcrab", case | {"reason": "Requires Praefect"}, blocker)):
@@ -331,10 +432,10 @@ class Report(unittest.TestCase):
             self.render(2, selected)
         self.catalog[1] = self.catalog[0]
         self.assertEqual(report(self.catalog, IDS, ["gitcrab"], self.inputs, self.root / "bad",
-                                seed=20261, browser="chrome"), 2)
+                                seed=20261, browser="chrome", shard_by_id=dict.fromkeys(IDS, 1)), 2)
         self.catalog[1] = {}
         self.assertEqual(report(self.catalog, IDS, ["gitcrab"], self.inputs, self.root / "bad",
-                                seed=20261, browser="chrome"), 2)
+                                seed=20261, browser="chrome", shard_by_id=dict.fromkeys(IDS, 1)), 2)
 
 
 if __name__ == "__main__":
