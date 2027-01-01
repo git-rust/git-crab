@@ -527,6 +527,16 @@ fn registry_repository_sidecar_preserves_ids_and_sequence() {
     assert_eq!(new_repository("after-reservation"), "500");
 }
 
+fn expected_expiration_policy(project: &Value) -> serde_json::Result<Value> {
+    let created: chrono::DateTime<chrono::Utc> =
+        serde_json::from_value(project["created_at"].clone())?;
+    Ok(json!({
+        "enabled": false, "cadence": "1d", "keep_n": 10, "older_than": "90d",
+        "name_regex": ".*", "name_regex_keep": null,
+        "next_run_at": created + chrono::TimeDelta::days(1),
+    }))
+}
+
 #[test]
 #[ignore = "requires local PostgreSQL executables and curl"]
 fn project_registry_fields_follow_viewer_access_without_a_signer() -> std::io::Result<()> {
@@ -551,11 +561,6 @@ fn project_registry_fields_follow_viewer_access_without_a_signer() -> std::io::R
         ("disabled", "public", false),
         ("private", "public", true),
     ] {
-        let check = |project: &Value, available: bool| {
-            assert_eq!(project["container_registry_access_level"], level);
-            assert_eq!(project["container_registry_enabled"], available);
-            assert!(project.get("container_expiration_policy").is_none());
-        };
         let project = api(
             &base,
             "/api/v4/projects",
@@ -568,11 +573,18 @@ fn project_registry_fields_follow_viewer_access_without_a_signer() -> std::io::R
             })),
             201,
         );
+        let default_policy = expected_expiration_policy(&project)?;
+        let check = |row: &Value, available: bool| {
+            assert_eq!(row["container_registry_access_level"], level);
+            assert_eq!(row["container_registry_enabled"], available);
+            assert_eq!(row["container_expiration_policy"], default_policy);
+        };
         check(&project, enabled);
         let check_brief = |row: &Value| {
             assert_eq!(row["id"], project["id"]);
             assert!(row.get("container_registry_access_level").is_none());
             assert!(row.get("container_registry_enabled").is_none());
+            assert!(row.get("container_expiration_policy").is_none());
         };
         let path = format!("/api/v4/projects/{}", project["id"]);
         for (username, access) in [("reporter", 20), ("guest", 10)] {
@@ -586,7 +598,9 @@ fn project_registry_fields_follow_viewer_access_without_a_signer() -> std::io::R
             );
         }
         let get = |user| api(&base, &path, user, "GET", None, 200);
-        check(&get(&owner), enabled);
+        for _ in 0..2 {
+            check(&get(&owner), enabled);
+        }
         check(&get(&reporter), enabled);
         if visibility == "private" {
             api(&base, &path, &outsider, "GET", None, 404);
@@ -612,8 +626,8 @@ fn project_registry_fields_follow_viewer_access_without_a_signer() -> std::io::R
 
 #[test]
 #[ignore = "requires local PostgreSQL executables and curl"]
-fn disabled_container_expiration_policy_import_is_read_only() {
-    let root = tempfile::tempdir().unwrap();
+fn disabled_container_expiration_policy_import_is_read_only() -> std::io::Result<()> {
+    let root = tempfile::tempdir()?;
     let postgres = Postgres::start(root.path());
     let credential = |user: &str| {
         let token =
@@ -719,18 +733,14 @@ fn disabled_container_expiration_policy_import_is_read_only() {
 
     export(42, &policy);
     details(42, &policy);
-    assert!(
-        api(&private_path, &["--header", &owner], 200)
-            .get("container_expiration_policy")
-            .is_none()
-    );
+    let default_policy = expected_expiration_policy(&private)?;
+    let current = || api(&private_path, &["--header", &owner], 200);
+    assert_eq!(private["container_expiration_policy"], default_policy);
+    assert_eq!(current()["container_expiration_policy"], default_policy);
     check_import("private-demo", &["--dry-run"], "retained_disabled");
-    assert!(
-        api(&private_path, &["--header", &owner], 200)
-            .get("container_expiration_policy")
-            .is_none()
-    );
+    assert_eq!(current()["container_expiration_policy"], default_policy);
     check_import("private-demo", &[], "retained_disabled");
+    assert_eq!(current()["container_expiration_policy"], policy);
     check_import("private-demo", &[], "matched");
     check_import("public-demo", &[], "retained_disabled");
     assert_eq!(
@@ -796,8 +806,6 @@ fn disabled_container_expiration_policy_import_is_read_only() {
     export(43, &policy);
     details(42, &policy);
     assert!(!import("private-demo", &[]).status.success());
-    assert_eq!(
-        api(&private_path, &["--header", &owner], 200)["container_expiration_policy"],
-        policy
-    );
+    assert_eq!(current()["container_expiration_policy"], policy);
+    Ok(())
 }
