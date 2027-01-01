@@ -67,6 +67,7 @@ struct Meta {
     pipeline_variable_role: crate::ci::OverrideRole,
     ci_allow_fork_pipelines_to_run_in_parent_project: bool,
     skip_branch_pipelines_for_mrs: bool,
+    group_runners_enabled: bool,
     ci_forward_deployment_enabled: bool,
     ci_forward_deployment_rollback_allowed: bool,
     build_timeout: Option<i32>,
@@ -283,7 +284,7 @@ pub(super) async fn page(
         (SELECT count(*) FROM project_forks f JOIN forge_readable_projects($2) child ON child.id=f.project_id
          WHERE f.parent_id=p.id) AS forks_count,
         p.container_registry_access_level,p.ci_allow_fork_pipelines_to_run_in_parent_project,
-        p.skip_branch_pipelines_for_mrs,
+        p.skip_branch_pipelines_for_mrs,p.group_runners_enabled,
         p.ci_forward_deployment_enabled,p.ci_forward_deployment_rollback_allowed,
         p.keep_latest_artifact AND (SELECT keep_latest_artifact FROM ci_artifact_settings WHERE singleton) AS keep_latest_artifact,
         coalesce(reg.settings || jsonb_build_object('next_run_at',reg.next_run_at), receipt.container_expiration_policy) AS container_expiration_policy
@@ -458,6 +459,7 @@ pub(super) async fn page(
             row["ci_allow_fork_pipelines_to_run_in_parent_project"] =
                 json!(meta.ci_allow_fork_pipelines_to_run_in_parent_project);
             row["ci_skip_branch_pipelines_for_mrs"] = json!(meta.skip_branch_pipelines_for_mrs);
+            row["group_runners_enabled"] = json!(meta.group_runners_enabled);
             row["ci_forward_deployment_enabled"] = json!(meta.ci_forward_deployment_enabled);
             row["ci_forward_deployment_rollback_allowed"] =
                 json!(meta.ci_forward_deployment_rollback_allowed);
