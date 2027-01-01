@@ -577,10 +577,11 @@ async fn group_membership_dates_preserve_local_access_and_compare_receipts_on_re
     let db = Postgres::start(root.path());
     let mut conn = PgConnection::connect(db.dsn.as_str()).await.unwrap();
     let mut older = gitcrab_schema::migrator();
-    older.migrations.to_mut().retain(|m| m.version < 366);
+    older.migrations.to_mut().retain(|m| m.version < 403);
     older.run(&mut conn).await.unwrap();
     sqlx::raw_sql(
-        "INSERT INTO accounts(username,token_digest) SELECT name,sha256(name::bytea)
+        "INSERT INTO accounts(username,token_digest,projects_limit,can_create_group)
+            SELECT name,sha256(name::bytea),10,true
             FROM (VALUES ('owner'),('kept'),('renewed'),('fresh')) AS u(name);
          INSERT INTO namespaces(kind,path,name) VALUES ('group','old-team','old-team');
          INSERT INTO gitlab_member_imports(namespace_id,source_container,source_member,source_user,username,access_level)
@@ -704,10 +705,11 @@ async fn project_membership_dates_survive_upgrade_and_require_the_same_source_on
     let db = Postgres::start(root.path());
     let mut conn = PgConnection::connect(db.dsn.as_str()).await.unwrap();
     let mut older = gitcrab_schema::migrator();
-    older.migrations.to_mut().retain(|m| m.version < 365);
+    older.migrations.to_mut().retain(|m| m.version < 403);
     older.run(&mut conn).await.unwrap();
     sqlx::raw_sql(
-        "INSERT INTO accounts(username,token_digest) SELECT name,sha256(name::bytea)
+        "INSERT INTO accounts(username,token_digest,projects_limit,can_create_group)
+            SELECT name,sha256(name::bytea),10,true
             FROM (VALUES ('owner'),('legacy'),('renewed'),('fresh')) AS u(name);
          INSERT INTO projects(id,name,owner,ready) VALUES(gen_random_uuid(),'fixture','owner',true);
          INSERT INTO members(project_id,username,role,created_at)

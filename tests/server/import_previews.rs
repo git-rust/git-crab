@@ -184,8 +184,8 @@ fn incompatible_project_schema_is_untouched() {
 
 #[tokio::test]
 #[ignore = "requires local PostgreSQL executables"]
-async fn read_only_commands_never_create_or_upgrade_a_schema() {
-    let root = tempfile::tempdir().unwrap();
+async fn read_only_commands_never_create_or_upgrade_a_schema() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
     let db = Postgres::start(root.path());
     let commands = read_only_commands(root.path());
     let refuse_all = |reason: &str| {
@@ -204,36 +204,39 @@ async fn read_only_commands_never_create_or_upgrade_a_schema() {
         "0"
     );
 
-    let mut older = gitcrab_schema::migrator();
-    let total = older.migrations.len();
-    older.migrations = older.migrations[..total - 3].to_vec().into();
-    let mut connection = PgConnection::connect(db.dsn.as_str()).await.unwrap();
-    older.run(&mut connection).await.unwrap();
-    connection.close().await.unwrap();
-    refuse_all("missing 3 migrations");
+    let schema = gitcrab_schema::migrator();
+    let pending = schema
+        .iter()
+        .filter(|m| m.migration_type.is_up_migration() && m.version > 402)
+        .count();
+    history::apply_through(&db, 402).await?;
+    refuse_all(&format!("missing {pending} migrations"));
 
     // An ordinary write still upgrades the schema.
     checked(db.forge().args(["create-user", "alice"]));
     assert_eq!(
         sql(&db, "SELECT count(*) FROM _sqlx_migrations WHERE success"),
-        total.to_string()
+        schema
+            .iter()
+            .filter(|m| m.migration_type.is_up_migration())
+            .count()
+            .to_string()
     );
 
     // A read-only command waits for nobody and still respects an offline operation.
-    let mut maintenance = PgConnection::connect(db.dsn.as_str()).await.unwrap();
+    let mut maintenance = PgConnection::connect(db.dsn.as_str()).await?;
     sqlx::query("SELECT pg_advisory_lock(x'466f726765'::bigint)")
         .execute(&mut maintenance)
-        .await
-        .unwrap();
-    let blocked = db.forge().args(&commands[0]).output().unwrap();
+        .await?;
+    let blocked = db.forge().args(&commands[0]).output()?;
     rejected(&blocked, "database is busy");
-    maintenance.close().await.unwrap();
+    maintenance.close().await?;
 
     sql(
         &db,
-        "UPDATE _sqlx_migrations SET checksum='\\x00' WHERE version=1",
+        "UPDATE _sqlx_migrations SET checksum='\\x00' WHERE version=401",
     );
-    refuse_all("migration 1 on the target database differs");
+    refuse_all("migration 401 on the target database differs");
     sql(
         &db,
         "INSERT INTO _sqlx_migrations(version,description,success,checksum,execution_time)
@@ -245,6 +248,7 @@ async fn read_only_commands_never_create_or_upgrade_a_schema() {
         "UPDATE _sqlx_migrations SET success=false WHERE version=999999",
     );
     refuse_all("migration 999999 failed");
+    Ok(())
 }
 
 struct Fixture {

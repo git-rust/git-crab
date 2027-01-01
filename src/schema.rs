@@ -2,7 +2,7 @@
 
 use anyhow::{Context, Result, bail, ensure};
 use gitcrab_schema::{Migrate, Migrator};
-use sqlx::{PgConnection, PgPool};
+use sqlx::{Connection, PgConnection, PgPool};
 use sqlx_core::migrate::{MigrateError, Migration};
 use std::collections::BTreeMap;
 
@@ -25,27 +25,45 @@ pub(crate) async fn prepare(db: &PgPool, access: Access) -> Result<()> {
             let mut conn = db.acquire().await?;
             conn.close_on_drop();
             conn.lock().await?;
-            // SQLx creates its ledger before migration 1 can reject CE's projects table.
+            // SQLx applies each migration under a savepoint inside this transaction.
+            let mut tx = conn.begin().await?;
+            let ledger = has_public_ledger(&mut tx).await?;
             let bigint_projects: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT FROM pg_catalog.pg_attribute
-                 WHERE attrelid=pg_catalog.to_regclass('projects') AND attname='id'
+                 WHERE attrelid=pg_catalog.to_regclass('public.projects') AND attname='id'
                    AND attnum>0 AND NOT attisdropped AND atttypid='pg_catalog.int8'::regtype)",
             )
-            .fetch_one(&mut *conn)
+            .fetch_one(&mut *tx)
             .await?;
             ensure!(
                 !bigint_projects,
                 "incompatible schema: projects.id is bigint, GitCrab requires UUID"
             );
             let mut pending = up_migrations(MIGRATOR.iter())?;
-            if !has_ledger(&mut conn).await? {
-                conn.ensure_migrations_table().await?;
+            let latest = if ledger {
+                check_applied(&mut tx, &mut pending).await?
+            } else {
+                None
+            };
+            if latest.is_none() {
+                ensure!(
+                    empty_schema(&mut tx).await?,
+                    "incompatible schema: GitCrab baseline requires an empty schema"
+                );
+                if !ledger {
+                    tx.ensure_migrations_table().await?;
+                }
             }
-            // Migrator::run can fill an earlier gap before detecting a later checksum mismatch.
-            check_applied(&mut conn, &mut pending).await?;
+            if let (Some(last), Some(&first)) = (latest, pending.keys().next()) {
+                ensure!(
+                    first > last,
+                    "non-contiguous migration history: missing migration {first} before {last}"
+                );
+            }
             for migration in pending.into_values() {
-                conn.apply(migration).await?;
+                tx.apply(migration).await?;
             }
+            tx.commit().await?;
             conn.unlock().await?;
             Ok(())
         }
@@ -54,10 +72,46 @@ pub(crate) async fn prepare(db: &PgPool, access: Access) -> Result<()> {
     }
 }
 
-async fn has_ledger(conn: &mut PgConnection) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar("SELECT to_regclass('_sqlx_migrations') IS NOT NULL")
-        .fetch_one(conn)
-        .await
+async fn has_public_ledger(conn: &mut PgConnection) -> Result<bool> {
+    // SQLx uses an unqualified ledger name, while the baseline targets public.
+    let (public, same_ledger, exists): (bool, bool, bool) = sqlx::query_as(
+        "SELECT pg_catalog.current_schema() IS NOT DISTINCT FROM 'public',
+                pg_catalog.to_regclass('_sqlx_migrations') IS NOT DISTINCT FROM
+                    pg_catalog.to_regclass('public._sqlx_migrations'),
+                pg_catalog.to_regclass('public._sqlx_migrations') IS NOT NULL",
+    )
+    .fetch_one(conn)
+    .await?;
+    ensure!(
+        public,
+        "incompatible schema: GitCrab requires public as the current schema"
+    );
+    ensure!(
+        same_ledger,
+        "incompatible schema: SQLx migration history must resolve to public"
+    );
+    Ok(exists)
+}
+
+async fn empty_schema(conn: &mut PgConnection) -> Result<bool, sqlx::Error> {
+    // Namespace dependencies include standalone types and routines as well as relations.
+    sqlx::query_scalar(
+        "SELECT NOT EXISTS (
+            SELECT FROM pg_catalog.pg_depend d
+            JOIN pg_catalog.pg_namespace n ON n.oid = d.refobjid
+            WHERE d.refclassid = 'pg_catalog.pg_namespace'::regclass
+              AND n.nspname = 'public'
+              AND d.classid <> 'pg_catalog.pg_extension'::regclass
+              AND (d.classid <> 'pg_catalog.pg_class'::regclass
+                   OR d.objid IS DISTINCT FROM pg_catalog.to_regclass('public._sqlx_migrations'))
+              AND NOT EXISTS (
+                  SELECT FROM pg_catalog.pg_depend e
+                  WHERE e.classid = d.classid AND e.objid = d.objid AND e.deptype = 'e'
+              )
+        )",
+    )
+    .fetch_one(conn)
+    .await
 }
 
 fn up_migrations<'a>(
@@ -77,12 +131,14 @@ fn up_migrations<'a>(
 async fn check_applied(
     conn: &mut PgConnection,
     pending: &mut BTreeMap<i64, &Migration>,
-) -> Result<(), MigrateError> {
+) -> Result<Option<i64>, MigrateError> {
     if let Some(version) = conn.dirty_version().await? {
         return Err(MigrateError::Dirty(version));
     }
     let mut mismatch = None;
-    for applied in conn.list_applied_migrations().await? {
+    let applied = conn.list_applied_migrations().await?;
+    let latest = applied.last().map(|migration| migration.version);
+    for applied in applied {
         let expected = pending
             .remove(&applied.version)
             .ok_or(MigrateError::VersionMissing(applied.version))?;
@@ -93,13 +149,13 @@ async fn check_applied(
     if let Some(version) = mismatch {
         return Err(MigrateError::VersionMismatch(version));
     }
-    Ok(())
+    Ok(latest)
 }
 
 async fn require_current(db: &PgPool) -> Result<()> {
     let mut conn = db.acquire().await?;
     ensure!(
-        has_ledger(&mut conn).await?,
+        has_public_ledger(&mut conn).await?,
         "the target database has no GitCrab schema; this read-only command will not create one. \
          Create the target owner with create-user or restore a backup first"
     );
@@ -107,7 +163,7 @@ async fn require_current(db: &PgPool) -> Result<()> {
         "read the target schema version; a read-only role needs SELECT on _sqlx_migrations";
     let mut pending = up_migrations(MIGRATOR.iter())?;
     let pending = match check_applied(&mut conn, &mut pending).await {
-        Ok(()) => pending.len(),
+        Ok(_) => pending.len(),
         Err(MigrateError::Dirty(version)) => bail!(
             "migration {version} failed on the target database; repair it before a read-only command"
         ),
@@ -140,12 +196,24 @@ pub(crate) async fn has_column(db: &mut PgConnection, table: &str, column: &str)
 }
 
 #[test]
+fn embedded_up_migrations_start_with_fresh_baseline() {
+    let versions: Vec<_> = MIGRATOR
+        .iter()
+        .filter(|migration| migration.migration_type.is_up_migration())
+        .map(|migration| migration.version)
+        .collect();
+    assert!(versions.starts_with(&[401, 402, 403]));
+    assert!(versions.windows(2).all(|pair| pair[0] < pair[1]));
+}
+
+#[test]
 fn rejects_duplicate_up_migrations() -> Result<()> {
-    up_migrations(MIGRATOR.iter())?;
-    let duplicate = MIGRATOR.iter().filter(|migration| migration.version == 388);
+    let migrations = up_migrations(MIGRATOR.iter())?;
+    let duplicate = migrations.values().next().context("missing up migration")?;
+    let expected = format!("duplicate embedded migration version {}", duplicate.version);
     assert!(
-        up_migrations(MIGRATOR.iter().chain(duplicate))
-            .is_err_and(|error| error.to_string() == "duplicate embedded migration version 388")
+        up_migrations(MIGRATOR.iter().chain([*duplicate]))
+            .is_err_and(|error| error.to_string() == expected)
     );
     Ok(())
 }

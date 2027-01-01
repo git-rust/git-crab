@@ -147,58 +147,54 @@ fn widget_respects_the_project_discussion_policy() {
 
 #[tokio::test]
 #[ignore = "requires local PostgreSQL executables"]
-async fn upgrade_preserves_rest_ids_and_disambiguates_legacy_notes() {
-    use crate::Postgres;
-    use sqlx::{Connection, PgConnection};
-
-    let root = tempfile::tempdir().unwrap();
-    let db = Postgres::start(root.path());
-    let mut conn = PgConnection::connect(db.dsn.as_str()).await.unwrap();
-    let mut older = gitcrab_schema::migrator();
-    older.migrations.to_mut().retain(|m| m.version < 323);
-    older.run(&mut conn).await.unwrap();
+async fn baseline_preserves_rest_ids_and_unique_graphql_note_ids() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let db = crate::Postgres::start(root.path());
+    let mut conn = super::review_history_before_defaults(&db).await?;
+    // A saved REST comment can share an issue's note ID but needs a distinct GraphQL ID.
     sqlx::raw_sql(
-        "INSERT INTO accounts(username,token_digest) VALUES('owner',sha256('owner'::bytea));
-         INSERT INTO projects(id,name,owner,ready) VALUES(gen_random_uuid(),'fixture','owner',true);
-         INSERT INTO issues(project_id,iid,author,title) SELECT id,1,'owner','Issue' FROM projects;
+        "INSERT INTO issues(project_id,iid,author,title) SELECT id,1,'owner','Issue' FROM projects;
          INSERT INTO issue_notes(issue_id,author,body) SELECT id,'owner','Original' FROM issues;
          INSERT INTO reviews(id,project_id,iid,author,title,source_branch,target_branch)
             SELECT gen_random_uuid(),id,1,'owner','Review','topic','main' FROM projects;
          INSERT INTO review_comments(review_id,author,body)
-            SELECT id,'owner','Comment' FROM reviews CROSS JOIN generate_series(1,2);",
+            SELECT id,'owner','Comment' FROM reviews;
+         INSERT INTO review_comments(id,review_id,author,body,legacy_graphql_id)
+            SELECT n.id,r.id,'owner','Saved',nextval('issue_notes_id_seq')
+            FROM issue_notes n CROSS JOIN reviews r;",
     )
     .execute(&mut conn)
-    .await
-    .unwrap();
-    // Restoring source addresses for new imports must not reassign existing links.
+    .await?;
     let links = "SELECT id,discussion_id FROM review_comment_details ORDER BY id";
-    let before: Vec<(i64, String)> = sqlx::query_as(links).fetch_all(&mut conn).await.unwrap();
+    let before: Vec<(i64, String)> = sqlx::query_as(links).fetch_all(&mut conn).await?;
     assert_eq!(before.len(), 2);
-    gitcrab_schema::migrator().run(&mut conn).await.unwrap();
-    let after: Vec<(i64, String)> = sqlx::query_as(links).fetch_all(&mut conn).await.unwrap();
-    assert_eq!(after, before);
-    let ids: Vec<(i64, i64)> =
-        sqlx::query_as("SELECT id,coalesce(legacy_graphql_id,id) FROM review_comments ORDER BY id")
-            .fetch_all(&mut conn)
-            .await
-            .unwrap();
-    assert_eq!(ids, [(1, 3), (2, 2)]);
+    assert_ne!(before[0].1, before[1].1);
+    for _ in 0..2 {
+        gitcrab_schema::migrator().run(&mut conn).await?;
+        let after: Vec<(i64, String)> = sqlx::query_as(links).fetch_all(&mut conn).await?;
+        assert_eq!(after, before);
+        let ids: Vec<(i64, i64)> = sqlx::query_as(
+            "SELECT id,coalesce(legacy_graphql_id,id) FROM review_comments ORDER BY id",
+        )
+        .fetch_all(&mut conn)
+        .await?;
+        assert_eq!(ids, [(1, 3), (2, 2)]);
+    }
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO review_comments(review_id,author,body)
          SELECT id,'owner','New' FROM reviews RETURNING id",
     )
     .fetch_one(&mut conn)
-    .await
-    .unwrap();
+    .await?;
     assert_eq!(id, 4);
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO issue_notes(issue_id,author,body)
          SELECT id,'owner','New' FROM issues RETURNING id",
     )
     .fetch_one(&mut conn)
-    .await
-    .unwrap();
+    .await?;
     assert_eq!(id, 5);
+    Ok(())
 }
 
 const NOTES: &str = include_str!(

@@ -33,10 +33,11 @@ async fn self_color_scheme_captures_the_instance_default_on_creation() {
     let db = Postgres::start(root.path());
     let mut conn = PgConnection::connect(db.dsn.as_str()).await.unwrap();
     let mut older = gitcrab_schema::migrator();
-    older.migrations.to_mut().retain(|m| m.version < 373);
+    older.migrations.to_mut().retain(|m| m.version < 403);
     older.run(&mut conn).await.unwrap();
     sqlx::query(
-        "INSERT INTO accounts(username,token_digest) VALUES ('existing',sha256(gen_random_uuid()::text::bytea))",
+        "INSERT INTO accounts(username,token_digest,projects_limit,can_create_group,color_scheme_id)
+         VALUES ('existing',sha256(gen_random_uuid()::text::bytea),10,true,NULL)",
     )
     .execute(&mut conn)
     .await
