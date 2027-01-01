@@ -17,7 +17,7 @@ The comparison target is [GitLab FOSS CE 19.6.2](upstream.md). A checked box cov
 - [x] **[v0.1.0-alpha.1](https://github.com/git-rust/git-crab/releases/tag/v0.1.0-alpha.1).** Both Linux amd64 and arm64 passed [the image and archive tests](https://github.com/git-rust/git-crab/actions/runs/50696706655). The [test](../qa/test-image.sh) checks readiness, loads the sign-in form, creates a user and project, pushes over HTTP, replaces the containers and reads back the same commit.
 - [x] **Private services.** [Host Compose](../deploy/compose/host.yaml) keeps PostgreSQL off public ports and binds the app to loopback. The app has a 512 MiB limit and PostgreSQL has 320 MiB by default.
 - [ ] **Capacity.** Measure a representative workload on the target hardware. Memory limits alone cannot predict how many concurrent users the host will support.
-- [x] **Upgrade rehearsal.** On [amd64 and arm64](https://github.com/git-rust/git-crab/actions/runs/51145050399), the [packaged rehearsal](operations.md#run-the-packaged-upgrade-rehearsal) upgraded synthetic data from alpha.1 and independently restored the previous version on fresh volumes. Rehearse on an isolated copy of your own data before an upgrade.
+- [x] **Historical upgrade rehearsal.** On [amd64 and arm64](https://github.com/git-rust/git-crab/actions/runs/51145050399), the packaged rehearsal upgraded synthetic data from alpha.1 and independently restored the previous version on fresh volumes. The [401–403 baseline](operations.md#database-requirements) requires a fresh installation. Verify [restart and recovery](operations.md#rehearse-a-packaged-restart-and-recovery) separately.
 
 ## 2. Accounts, groups and access
 

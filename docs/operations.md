@@ -2,6 +2,14 @@
 
 Use [Docker Hub](../deploy/dockerhub.md) for a prebuilt image or [the host deployment guide](../deploy/README.md) for an HTTPS proxy. In the native command examples, replace `gitcrab` with `target/debug/gitcrab` if you [built it locally](../README.md). Keep test installations separate from production data. See [migration from GitLab CE](migration.md) for the import procedure.
 
+## Database requirements
+
+For a new installation, use a fresh PostgreSQL database with `public` as the current, empty schema and a separate repository directory. GitCrab creates the schema objects (401), applies integrity constraints (402) and inserts the initial settings (403).
+
+Databases from before migration 401 have no in-place upgrade path. Keep the original release, database, repositories and [verified backups](#backup-and-restore) together. If startup rejects the schema, check `DATABASE_URL` and the selected volumes. Never clear a database or edit `public._sqlx_migrations` to force startup.
+
+On restart, GitCrab checks the applied versions and checksums. A compatible build preserves that history and applies only pending migrations.
+
 ## Build a local instance
 
 Follow [Build with Compose](../README.md#build-with-compose) from the checkout
@@ -38,6 +46,7 @@ To investigate a password login, match the response's `X-Request-Id` with the `c
 
 ## Keep existing Compose volumes
 
+Reuse volumes only when the build supports the [installed schema](#database-requirements).
 Run Compose from the checkout root. Keep the same project name, environment
 files and database password. Check the original name with `docker compose ls --all`.
 If the directory name changes, pass `-p` with that name on every command.
@@ -58,11 +67,11 @@ Hosts use `host-ssh` or `host-trial` (registration and Git SSH), plus
 `host-assets` for external assets. Keep the host arguments
 `--env-file /etc/gitcrab/host.env --env-file revision.env` and
 [update the installed deployment command](../deploy/README.md#upgrade-an-existing-host)
-before the first upgrade. If you saved the published image configuration as
+before redeploying. If you saved the published image configuration as
 `compose.yaml` in a separate directory, keep that file and project name.
 
 [Back up first](#backup-and-restore). Compare the volume names in
-`docker volume ls` before and after the upgrade. Check an existing project,
+`docker volume ls` before and after the restart. Check an existing project,
 its Git refs and permissions [before resuming writes](#verify-an-upgrade-or-recovery).
 
 ## Monitor availability
@@ -135,7 +144,7 @@ gitcrab verify-backup --source ./backup --git-fsck
 
 Protect snapshots as secrets. They include the database and repositories, plus the SSH host key and CI encryption key when present. Store a protected copy off the host. For an external Container Registry, stop registry writes at the same point, save the registry metadata database and blob storage together, and retain its signing configuration separately.
 
-Restore a trusted snapshot in isolation first. Set `DATABASE_URL` to a new, empty database. Choose a repository directory that does not exist.
+Restore a trusted snapshot in isolation first, using the release that created it. Set `DATABASE_URL` to a new, empty database with `public` as the current schema. Choose a repository directory that does not exist.
 
 ```sh
 gitcrab restore --source ./backup --repos ./restored-repositories
@@ -176,11 +185,13 @@ restore=(docker compose -p forge-fallback -f compose.yaml -f compose.restore.yam
 
 ### Verify an upgrade or recovery
 
-Before upgrading, take a verified offline snapshot and record the release, branch and tag IDs, project IDs and sample permissions. Startup applies database migrations. If the old release cannot use the new schema, restore the pre-upgrade snapshot into separate storage with the old release. Reconcile any writes since the snapshot before switching traffic.
+Before changing builds, check [schema compatibility](#database-requirements), take a verified offline snapshot and record the release, branch and tag IDs, project IDs and sample permissions. If the old release cannot use the new schema, restore the pre-upgrade snapshot into separate storage with the old release. Reconcile any writes since the snapshot before switching traffic.
 
 Check readiness, sign-in, Git refs over HTTPS and SSH, and access for an owner, a reader and an outsider. Verify representative LFS objects, attachments, packages and CI artifacts by digest. For an external registry, test pulling by tag and digest and check that unauthorized clients cannot read private images.
 
-### Run the packaged upgrade rehearsal
+<a id="run-the-packaged-upgrade-rehearsal"></a>
+
+### Rehearse a packaged restart and recovery
 
 Run [the same test as the image workflow](../qa/test-upgrade.sh) on an isolated Linux Docker daemon with Bash, Git, curl, jq, OpenSSL, GNU Coreutils and tar. Use a clean checkout at the candidate commit. The following example tests a local build. For a published candidate, pull its verified index by digest and set `GITCRAB_IMAGE` to that reference instead.
 
@@ -192,12 +203,12 @@ docker build --target native --provenance=false --tag "$GITCRAB_IMAGE" \
 bash qa/test-upgrade.sh
 ```
 
-The test pins [alpha.1](https://github.com/git-rust/git-crab/releases/tag/v0.1.0-alpha.1), PostgreSQL 17 and Distribution by digest. It resolves the candidate to a local image ID before starting any services. Record the printed image IDs, architecture, source revisions, schema versions and measurements with the release. All data is synthetic. The test publishes random loopback ports and removes its own volumes on exit. Keep shell tracing off to protect temporary credentials.
+The test pins PostgreSQL 17 and Distribution by digest. It resolves the candidate to a local image ID before starting any services. Record the printed image IDs, architecture, source revision, schema version and measurements with the release. All data is synthetic. The test publishes random loopback ports and removes its own volumes on exit. Keep shell tracing off to protect temporary credentials.
 
-1. On alpha.1, create a private project, a branch and tag, a masked CI variable, an LFS object, an upload, a generic package and a completed job with a trace and ZIP. Exercise the Runner HTTP endpoints directly. Push an OCI manifest to a separate filesystem registry.
-2. Stop writers, save every applied migration and checksum, run an offline backup and verify it with `verify-backup --git-fsck`. Save the registry files and token issuer separately at the same checkpoint.
-3. Start the candidate on the original volumes, verify the migration history, permissions and contents and make an authenticated write. Require alpha.1 to reject the upgraded schema. If both builds have identical migrations, the test temporarily records a synthetic future migration **only in the disposable database**. Fence the candidate and keep its later write separate for reconciliation.
-4. Restore alpha.1 from the read-only backup on another Docker network with fresh volumes. Exercise a full temporary filesystem, an interrupted restore after file publication, a missing registry archive and a wrong CI key. Resume the matching restore and compare refs, the SSH fingerprint, decrypted value, downloaded bytes and access for an owner, a reporter and an outsider. Fetch the OCI manifest by tag and digest and compare the blob before accepting a new authenticated write.
+1. On a fresh candidate installation, create a private project, a branch and tag, a masked CI variable, an LFS object, an upload, a generic package and a completed job with a trace and ZIP. Exercise the Runner HTTP endpoints directly. Push an OCI manifest to a separate filesystem registry.
+2. Stop writers, check that the history starts with 401–403 and save every applied version and checksum. Run an offline backup and verify it with `verify-backup --git-fsck`. Save the registry files and token issuer separately at the same checkpoint.
+3. Restart the same candidate on its original volumes, verify the migration history, permissions and contents and make an authenticated write. The test temporarily records a synthetic future migration **only in the disposable database** and checks that startup fails without changing the history or losing the write.
+4. Restore the candidate from the read-only backup on another Docker network with fresh volumes. Exercise a full temporary filesystem, an interrupted restore after file publication, a missing registry archive and a wrong CI key. Resume the matching restore and verify the original migration history and absence of the later write. Compare refs, the SSH fingerprint, decrypted value, downloaded bytes and access for an owner, a reporter and an outsider. Fetch the OCI manifest by tag and digest and compare the blob before accepting a new authenticated write.
 
 Backup size includes the database dump, repositories, keys and external archive. Restored size combines PostgreSQL database size and the apparent size of the restored files. Backup time covers snapshot creation. Resume time covers registry extraction and the resumed GitCrab restore. Recovery time starts with the interrupted restore and ends at the first successful authenticated project creation, including failure checks, service startup and verification. These timings describe a small test fixture. Measure your own recovery window on an isolated copy before planning maintenance.
 

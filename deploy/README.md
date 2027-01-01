@@ -1,6 +1,6 @@
 # Deploy GitCrab on a Linux host
 
-Use a dedicated test host and new volumes. GitCrab runs database migrations when the server starts. Check the migration and recovery procedure before using existing data.
+Use a dedicated test host and new volumes. The [401–403 baseline](../docs/operations.md#database-requirements) requires a fresh database with an empty `public` schema and separate repository storage. Keep the old installation and its verified backups intact.
 
 Use a [published image](../docs/releasing.md#rehearse-and-publish) for a tested commit on `main`. The host accepts one full commit ID on standard input. It checks the revision against a fresh clone, pulls the corresponding Docker Hub tag and checks its revision label. It pins the image digest in the release directory. Protect `main` and review changes to the Dockerfile, Compose configuration and deployment code. A change to those files can affect the entire host.
 
@@ -58,18 +58,21 @@ The image includes the [GitLab CE frontend](../docs/ce-assets.md). For an extern
 
 ## Upgrade an existing host
 
-The forced SSH command lives outside the checkout. Older copies look for
-Compose files at the root. Before the first upgrade to this layout, install
-the new command as root from a reviewed checkout on the host. A manual
-first installation also needs this step before staging the release.
+Only redeploy on an existing host if the target build supports its migration
+history. For a database that predates 401, use a separate host for the new
+installation. The deployment command uses `-p gitcrab` to reuse `gitcrab_database`,
+`gitcrab_repositories` and the optional `gitcrab_caddy_data` volume.
+
+The forced SSH command lives outside the checkout. Install it as root from
+a reviewed checkout on the host before staging the first release or replacing
+an older command that expects Compose files at the root.
 
 ```bash
 install -o root -g root -m 0755 deploy/gitcrab-deploy /usr/local/sbin/gitcrab-deploy
 ```
 
 Keep the existing `/etc/gitcrab/host.env`, Caddy profile and SSH or trial
-marker. The installer uses `-p gitcrab` to reuse `gitcrab_database`,
-`gitcrab_repositories` and the optional `gitcrab_caddy_data` volume.
+marker.
 [Verify the backup and project name](../docs/operations.md#keep-existing-compose-volumes)
 before running the [restricted deployment](#restrict-deployment-access).
 

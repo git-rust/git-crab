@@ -55,7 +55,10 @@ and [sign in](http://127.0.0.1:3030/users/sign_in).
 
 ## Reuse an installation
 
-[Back up and keep the original volumes](../docs/operations.md#keep-existing-compose-volumes).
+Check [database compatibility](../docs/operations.md#database-requirements) first.
+To move from a release before migration 401 to the new baseline, start a
+separate Compose project with fresh volumes and keep the old installation intact.
+For a compatible restart, [back up and keep the original volumes](../docs/operations.md#keep-existing-compose-volumes).
 Update the Compose file and `GITCRAB_IMAGE` in the same project. Both
 registries also accept `v<version>` and `sha-<full-commit-id>` tags. Alpha
 publication leaves `latest` at its previous build. Run `docker compose pull`
