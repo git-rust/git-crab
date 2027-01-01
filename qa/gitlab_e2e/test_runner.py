@@ -135,12 +135,25 @@ sys.exit(int(os.environ["EXIT"]))
 
     def test_teardown_problems_preserve_finished_results(self):
         events = [["suite", 20261, 2, False], *completed(A), *completed(B, "failed", "assertion")]
-        for trailer, expected in (([["summary", 2, 1, 1]], ["cleanup_failed"]), ([], ["teardown_timeout"])):
+        for trailer, hang, expected in (
+            ([["summary", 2, 1, 1]], False, ["rspec_outside_examples"]),
+            ([], True, ["teardown_timeout"]),
+            ([["summary", 2, 1, 2]], True, ["rspec_outside_examples", "teardown_timeout"]),
+        ):
             with self.subTest(expected=expected):
                 problems = []
-                rows = self.invoke([A, B], events + trailer, code=1, hang=not trailer, problems=problems)
+                rows = self.invoke([A, B], events + trailer, code=1, hang=hang, problems=problems)
                 self.assertEqual(problems, expected)
                 self.assertEqual([(r["status"], r["reason"]) for r in rows], [("passed", ""), ("failed", "assertion")])
+
+    def test_outside_errors_keep_row_reason_for_incomplete_or_unreported_results(self):
+        for ids, problems in (([A, B], []), ([A], None)):
+            with self.subTest(ids=ids):
+                events = [["suite", 20261, len(ids), False], *completed(A), ["summary", 1, 0, 1]]
+                rows = self.invoke(ids, events, code=1, problems=problems)
+                self.assertFalse(problems)
+                self.assertEqual([(r["status"], r["stage"], r["reason"]) for r in rows],
+                                 [("setup_error", "teardown", "cleanup_failed")] * len(ids))
 
     def test_teardown_timeout_without_separate_reporting_still_fails(self):
         row, = self.invoke([A], [["suite", 20261, 1, False], *completed(A)], hang=True)

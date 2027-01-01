@@ -96,7 +96,7 @@ def collect(inputs, cases, selected, targets, seed, browser, retry_failed, probl
             if "problems" in shard:
                 codes = shard["problems"]
                 if (not isinstance(codes, list) or not codes
-                        or any(code not in ("cleanup_failed", "teardown_timeout") for code in codes)
+                        or any(code not in ("cleanup_failed", "teardown_timeout", "rspec_outside_examples") for code in codes)
                         or len(codes) != len(set(codes))):
                     raise ValueError
         except (ValueError, RecursionError, OSError):

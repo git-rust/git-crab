@@ -288,7 +288,7 @@ def _reconcile(rows, stream, seed, code, *, problems=None, details=None):
         if summary and summary[:2] != (count, failures):
             raise ValueError("conflicting RSpec counts")
         if outside_errors:
-            problems.append("cleanup_failed")
+            problems.append("rspec_outside_examples")
         if code is None:
             problems.append("teardown_timeout")
         return

@@ -154,9 +154,14 @@ For a single job, pass `--mode run`, one target, `--shard`, a prepared
 GitCrab candidate. Use the same selection and runner context as the plan.
 
 Each `result-*.json` contains `run`, `target`, `seed`, `browser`, `attempt` (1 or 2)
-and `records`. A shard that fails during teardown also includes `problems`
-with one or both codes `cleanup_failed` and `teardown_timeout`, each at most
-once. These problems preserve completed results and force exit code 2.
+and `records`. If all examples finish but RSpec reports errors outside them,
+the shard records `rspec_outside_examples` in `problems`. Lab cleanup failures
+add `cleanup_failed` and teardown timeouts add `teardown_timeout`. The codes
+can occur together, each at most once. The shard keeps completed results
+and returns exit code 2 for any of these problems. Older reports used
+`cleanup_failed` for both RSpec errors outside examples and lab cleanup
+failures. Keep that code when replaying those reports.
+
 Each record has `id`, `status`, `started`, `duration` in seconds, `stage`
 and `reason`. Keep raw logs, browser captures, exception text and
 credentials out of artifacts.

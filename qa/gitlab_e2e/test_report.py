@@ -101,15 +101,17 @@ class Report(unittest.TestCase):
         self.assertEqual(data["comparisons"], {"gitcrab_failed": 1})
 
     def test_junit_collection_errors_do_not_create_extra_examples(self):
-        self.shard("ok", [result(IDS[0])], problems=["cleanup_failed", "teardown_timeout"])
-        self.render(2, IDS[:1])
+        problems = ["cleanup_failed", "teardown_timeout", "rspec_outside_examples"]
+        self.shard("ok", [result(IDS[0])], problems=problems)
+        data = self.render(2, IDS[:1])
+        self.assertEqual(data["problems"], dict.fromkeys(problems, 1))
         root = ET.parse(self.out / "junit.xml").getroot()
-        self.assertEqual((root.get("tests"), root.get("errors"), root.get("failures")), ("1", "2", "0"))
+        self.assertEqual((root.get("tests"), root.get("errors"), root.get("failures")), ("1", "3", "0"))
         self.assertEqual(len(root.findall(".//testcase")), 1)
         suite = root.find("./testsuite[@name='collection']")
-        self.assertEqual((suite.get("tests"), suite.get("errors")), ("0", "2"))
-        self.assertIn("cleanup_failed", suite.findtext("system-err"))
-        self.assertIn("teardown_timeout", suite.findtext("system-err"))
+        self.assertEqual((suite.get("tests"), suite.get("errors")), ("0", "3"))
+        for code in problems:
+            self.assertIn(code, suite.findtext("system-err"))
 
     def test_preflight_codes_belong_only_to_setup_errors(self):
         for stage, reason in (("dependencies", "bundle_unavailable"),
@@ -273,8 +275,19 @@ class Report(unittest.TestCase):
         self.assertEqual(data["problems"], {"teardown_timeout": 1})
         self.assertEqual(data["totals"]["gitcrab"]["first"]["statuses"]["passed"], 1)
 
+    def test_rspec_outside_examples_blocks_success_without_changing_records(self):
+        code = "rspec_outside_examples"
+        self.shard("ok", [result(IDS[0])], problems=[code])
+        data = self.render(2, IDS[:1])
+        self.assertEqual(data["problems"], {code: 1})
+        self.assertEqual(data["cases"][0]["gitcrab"], [result(IDS[0])])
+        for status in ("failed", "setup_error"):
+            with self.subTest(status=status), self.assertRaises(ValueError):
+                validate_record(result(IDS[0], status, reason=code), self.catalog[0])
+
     def test_reject_malformed_or_unrecognized_teardown_problems(self):
         for i, codes in enumerate((None, [], "cleanup_failed", {}, [[]], [3], ["cleanup_failed", "cleanup_failed"],
+                                   ["rspec_outside_examples"] * 2, ["rspec_outside_examples", "sensitive"],
                                    ["cleanup_failed", "sensitive"])):
             with self.subTest(codes=codes):
                 path = self.shard(str(i), [result(IDS[0])], problems=codes)
