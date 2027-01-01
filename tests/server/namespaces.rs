@@ -110,8 +110,18 @@ fn private_group_fields_keep_branch_separate_from_membership() -> std::io::Resul
             assert_eq!(group.get("default_branch"), Some(expected));
             assert!(group.get("access_level").is_none());
         };
-        check(&created, &branch);
-        check(&get(&path), &branch);
+        for group in [&created, &get(&path)] {
+            check(group, &branch);
+            for key in ["kind", "pending_deletion", "permanent_deletion_date"] {
+                assert!(group.get(key).is_none(), "unexpected group field {key}");
+            }
+        }
+        let namespace = get(&format!("/api/v4/namespaces/{}", created["id"]));
+        let inherited = "require_two_factor_authentication_from_ancestor";
+        assert!(namespace.get(inherited).is_none());
+        assert_eq!(namespace["kind"], "group");
+        assert_eq!(namespace["pending_deletion"], false);
+        assert_eq!(namespace.get("permanent_deletion_date"), Some(&Value::Null));
         let members = get(&format!("{path}/members"));
         assert_eq!(members[0]["id"], user["id"]);
         assert_eq!(members[0]["access_level"], 50);
@@ -128,7 +138,10 @@ fn private_group_fields_keep_branch_separate_from_membership() -> std::io::Resul
         if !branch.is_null() {
             let detail = put(&owner, json!({"description":"edited"}), 200, &branch);
             assert_eq!(detail["description"], "edited");
-            check(&get("/api/v4/groups?search=configured")[0], &branch);
+            let listed = &get("/api/v4/groups?search=configured")[0];
+            check(listed, &branch);
+            assert!(listed.get("kind").is_none());
+            assert!(listed.get(inherited).is_none());
             put(&reader, json!({"default_branch":"other"}), 404, &branch);
             let limit = json!("я".repeat(255));
             put(&owner, json!({"default_branch":limit}), 200, &limit);
@@ -144,6 +157,35 @@ fn private_group_fields_keep_branch_separate_from_membership() -> std::io::Resul
         put(&owner, json!({"default_branch":""}), 200, &Value::Null);
     }
     Ok(())
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn group_detail_distinguishes_own_and_inherited_two_factor_requirements() {
+    fixture(|base, owner, parent, child| {
+        let get = |path: &str| api(base, path, owner, "GET", None, 200);
+        let own = "require_two_factor_authentication";
+        let inherited = "require_two_factor_authentication_from_ancestor";
+        let set = |path: &str, required: bool| {
+            let body = json!({(own):required});
+            let updated = api(base, path, owner, "PUT", Some(body), 200);
+            assert_eq!(updated[own], required);
+        };
+        let root = format!("/api/v4/groups/{parent}");
+        set(&root, true);
+        assert_eq!(get(&root)[inherited], false);
+        let body = json!({"name":"Leaf","path":"leaf","parent_id":child,"visibility":"private"});
+        let created = api(base, "/api/v4/groups", owner, "POST", Some(body), 201);
+        let leaf = format!("/api/v4/groups/{}", created["id"]);
+        for group in [created, get(&leaf)] {
+            assert_eq!(group[own], false);
+            assert_eq!(group[inherited], true);
+        }
+        set(&root, false);
+        assert_eq!(get(&leaf)[inherited], false);
+        set(&leaf, true);
+        assert_eq!(get(&leaf)[inherited], false);
+    });
 }
 
 #[test]

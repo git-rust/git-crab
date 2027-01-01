@@ -167,6 +167,7 @@ pub(super) struct Namespace {
     pub(super) project_creation_level: String,
     pub(super) subgroup_creation_level: String,
     require_two_factor_authentication: bool,
+    require_two_factor_authentication_from_ancestor: bool,
     two_factor_grace_period: i32,
     lfs_enabled: bool,
     pub(super) request_access_enabled: bool,
@@ -189,28 +190,36 @@ impl Namespace {
     }
 
     fn json(&self, app: &App) -> Value {
-        let mut group = self.base_json(app);
+        let mut group = self.group_json(app);
+        group["require_two_factor_authentication_from_ancestor"] =
+            json!(self.require_two_factor_authentication_from_ancestor);
+        group
+    }
+
+    fn group_json(&self, app: &App) -> Value {
+        let mut group = self.base_json(app, false);
         group["default_branch"] = json!(self.default_branch_name);
         group["shared_runners_setting"] = json!(self.shared_runners_setting());
         group
     }
 
     fn summary_json(&self, app: &App) -> Value {
-        let mut namespace = self.base_json(app);
+        let mut namespace = self.base_json(app, true);
+        namespace["kind"] = json!(self.kind);
         if self.kind == "group" {
             namespace["access_level"] = json!(self.access_level);
         }
         namespace
     }
 
-    fn base_json(&self, app: &App) -> Value {
+    fn base_json(&self, app: &App, namespace: bool) -> Value {
         let url = if self.kind == "user" {
             format!("{}{}", app.origin, self.full_path)
         } else {
             web_url(app, &self.kind, &self.full_path)
         };
         let mut value = json!({"id":self.id,"name":self.name,"path":self.path,"full_path":self.full_path,
-            "kind":self.kind,"parent_id":self.parent_id,"web_url":url});
+            "parent_id":self.parent_id,"web_url":url});
         if self.kind == "group" {
             value["full_name"] = json!(self.full_name);
             value["visibility"] = json!(self.visibility);
@@ -222,8 +231,10 @@ impl Namespace {
             value["description"] = json!(self.description);
             value["marked_for_deletion_on"] =
                 json!(self.deletion_marked_at.map(|t| t.date_naive()));
-            value["pending_deletion"] = json!(self.pending_deletion);
-            value["permanent_deletion_date"] = json!(self.permanent_deletion_date);
+            if namespace || self.pending_deletion {
+                value["pending_deletion"] = json!(self.pending_deletion);
+                value["permanent_deletion_date"] = json!(self.permanent_deletion_date);
+            }
             value["project_creation_level"] = json!(self.project_creation_level);
             value["subgroup_creation_level"] = json!(self.subgroup_creation_level);
             value["require_two_factor_authentication"] =
@@ -239,6 +250,8 @@ impl Namespace {
     }
 }
 const SELECT:&str="SELECT n.id,n.path,n.name,n.full_path,n.kind,n.visibility,forge_group_archived(n.id) AS archived,n.created_at,n.parent_id,coalesce(a.access_level,0) AS access_level,n.project_creation_level,n.subgroup_creation_level,n.require_two_factor_authentication,n.two_factor_grace_period,n.lfs_enabled,n.request_access_enabled,n.allow_mfa_for_subgroups,
+    n.parent_id IS NOT NULL AND EXISTS(SELECT FROM namespaces p WHERE p.id=ANY(n.traversal_ids)
+        AND p.id<>n.id AND p.require_two_factor_authentication) AS require_two_factor_authentication_from_ancestor,
     CASE WHEN n.kind='user' THEN (SELECT u.api_id FROM accounts u WHERE u.username=n.personal_owner) END AS personal_owner_id,
     n.shared_runners_enabled,n.allow_descendants_override_disabled_shared_runners,
     n.description,n.default_branch_name,n.deletion_marked_at,forge_group_pending_deletion(n.id) AS pending_deletion,
@@ -520,7 +533,7 @@ async fn listing(
         rows.iter()
             .map(|n| {
                 if groups {
-                    n.json(app)
+                    n.group_json(app)
                 } else {
                     n.summary_json(app)
                 }

@@ -147,7 +147,7 @@ async fn list(
     let items = rows
         .iter()
         .map(|n| match collection {
-            Collection::Invitations | Collection::Received => n.json(&app),
+            Collection::Invitations | Collection::Received => n.group_json(&app),
             Collection::Ancestors | Collection::Destinations | Collection::ProjectInvitations => {
                 n.summary_json(&app)
             }
