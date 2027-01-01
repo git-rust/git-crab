@@ -223,6 +223,8 @@ The optional online check compares the public issue number and title and rejects
 
 ## Upstream GitLab QA
 
+For isolated runs of the 368-example catalog on GitCrab and CE, see the [GitLab E2E guide](../../deploy/gitlab_e2e/README.md).
+
 Install Ruby, Bundler and the gems in the checkout’s `qa/Gemfile.lock`. Browser suites also need Chromium and a matching ChromeDriver. Run selected upstream RSpec examples through `bin/qa` and check each `report.json` for executed and skipped examples.
 
 ```sh
