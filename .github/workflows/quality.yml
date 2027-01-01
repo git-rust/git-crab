@@ -55,13 +55,14 @@ jobs:
               tests/*.py) rust=true python=true ;;
               ruff.toml) python=true ;;
               scripts/package-ce.py|scripts/ce-*-assets.json|web/ce.zip|tests/fixtures/ce-*/ce-web-routes.tsv) rust=true frontend=true ;;
-              frontend/*) frontend=true ;;
+              tools/frontend/vendor/gitlab/*.graphql) rust=true frontend=true ;;
+              tools/frontend/*) frontend=true ;;
               src/*|interop/*|migrations/*|tests/*|web/*) rust=true ;;
               *) rust=true dependencies=true python=true frontend=true ;;
             esac
             case "$path" in
-              tests/compat/graphql_*.cjs|tests/fixtures/ce-*/ce-graphql-*.json|deploy/ce_profiles.py|\
-              deploy/prepare-ce-graphql.sh|.github/workflows/paired-ce.yml|.github/workflows/quality.yml)
+              tests/compat/graphql_*.cjs|tests/fixtures/ce-*/ce-graphql-*.json|qa/ce_profiles.py|\
+              qa/prepare-ce-graphql.sh|.github/workflows/paired-ce.yml|.github/workflows/quality.yml)
                 frontend=true graphql=true ;;
             esac
           done < "$paths"
@@ -329,7 +330,7 @@ jobs:
           chmod +x "$tool_dir/ruff"
           printf '%s\n' "$tool_dir" >> "$GITHUB_PATH"
       - name: Lint server Python
-        run: ruff check --no-cache tests scripts
+        run: ruff check --no-cache tests scripts qa
       - name: Lint and test the pinned compatibility benchmark
         working-directory: tools/ce/benchmark
         run: |
@@ -337,8 +338,8 @@ jobs:
           python3 -B -m unittest discover -s tools/e8
       - name: Test CE import and CI history offline
         run: |
-          python3 -B deploy/test-ce-import.py
-          python3 -B deploy/test-ce-ci-history.py
+          python3 -B qa/test-ce-import.py
+          python3 -B qa/test-ce-ci-history.py
 
   frontend:
     name: Verify GitLab CE frontend
@@ -351,14 +352,14 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 scripts/package-ce.py
-      - run: node --check frontend/verify_sources.mjs
+      - run: node --check tools/frontend/verify_sources.mjs
 
       - name: Compile the pinned CE browser operations and check their selections
         if: github.event_name == 'pull_request' && needs.changes.outputs.graphql != 'false'
         run: |
           set -euo pipefail
-          bash deploy/prepare-ce-graphql.sh
-          PYTHONPATH=deploy python3 -B - <<'PYTHON'
+          bash qa/prepare-ce-graphql.sh
+          PYTHONPATH=qa python3 -B - <<'PYTHON'
           import os
           from pathlib import Path
           from ce_profiles import graphql_control

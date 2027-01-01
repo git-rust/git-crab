@@ -9,6 +9,8 @@ ROOT = Path(__file__).resolve().parents[1]
 DOCUMENTS = (
     "README.md",
     "README.ru.md",
+    "CHANGELOG.md",
+    "CLEANUP_PLAN.md",
     "CONTRIBUTING.md",
     "CODE_OF_CONDUCT.md",
     "SECURITY.md",
@@ -19,6 +21,16 @@ DOCUMENTS = (
     "CLAUDE.md",
     ".github/copilot-instructions.md",
 )
+GUIDES = {
+    "deploy": "README.md",
+    "docs": "compatibility.md",
+    "interop/gitaly": "README.md",
+    "qa": "native-qa.md",
+    "qa/gitlab_e2e": "README.md",
+    "tests/compat": "README.md",
+    "tests/visual": "README.md",
+    "tools/frontend": "README.md",
+}
 FORMS = ("bug", "compatibility", "feature", "config")
 SKILLS = (
     "antislop",
@@ -85,12 +97,12 @@ def check_skill(name):
 def problems():
     for name in DOCUMENTS:
         yield from check_document(name)
-    for folder in ("deploy", "frontend", "tests/visual"):
+    for folder, entry in GUIDES.items():
         directory = ROOT / folder
-        if directory.resolve() != directory:
+        if not directory.is_dir() or directory.resolve() != directory:
             yield f"{folder}:1: expected a project directory"
             continue
-        for guide in sorted(directory.glob("*.md")):
+        for guide in sorted({directory / entry, *directory.glob("*.md")}):
             yield from check_document(guide.relative_to(ROOT))
     for name in FORMS:
         path = Path(f".github/ISSUE_TEMPLATE/{name}.yml")

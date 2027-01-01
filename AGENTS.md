@@ -15,8 +15,8 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) for commands, [the compatibility checkli
 | CLI, startup, migrations | `src/main.rs`, `migrations/` |
 | API, web and permissions | `src/v4/`, `src/web.rs`, `src/web/`, `src/access.rs`, `src/access/` |
 | Git, SSH and CI | `src/git_http.rs`, `src/ssh.rs`, `src/ci/` |
-| UI and upstream assets | [frontend guide](frontend/README.md), [sources and notices](docs/upstream.md) |
-| Integration and CE comparisons | `tests/server.rs`, `tests/server/`, [compatibility tests](tests/compat/README.md), `interop/` |
+| UI and upstream assets | [frontend guide](tools/frontend/README.md), [sources and notices](docs/upstream.md) |
+| Integration and CE comparisons | `tests/server.rs`, `tests/server/`, [compatibility tests](tests/compat/README.md), [upstream QA](qa/gitlab_e2e/README.md), `interop/` |
 | Packaging and installation | `Dockerfile`, [deployment guide](deploy/README.md), `.github/workflows/` |
 
 ## Change and verify
@@ -34,5 +34,5 @@ Use the [contribution](.agents/skills/gitcrab-contribute/SKILL.md), [Rust](.agen
 ## Audit and anti-slop
 
 - Before finishing, run the applicable CONTRIBUTING and Quality checks (including `./scripts/check-rust` for Rust), plus `cargo clippy --all-targets --locked`, `cargo rapx deslopify`, `cargo rapx audit` and, for Python, `ruff check`. Use the [isolated nightly setup](docs/AUDIT_SETUP.md#routine-checks) for RAPx. For a full report including optional performance analysis, run `./scripts/audit.sh`. Report failures and skips. Cite an exact `file:line` for every finding and omit speculation.
-- For existing comments use `antislop` and `antislop-code` in `after` mode. List numbered findings first and edit only confirmed items. Remove ASCII banners, restatements, change history and excuses. Preserve executable code, meaningful `///` docs and explanations of constraints. For UI work in `frontend/` and `web/`, also use `antislop-ui` and `antislop-human`.
+- For existing comments use `antislop` and `antislop-code` in `after` mode. List numbered findings first and edit only confirmed items. Remove ASCII banners, restatements, change history and excuses. Preserve executable code, meaningful `///` docs and explanations of constraints. For UI work in `tools/frontend/` and `web/`, also use `antislop-ui` and `antislop-human`.
 - Avoid new `.unwrap()`, `todo!()`, `unimplemented!()`, empty stubs, dead code and unnecessary single-implementation traits or wrappers. Prefer typed errors (`thiserror`) in internal modules. Propagate or handle errors explicitly.

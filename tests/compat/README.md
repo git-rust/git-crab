@@ -9,7 +9,7 @@ For clean instances, bidirectional PostgreSQL and Git storage exchange, and a pe
 Run the [isolated CE compatibility workflow](../../.github/workflows/paired-ce.yml)
 manually on `main`. It accepts no address or credentials. Each matrix job starts
 a separate pinned CE 19.6.2 instance on an internal network through the
-[rollback lab](../../deploy/ce_lab.py). The runner reaches it over a private
+[rollback lab](../../qa/ce_lab.py). The runner reaches it over a private
 loopback relay. The job creates its own accounts and projects, disables
 outgoing mail and removes its own Compose resources at the end. Use the job
 summary lines to check the candidate revision, binary digest, actual case
@@ -83,8 +83,8 @@ all project deletions were accepted.
   use dummy values after the last commit. There is no external Runner or
   Asana account. The full catalog stays in the temporary lab.
 
-Run `python3 -B deploy/test-ce-profiles.py` and
-`python3 -B deploy/test-rollback-evidence.py` to check the guards offline.
+Run `python3 -B qa/test-ce-profiles.py` and
+`python3 -B qa/test-rollback-evidence.py` to check the guards offline.
 These checks do not start a lab or provide CE evidence.
 
 ## Compatibility test matrix
@@ -223,7 +223,7 @@ The optional online check compares the public issue number and title and rejects
 
 ## Upstream GitLab QA
 
-For isolated runs of the 368-example catalog on GitCrab and CE, see the [GitLab E2E guide](../../deploy/gitlab_e2e/README.md).
+For isolated runs of the 368-example catalog on GitCrab and CE, see the [GitLab E2E guide](../../qa/gitlab_e2e/README.md).
 
 Install Ruby, Bundler and the gems in the checkout’s `qa/Gemfile.lock`. Browser suites also need Chromium and a matching ChromeDriver. Run selected upstream RSpec examples through `bin/qa` and check each `report.json` for executed and skipped examples.
 
@@ -353,7 +353,7 @@ error can result from a timeout or a missing report even if the command
 exited successfully.
 
 Run `python3 -B tests/compat/test_qa_report.py` and
-`python3 -B deploy/test-ce-native-qa.py` without CE or credentials. These
+`python3 -B qa/test-ce-native-qa.py` without CE or credentials. These
 controls use synthetic results and cannot establish compatibility.
 
 ## GraphQL

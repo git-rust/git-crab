@@ -171,7 +171,7 @@ def main(args):
             failures = root / "failures.jsonl"
             observer = []
             if args.suite in qa_failures.BROWSER_STEPS:
-                formatter = Path(__file__).resolve().parents[2] / "deploy/ce_design_failures.rb"
+                formatter = Path(__file__).resolve().parents[2] / "qa/ce_design_failures.rb"
                 observer = ["--require", str(formatter), "--format", "GitCrabDesignFailures", "--out", str(failures)]
             command = [ruby, bundle, "exec", "ruby", "bin/qa", "Test::Instance::All", base, "--",
                        *initialization, "--seed", "20261", "--format", "progress", "--format", "json",

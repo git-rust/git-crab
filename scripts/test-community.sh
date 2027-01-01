@@ -25,10 +25,21 @@ mv .agents/skills/duplicate saved
 ln -s ../../.agents/skills/gitcrab-contribute .claude/skills/duplicate
 reject '.claude/skills/duplicate' python3 scripts/check-community.py
 mv .claude/skills/duplicate saved-alias
-cp deploy/README.md saved-guide
-printf '\n[Broken](missing-deployment-guide.md)\n' >> deploy/README.md
-reject 'missing-deployment-guide.md' python3 scripts/check-community.py
-mv saved-guide deploy/README.md
+for guide in deploy/README.md docs/ce-web.md tools/frontend/README.md qa/native-qa.md \
+    qa/gitlab_e2e/README.md tests/compat/README.md tests/visual/README.md; do
+    cp "$guide" saved-guide
+    printf '\n[Broken](missing-guide.md)\n' >> "$guide"
+    reject 'broken or out-of-tree link missing-guide.md' python3 scripts/check-community.py
+    mv saved-guide "$guide"
+done
+mv tools/frontend saved-frontend
+reject 'tools/frontend:' python3 scripts/check-community.py
+mv saved-frontend tools/frontend
+for guide in README.ru.md qa/gitlab_e2e/README.md; do
+    mv "$guide" saved-guide
+    reject "$guide:1: missing regular file" python3 scripts/check-community.py
+    mv saved-guide "$guide"
+done
 printf '\n[Broken](missing-contributor-page.md)\n' >> README.md
 reject 'missing-contributor-page.md' python3 scripts/check-community.py
 
@@ -49,4 +60,4 @@ for mode in rust server; do
     reject 'git show-ref --exists' env PATH="$work/incompatible:$PATH" ./scripts/doctor "$mode"
 done
 reject 'flock --no-fork' env PATH="$work/incompatible:$PATH" ./scripts/doctor server
-echo 'Verified duplicate skill, broken link, missing archive and tool checks.'
+echo 'Verified duplicate skill, guide, link, archive and tool checks.'

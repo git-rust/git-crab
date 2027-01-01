@@ -15,8 +15,26 @@ For a direct route, set the bind address to the intended interface IP, allow the
 
 The clone hostname comes from `GITCRAB_DOMAIN` on the host or the hostname in `GITCRAB_PUBLIC_URL` on Docker Hub. Verify that DNS, IPv4 and any advertised IPv6 addresses reach the right listener. Preserve the old hostname and port when clients rely on them. If the old Git port conflicts with administrative SSH, arrange separate management access first or explicitly migrate client remotes.
 
-* For [host deployments](README.md), add the settings to root-only `/etc/gitcrab/host.env`. Set `DEPLOY_SSH_PORT` there to the actual administrative port. Install the reviewed `deploy/gitcrab-deploy` as described in the host guide and create the empty root-owned marker `/etc/gitcrab/git-ssh`. The next reviewed deployment adds `compose.host-ssh.yaml` and refuses a conflicting port or an existing public trial marker. Keep `compose.hub-ssh.yaml` alongside it.
-* For [Docker Hub](dockerhub.md), use a verified image and `compose.hub.yaml` plus `compose.hub-ssh.yaml` from its commit. Add the Git settings and `GITCRAB_PUBLIC_URL=https://code.example.org` to the private environment file. Keep the base file's current name if it was saved as `compose.yaml`. Use both files with every command, for example `docker compose -f compose.yaml -f compose.hub-ssh.yaml up -d --wait`. Independently check for collisions with the administrative port before starting. The host deployment script's checks apply only to host deployments.
+For [host deployments](README.md#upgrade-an-existing-host), put the settings
+in root-only `/etc/gitcrab/host.env` and set `DEPLOY_SSH_PORT` to the actual
+management port. Install the reviewed deployment command and create the empty
+root-owned marker `/etc/gitcrab/git-ssh`. The next deployment loads the
+[host override](compose/host-ssh.yaml), which extends [hub-ssh.yaml](compose/hub-ssh.yaml).
+It refuses a conflicting port or an existing public trial marker.
+
+For [Docker Hub](dockerhub.md), use the two files from the verified image's
+commit. Add the Git settings and `GITCRAB_PUBLIC_URL=https://code.example.org`
+to the private environment file. Check for collisions with the administrative
+port yourself. From the checkout root, use both files on every command.
+
+```sh
+docker compose --project-directory . -f deploy/compose/hub.yaml \
+  -f deploy/compose/hub-ssh.yaml up -d --wait
+```
+
+For a standalone installation that already uses `compose.yaml`, keep its
+directory, base filename and project name. Save the matching override beside
+it as `hub-ssh.yaml` and run `docker compose -f compose.yaml -f hub-ssh.yaml up -d --wait`.
 
 ## Retain or rotate the identity
 
@@ -36,7 +54,7 @@ export GITCRAB_IMAGE="gitcrab-ssh-check:$revision"
 docker build --target native --provenance=false --tag "$GITCRAB_IMAGE" \
   --label "org.opencontainers.image.revision=$revision" .
 docker image inspect --format '{{.Os}}/{{.Architecture}} {{.Id}}' "$GITCRAB_IMAGE"
-bash deploy/test-image.sh
+bash qa/test-image.sh
 ```
 
 The test checks the actual published ports for the HTTP-only and SSH profiles. Both leave PostgreSQL internal. It creates accounts through the CLI without changing registration settings. The SSH probe checks the UI and REST URLs, a wrong pin, permitted and denied pushes and both nested repository paths after a rename. Revoked and expired user and deploy keys must fail. After independent restore a surviving read-only deploy key must clone the pushed commit into a fresh client and pass `git fsck`.

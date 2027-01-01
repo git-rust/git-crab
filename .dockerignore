@@ -10,12 +10,13 @@
 !web/**
 !migrations/
 !migrations/**
-!interop/
-!interop/ce-web/
-!interop/ce-web/**
+!interop/ce-web/Cargo.toml
+!interop/ce-web/Cargo.lock
+!interop/ce-web/src/**
+!interop/ce-web/graphql/**
 !scripts/package-ce.py
 !scripts/ce-19.6.2-*-assets.json
 !tests/fixtures/ce-19.6.2/ce-web-routes.tsv
-!frontend/vendor/gitlab/LICENSE
+!tools/frontend/vendor/gitlab/LICENSE
 !deploy/rust-notices.sh
 !deploy/Inflector-LICENSE

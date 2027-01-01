@@ -2,11 +2,11 @@
 
 Use a dedicated test host and new volumes. GitCrab runs database migrations when the server starts. Check the migration and recovery procedure before using existing data.
 
-First [publish the image](dockerhub.md) for a tested commit on `main`. The host accepts one full commit ID on standard input. It checks the revision against a fresh clone, pulls the corresponding Docker Hub tag and checks its revision label. It pins the image digest in the release directory. Protect `main` and review changes to the Dockerfile, Compose configuration and deployment code. A change to those files can affect the entire host.
+Use a [published image](../docs/releasing.md#rehearse-and-publish) for a tested commit on `main`. The host accepts one full commit ID on standard input. It checks the revision against a fresh clone, pulls the corresponding Docker Hub tag and checks its revision label. It pins the image digest in the release directory. Protect `main` and review changes to the Dockerfile, Compose configuration and deployment code. A change to those files can affect the entire host.
 
 ## First installation behind a running Caddy container
 
-The **GitCrab installation** workflow on `main` with the default **install** operation supports a new stack beside an existing site. Use it once, with a reviewed release and an unused hostname that points to the host. The server needs a single Caddy container publishing 443, a bind-mounted `/etc/caddy/Caddyfile`, a local Caddy admin endpoint, a free loopback port 3030, at least 1 GiB available memory and 4 GiB free disk space. The installer refuses unrelated GitCrab resources. It can finish routing the same initial release if an interrupted setup already started the containers. Run `bash deploy/test-install.sh` to test the proxy checks and rollback with a disposable Caddy container.
+The **GitCrab installation** workflow on `main` with the default **install** operation supports a new stack beside an existing site. Use it once, with a reviewed release and an unused hostname that points to the host. The server needs a single Caddy container publishing 443, a bind-mounted `/etc/caddy/Caddyfile`, a local Caddy admin endpoint, a free loopback port 3030, at least 1 GiB available memory and 4 GiB free disk space. The installer refuses unrelated GitCrab resources. It can finish routing the same initial release if an interrupted setup already started the containers. Run `bash qa/test-install.sh` to test the proxy checks and rollback with a disposable Caddy container.
 
 Supply the published commit, reviewed Docker Hub index digest, public domain, SSH port and trusted public Ed25519 host key without a comment. Workflow inputs are public. Keep the private key in the `production` secret `DEPLOY_SSH_KEY`. This initial installation requires administrative SSH access as root. Verify the destination, host key, workflow code, revision and digest before approving the environment. Supply the existing site name as well to check it before and after the Caddy reload. The workflow checks the SSH host key before requesting access to the secret. It accepts a previously tested release only if subsequent changes are confined to the listed deployment checks, workflows and documentation.
 
@@ -22,14 +22,14 @@ Select **open-trial** in **GitCrab installation** on the tested, published `main
 
 Registration at `/users/sign_up` on your own host accepts a username and password. Users can sign in immediately. The trial ignores supplied email addresses, so registration cannot claim an email invitation. Password recovery by email is unavailable. Use disposable data. Trial accounts have no administrative privileges, can create groups and can own up to ten personal projects or the instance limit, whichever is lower. The server accepts at most 20 new accounts per minute across the instance. Monitor disk use and memory while testing.
 
-The [trial overlay](../compose.host-trial.yaml) publishes Git SSH on port 2223 alongside HTTPS. It enables npm packages from multiple projects in a namespace and applies package protection to deletion. A separate Pages domain, mail service, OCI registry and isolated CI runners require their own setup. Do not execute public jobs on the application host.
+The [trial overlay](compose/host-trial.yaml) publishes Git SSH on port 2223 alongside HTTPS. It enables npm packages from multiple projects in a namespace and applies package protection to deletion. A separate Pages domain, mail service, OCI registry and isolated CI runners require their own setup. Do not execute public jobs on the application host.
 
 To stop new signups, disable sign-up in the instance settings. An operator can also run the following command as root on the host.
 
 ```bash
-cd /var/lib/gitcrab-deploy/current
-docker compose --env-file /etc/gitcrab/host.env --env-file revision.env -p gitcrab \
-  -f compose.host.yaml -f compose.host-trial.yaml exec -T --interactive=false db \
+cd /var/lib/gitcrab-deploy/current || exit 1
+docker compose --project-directory . --env-file /etc/gitcrab/host.env --env-file revision.env -p gitcrab \
+  -f deploy/compose/host.yaml -f deploy/compose/host-trial.yaml exec -T --interactive=false db \
   psql -X -U gitcrab -d gitcrab -v ON_ERROR_STOP=1 \
   -c 'UPDATE instance_settings SET signup_enabled=false WHERE singleton'
 ```
@@ -50,12 +50,28 @@ install -d -m 700 /etc/gitcrab
     printf 'GITCRAB_DOMAIN=code.example.org\n'
   } > /etc/gitcrab/host.env
 )
-install -o root -g root -m 0755 deploy/gitcrab-deploy /usr/local/sbin/gitcrab-deploy
 ```
 
 The default test limits are 512 MiB for the app and 320 MiB for PostgreSQL. Check available memory, CPU and disk space first. Set `GITCRAB_APP_MEMORY` or `GITCRAB_DB_MEMORY` in the host file to adjust the limits. Set `GITCRAB_HTTP_PORT` if port 3030 is taken. By default the application leaves both administrative and Git SSH ports untouched. To enable Git transport without trial registration, follow the [SSH routing, identity and rollback guide](git-ssh.md).
 
-The image includes the [GitLab CE frontend](../docs/ce-assets.md). For an external asset package, place it in `/opt/gitcrab/ce-web` and grant read access to UID 10001. Run `bash deploy/test-host.sh` to check both proxy modes with and without the external package.
+The image includes the [GitLab CE frontend](../docs/ce-assets.md). For an external asset package, place it in `/opt/gitcrab/ce-web` and grant read access to UID 10001. Run `bash qa/test-host.sh` to check both proxy modes with and without the external package.
+
+## Upgrade an existing host
+
+The forced SSH command lives outside the checkout. Older copies look for
+Compose files at the root. Before the first upgrade to this layout, install
+the new command as root from a reviewed checkout on the host. A manual
+first installation also needs this step before staging the release.
+
+```bash
+install -o root -g root -m 0755 deploy/gitcrab-deploy /usr/local/sbin/gitcrab-deploy
+```
+
+Keep the existing `/etc/gitcrab/host.env`, Caddy profile and SSH or trial
+marker. The installer uses `-p gitcrab` to reuse `gitcrab_database`,
+`gitcrab_repositories` and the optional `gitcrab_caddy_data` volume.
+[Verify the backup and project name](../docs/operations.md#keep-existing-compose-volumes)
+before running the [restricted deployment](#restrict-deployment-access).
 
 ## Stage the first release and connect the proxy
 
@@ -115,18 +131,21 @@ The host keeps its last successful checkout in `/var/lib/gitcrab-deploy/current`
 If the old server supports the current schema, select the last working checkout and reuse its image and volumes. Use `previous` if the new version passed the local check but failed external verification.
 
 ```bash
-cd /var/lib/gitcrab-deploy/current
-files=(-f compose.host.yaml)
+cd /var/lib/gitcrab-deploy/current || exit 1
+prefix=deploy/compose/
+if [[ ! -f ${prefix}host.yaml ]]; then prefix=compose.; fi
+files=(-f "${prefix}host.yaml")
 if [[ -f /etc/gitcrab/git-ssh ]]; then
-  files+=(-f compose.host-ssh.yaml)
+  files+=(-f "${prefix}host-ssh.yaml")
 elif [[ -f /etc/gitcrab/public-trial ]]; then
-  files+=(-f compose.host-trial.yaml)
+  files+=(-f "${prefix}host-trial.yaml")
 fi
 if [[ -d /opt/gitcrab/ce-web ]]; then
   export FORGE_STOCK_ASSETS_DIR=/opt/gitcrab/ce-web
-  files+=(-f compose.host-assets.yaml)
+  files+=(-f "${prefix}host-assets.yaml")
 fi
-docker compose --env-file /etc/gitcrab/host.env --env-file revision.env -p gitcrab "${files[@]}" up -d --no-build --wait
+docker compose --project-directory . --env-file /etc/gitcrab/host.env --env-file revision.env \
+  -p gitcrab "${files[@]}" up -d --no-build --wait
 ```
 
 For an incompatible schema, stop writes and [restore the matching pre-upgrade database and repositories](../docs/operations.md) into separate storage. Keep the failed installation available for diagnosis. The deploy command never removes volumes.

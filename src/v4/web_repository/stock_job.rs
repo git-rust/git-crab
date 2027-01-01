@@ -22,7 +22,6 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 mod artifact;
-#[path = "../../../interop/ce-web/src/pipeline_inputs/job/trace.rs"]
 mod trace_format;
 
 const ENTRY: &str = "/assets/webpack/pages.projects.jobs.show.565ab5e5.chunk.js";

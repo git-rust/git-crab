@@ -988,7 +988,7 @@ The local `migration_rehearsal::access::compares_converted_and_independently_res
 
 Run [Isolated CE access comparison](../.github/workflows/ce-access.yml)
 manually on `main` on a GitHub-hosted worker. The
-[driver](../deploy/ce_access.py) requires four native access regressions,
+[driver](../qa/ce_access.py) requires four native access regressions,
 including migration of direct, inherited and restricted memberships.
 It creates seven ordinary accounts on fresh pinned CE and also probes
 an anonymous client. A separate administrator provisions credentials
@@ -1071,9 +1071,9 @@ failures from status and representation differences. Any missing row or
 other blocker fails the workflow. Failed comparisons print only summary
 counts. A workflow definition alone supplies no CE result.
 
-Run `python3 -B deploy/test-ce-access.py` and
-`python3 -B deploy/test-ce-ci-history.py` for the offline controls.
-Use `python3 -B deploy/test-ce-access-browser.py` with Playwright and
+Run `python3 -B qa/test-ce-access.py` and
+`python3 -B qa/test-ce-ci-history.py` for the offline controls.
+Use `python3 -B qa/test-ce-access-browser.py` with Playwright and
 Chromium to test the rendered checks against synthetic pages.
 These commands supply no live access evidence.
 
@@ -1085,7 +1085,7 @@ These commands supply no live access evidence.
 4. **Roll back before any target write.** Block GitCrab access and prove it committed no writes. Reconcile IDs, refs and pending work before reopening CE. Test client reads and writes on CE.
 5. **Roll back after a possible target write.** Keep CE isolated. Freeze GitCrab and preserve its state. Reconcile every acknowledged write, including test writes, using request IDs, actors, receipts, checksums, refs and external deliveries. Replay only verified missing effects into an isolated CE copy. Stop on conflicts, uncertain deliveries or stale access. Check database durability, roles and actual object bytes before resuming traffic. If neither copy is authoritative, keep both closed.
 
-Measure downtime through the first successful client reads and writes. Measure recovery from failure to verified service and require zero lost acknowledgments. Agree on a recovery window for the target data volume before scheduling a change.
+Measure downtime through the first successful client reads and writes. Measure recovery from failure to verified service and require zero lost acknowledgments. For the [CE replacement rehearsal](ce-rehearsal.md#scope-for-the-next-run), apply the 600,000 ms limit separately to every continuous transfer and rollback window.
 
 After functional checks, repeat the same synthetic workload on equal CPU and memory limits before and after the two-way exchange. Confirm opposite source identities and matching manifests for the second round. Report direct schema checks separately from conversion. For equal completed work in each round require GitCrab p95 latency, CI queue p95, CPU time and mean and peak proportional set size to stay at or below CE. Require at least CE's successful throughput. Record disk and network I/O separately. Missing coverage, data loss, unintended access or duplicate effects block acceptance.
 
@@ -1102,12 +1102,12 @@ This replay supports only its named synthetic operations. It is not a general re
 
 Run [Isolated CE import and restore](../.github/workflows/ce-import.yml)
 manually on `main`. There are no endpoint, account or credential inputs.
-The [lab](../deploy/ce_lab.py) verifies the pinned CE 19.6.2 image and
+The [lab](../qa/ce_lab.py) verifies the pinned CE 19.6.2 image and
 revision, creates two test accounts including the initial administrator,
 and publishes no container ports. The source server, volumes and network
 are removed before the candidate starts. A cleanup failure stops the run.
 
-The [fixture](../deploy/ce_import.py) exports one ordinary account with
+The [fixture](../qa/ce_import.py) exports one ordinary account with
 `scripts/export-accounts.sql` before and after the administrator blocks it.
 Two private projects have distinct confidential issues with the same IID.
 The author adds an internal note to the first issue and closes it
@@ -1138,7 +1138,7 @@ rehearsal, with separate read-only SQL snapshots
 for the account transitions and the issue histories. It does not attest
 to a production write freeze.
 
-The [deleted-branch MR check](../deploy/ce_review_history.py) compares two
+The [deleted-branch MR check](../qa/ce_review_history.py) compares two
 proposals with the same project-local IID and distinct global IDs. The
 Developer pushes the first proposal in the first project. For the second,
 the Developer forks the second private project and pushes to the fork.
@@ -1172,7 +1172,7 @@ project, MR ID, IID and version. The bundle contains only the default branch.
 The `ce.review_unretained` record lists both histories, both resolved
 threads and all four notes under `not_imported`. No branch or tag
 retains the rewritten commits. After CE cleanup, the
-[rejection check](../deploy/ce_review_blockers.py) creates two empty private
+[rejection check](../qa/ce_review_blockers.py) creates two empty private
 review targets from those bundles and a fork owned by the mapped author.
 The same-project import must name the first unreachable version. The fork
 must report unsupported inline history. Both previews and writes must
@@ -1285,7 +1285,7 @@ the 28 source denials. It requires all ten checkpoints and the complete
 `tagged_control` result before printing the revisions and binary digest.
 The runner retains no raw fixture or credential artifacts.
 
-Run `python3 -B deploy/test-ce-import.py` for offline guard tests. These
+Run `python3 -B qa/test-ce-import.py` for offline guard tests. These
 controls alone provide no CE evidence. This scenario does not cover past
 label or milestone changes, group metadata, import of fork reviews, SSH
 rotation, upload and secure-file extraction, npm, or an
@@ -1295,7 +1295,7 @@ installation-wide access matrix.
 
 [Isolated CE tag pipeline import](../.github/workflows/ce-ci-history.yml)
 is an independent manual workflow on `main`. Its
-[driver](../deploy/ce_ci_history.py) first requires the native CI history
+[driver](../qa/ce_ci_history.py) first requires the native CI history
 regression to pass. It creates a private branch and tag with the same name
 on different commits in a fresh pinned CE lab. The coordinator client
 claims one job and uploads a known trace, ZIP archive and gzip JUnit
@@ -1309,7 +1309,7 @@ payloads with the SQL snapshot, captures the Git bundle and records
 the installed artifact lock codes. An unarchived trace is reported to
 the importer as a staged log with its own digest.
 
-After saving that checkpoint, the [inventory check](../deploy/ce_ci_inventory.py)
+After saving that checkpoint, the [inventory check](../qa/ce_ci_inventory.py)
 creates a second tag with an unclaimed build and a manual bridge. It
 compares both pipelines and all three jobs with the independent project
 inventory. Each variables request must return `200 OK` with `[]`. The
@@ -1357,7 +1357,7 @@ deletion. Both GitCrab report endpoints must show zero cases and empty
 suite lists after deletion and again after replay. These checks cover
 one imported tag pipeline. Bridge import, nonempty variable snapshots and
 automatic cleanup at expiry need separate runs.
-Use `python3 -B deploy/test-ce-ci-history.py` for offline failure controls.
+Use `python3 -B qa/test-ce-ci-history.py` for offline failure controls.
 
 The [CE 19.6.2 rehearsal on GitCrab `15c89158`](https://github.com/git-rust/git-crab/actions/runs/51999307278/job/160775520060)
 preserved one ZIP and one trace through restore. Verifying JUnit bytes
@@ -1373,7 +1373,7 @@ from its variables. The test inspected the assignment without running the job.
 ### Private uploads, secure files and packages
 
 Run [Isolated CE project file import](../.github/workflows/ce-package-import.yml)
-manually on `main`. Its [driver](../deploy/ce_package_import.py) requires
+manually on `main`. Its [driver](../qa/ce_package_import.py) requires
 the native upload recovery and npm import regressions before opening
 a fresh pinned CE lab. It creates a private project, two same-name
 attachments, one secure file, one Generic package and two npm versions
@@ -1402,7 +1402,7 @@ install uses an empty cache and disables lifecycle scripts. The final
 replay checks that a deleted attachment and secure file stay deleted
 and the other attachment still works.
 
-Run `python3 -B deploy/test-ce-package-import.py` and
+Run `python3 -B qa/test-ce-package-import.py` and
 `python3 -B scripts/test_prepare_migration_files.py` for offline failure
 controls. Only the manual job can supply the paired evidence. It prints
 counts and revision information, and keeps no raw file artifacts.
@@ -1411,25 +1411,25 @@ counts and revision information, and keeps no raw file artifacts.
 
 Run [Isolated CE project Runner](../.github/workflows/ce-runner.yml)
 manually on `main` on a GitHub-hosted Linux worker. It accepts no inputs.
-The [driver](../deploy/ce_runner.py) requires exactly one native pass for
+The [driver](../qa/ce_runner.py) requires exactly one native pass for
 each of `ci_history_import::preserves_imported_ci_history_and_artifact_permissions`
 and `run_migration::stores::push::one_push_after_import_survives_restart_without_delivery_or_job_replay`.
 These regressions check archived data and interrupted trace upload
 using the coordinator protocol.
 
 The independent client check builds an image containing the official
-Linux amd64 Runner 19.6.0, revision `9e4c6b50`. The [gate](../deploy/runner_gate.py)
+Linux amd64 Runner 19.6.0, revision `9e4c6b50`. The [gate](../qa/runner_gate.py)
 pins the binary SHA-256 and Python image. Each shell execution gets a
 fresh unprivileged container with no network, host mounts or Docker socket.
 The filesystem is read-only except for temporary storage. A loopback
-[adapter](../deploy/runner_box.py) forwards framed requests over the
+[adapter](../qa/runner_box.py) forwards framed requests over the
 container's standard streams. The host allows only the lab coordinator,
 the fixed project's Git reads and the expected job and artifact routes.
 It checks the assigned project, pipeline, commit, job, protected branch,
 masked variable and literal commands before passing a job to the Runner.
 Any mismatch blocks the run. Never supply another repository or runner.
 
-The [tag history fixture](../deploy/ce_ci_history.py) first creates
+The [tag history fixture](../qa/ce_ci_history.py) first creates
 the private `root/tag-history` project on pinned CE. A coordinator
 client completes its tag pipeline with a synthetic trace and ZIP. No
 executor runs that job. The driver saves the bundle and history, replaces
@@ -1481,8 +1481,8 @@ historical job. The top-level pipeline, job, delivery and trace recovery
 counts cover only the two new pushes. The converted inventory includes
 both pipelines and all four jobs.
 
-Use `python3 -B deploy/test-ce-ci-history.py` and
-`python3 -B deploy/test-ce-runner.py` for offline controls. They
+Use `python3 -B qa/test-ce-ci-history.py` and
+`python3 -B qa/test-ce-runner.py` for offline controls. They
 cannot establish that the real executor or webhook worked. A successful
 manual run covers the fixed repository conversion and client sequence.
 The interruption affects the upload connection while the Runner process

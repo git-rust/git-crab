@@ -22,11 +22,11 @@ jobs:
       - name: Check out the pinned CE migration helpers
         run: git submodule update --init --depth 1 -- tools/ce
       - name: Check fixture and evidence guards offline
-        run: python3 -B deploy/test-ce-import.py
+        run: python3 -B qa/test-ce-import.py
       - uses: ./.github/actions/server-cache
       - name: Build the locked candidate
         run: cargo build --locked --package forge-server --bin forge-server
       - name: Compare external versions on isolated CE and the restored target
         run: |
           export PATH="/usr/lib/postgresql/16/bin:$PATH"
-          python3 -B deploy/ce_external_review.py
+          python3 -B qa/ce_external_review.py

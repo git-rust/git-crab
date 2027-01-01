@@ -11,6 +11,7 @@ updates:
   - package-ecosystem: cargo
     directories:
       - /
+      - /interop/ce-web
       - /interop/gitaly
       - /interop/ce-work-items
     schedule:
@@ -21,7 +22,9 @@ updates:
         update-types: [minor, patch]
 
   - package-ecosystem: docker
-    directory: /
+    directories:
+      - /
+      - /interop/ce-web
     schedule:
       interval: weekly
     # Keep the compiler in sync with rust-toolchain.toml and the CE reference pinned.
@@ -34,7 +37,7 @@ updates:
         patterns: ["*"]
 
   - package-ecosystem: npm
-    directory: /frontend
+    directory: /tools/frontend
     schedule:
       interval: weekly
     groups:

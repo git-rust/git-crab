@@ -6,8 +6,9 @@ on:
       - .github/workflows/install.yml
       - deploy/install-host.sh
       - deploy/open-trial.sh
-      - compose.host-trial.yaml
-      - deploy/test-install.sh
+      - deploy/compose/host-trial.yaml
+      - qa/test-host.sh
+      - qa/test-install.sh
       - deploy/check-https.sh
   workflow_dispatch:
     inputs:
@@ -55,7 +56,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - run: bash deploy/test-host.sh && bash deploy/test-install.sh
+      - run: bash qa/test-host.sh && bash qa/test-install.sh
       - name: Verify the tested release, public manifest and SSH host key
         if: github.event_name == 'workflow_dispatch'
         env:
@@ -80,7 +81,7 @@ jobs:
           git merge-base --is-ancestor "$REVISION" "$GITHUB_SHA"
           # The bootstrap files can be newer than the already published release.
           git diff --quiet "$REVISION" "$GITHUB_SHA" -- . ':!.github/workflows/install.yml' \
-              ':!deploy/install-host.sh' ':!deploy/test-install.sh' ':!deploy/README.md' \
+              ':!deploy/install-host.sh' ':!qa/test-install.sh' ':!deploy/README.md' \
               ':!.github/workflows/deploy.yml' ':!deploy/check-https.sh' ':!README.md' ':!docs/compatibility.md'
           for pair in quality:push dockerhub:workflow_dispatch; do
             gh api "repos/$GITHUB_REPOSITORY/actions/workflows/${pair%:*}.yml/runs?event=${pair#*:}&branch=main&head_sha=$REVISION" |

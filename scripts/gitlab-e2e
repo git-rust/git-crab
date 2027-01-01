@@ -2,4 +2,4 @@
 set -euo pipefail
 umask 077
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
-exec python3 -B -m deploy.gitlab_e2e.cli "$@"
+exec python3 -B -m qa.gitlab_e2e.cli "$@"

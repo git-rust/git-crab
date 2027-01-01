@@ -4,7 +4,7 @@
 
 # GitCrab
 
-**Git-сервер на Rust для своего железа, с интерфейсом GitLab CE.**
+**Git-сервер на Rust с интерфейсом GitLab CE для установки на своём оборудовании.**
 
 <a href="https://github.com/git-rust/git-crab/releases"><img src="https://img.shields.io/github/v/release/git-rust/git-crab?include_prereleases&style=flat-square&color=bc420e" alt="Релиз"></a>
 <a href="rust-toolchain.toml"><img src="https://img.shields.io/badge/Rust-2024%20edition-dea584?style=flat-square&logo=rust" alt="Rust"></a>
@@ -22,10 +22,10 @@
 
 </div>
 
-GitCrab работает на одном узле вместе с PostgreSQL. В нем есть Git по HTTP и SSH, приватные проекты, группы, роли, задачи, мерж-реквесты и часть CI/CD. Страницы в браузере взяты из [GitLab FOSS CE 19.6.2](docs/upstream.md), а на их запросы отвечает сервер на Rust.
+GitCrab работает на одном узле вместе с PostgreSQL. Он поддерживает Git по HTTP и SSH, приватные проекты, группы, роли, задачи, мерж-реквесты и часть функций CI/CD. Браузер загружает страницы из [GitLab FOSS CE 19.6.2](docs/upstream.md), а на их запросы отвечает сервер на Rust.
 
 > [!WARNING]
-> **Рабочие данные оставьте на текущем сервере.** GitCrab пока в альфе. Полный перенос, откат, совпадение прав доступа и производительность еще надо проверить. Для знакомства возьмите отдельную базу и репозитории, которые не жалко потерять.
+> **Оставьте рабочие данные на текущем сервере.** GitCrab пока в альфа-версии. Ещё предстоит проверить полный перенос данных, откат, сохранение прав доступа и производительность. Для знакомства разверните отдельную базу данных и временные репозитории.
 
 ## Как это выглядит
 
@@ -64,15 +64,15 @@ GitCrab работает на одном узле вместе с PostgreSQL. В
 </tr>
 </table>
 
-<sub>Снимки сделаны на локальной сборке GitCrab, люди и проекты вымышлены. Роль раннера сыграл скрипт, он же прислал логи заданий. Интерфейс - фронтенд GitLab CE 19.6.2 под [собственной лицензией](docs/GitLab-LICENSE). GitCrab и GitLab - разные проекты.</sub>
+<sub>Снимки сделаны на локальной сборке GitCrab. Люди и проекты вымышлены. Скрипт имитировал работу раннера и отправлял логи заданий. Интерфейс GitLab CE 19.6.2 распространяется под [собственной лицензией](docs/GitLab-LICENSE). GitCrab и GitLab — разные проекты.</sub>
 
 ## Что уже работает
 
-GitCrab покрывает часть GitLab CE. Для второй колонки есть серверные тесты на отдельные роли и действия. Ссылки на тесты и список известных пробелов лежат в [чек-листе совместимости](docs/compatibility.md) (на английском).
+GitCrab поддерживает часть функций GitLab CE. В средней колонке указаны возможности, которые проверяли на GitCrab для отдельных ролей и действий. В [чек-листе совместимости](docs/compatibility.md) есть ссылки на результаты тестов и перечень предстоящих сравнений с CE.
 
-| Область | Работает, есть тесты | Еще не закрыто |
+| Область | Проверено на GitCrab | Что ещё предстоит проверить |
 | --- | --- | --- |
-| **Git** | HTTP, SSH на отдельном порту, защищенные ветки, ключи развертывания, права на LFS | Сравнение форков, защищенных веток и конфликтов с CE |
+| **Git** | HTTP, SSH на отдельном порту, защищённые ветки, ключи развёртывания, права на LFS | Сравнение форков, защищённых ссылок Git и конфликтов с CE |
 | **Доступ** | Группы, роли, видимость проектов, восстановление MFA, блокировка входа | Сравнение всех ролей с CE после переноса |
 | **Задачи и ревью** | Задачи, внутренние заметки, доски, сниппеты, версии мерж-реквестов | Сравнение одобрений, вех, истории вики и поиска с CE |
 | **CI/CD** | Подключаемые файлы, артефакты, отчеты JUnit, управление развертыванием, Pages | Полный прогон с официальным Runner на обеих системах |
@@ -86,19 +86,44 @@ GitCrab покрывает часть GitLab CE. Для второй колон�
 
 | Что есть под рукой | С чего начать |
 | --- | --- |
+| Копия репозитория, Docker Compose и OpenSSL | [Сборка с Docker Compose](#сборка-с-docker-compose) |
 | Docker с Compose, amd64 или arm64 | [Запуск из Docker Hub](#запуск-из-docker-hub) |
 | Debian 13 | [Архив для Linux](docs/linux.md) из [релизов на GitHub](https://github.com/git-rust/git-crab/releases) |
 | Инструменты Rust | [Сборка из исходников](#сборка-из-исходников-в-linux) |
 
 **[0.1.0-alpha.4](CHANGELOG.md)** добавляет Git по SSH, обсуждения макетов и проверки импортированной истории. При обновлении с alpha.3 применяются 39 миграций БД. [Заранее сделайте резервную копию](docs/operations.md#backup-and-restore). Посмотрите [релиз и результаты сборки](https://github.com/git-rust/git-crab/releases/tag/v0.1.0-alpha.4) и [проверьте архивы и подписанные образы](docs/releasing.md#verify-a-download). Тег `latest` на Docker Hub может указывать на более старую сборку.
 
+### Сборка с Docker Compose
+
+При первой установке сгенерируйте пароль базы данных в корне репозитория.
+Если файл `.env` уже есть, пропустите этот шаг и сохраните прежнее значение
+`FORGE_DB_PASSWORD`. Перед обновлением сверьте
+[старые и новые команды Compose и пути к файлам](docs/operations.md#keep-existing-compose-volumes).
+Сохраните имя проекта, чтобы Compose подключил прежние тома.
+
+```sh
+(umask 077; set -C; printf 'FORGE_DB_PASSWORD=%s\n' "$(openssl rand -hex 32)" > .env)
+```
+
+Запустите GitCrab, PostgreSQL и Caddy одной командой.
+
+```sh
+docker compose up --build -d --wait
+```
+
+[Проверьте готовность сервера и создайте первого пользователя](docs/operations.md#build-a-local-instance),
+затем [войдите в GitCrab](https://localhost:3443/users/sign_in).
+В [стандартной конфигурации](compose.yaml) HTTPS на порту 3443 и Git по SSH
+на порту 2222 доступны только с локальной машины. Caddy выпускает сертификаты
+через собственный локальный центр сертификации.
+
 ### Запуск из Docker Hub
 
-[Инструкция для Docker Compose](deploy/dockerhub.md) поднимает GitCrab и PostgreSQL с постоянными томами на Linux amd64 или arm64. [Опубликованные теги](https://hub.docker.com/r/ruthercode/gitcrab/tags) содержат полный идентификатор коммита.
+По [инструкции для Docker Compose](deploy/dockerhub.md) запустите GitCrab и PostgreSQL с постоянными томами на Linux для amd64 или arm64. Среди [опубликованных тегов](https://hub.docker.com/r/ruthercode/gitcrab/tags) есть теги с полным идентификатором коммита.
 
 ### Сборка из исходников в Linux
 
-Установите [нужную версию Rust](rust-toolchain.toml), Git с поддержкой `git show-ref --exists`, `flock` из util-linux с параметром `--no-fork` и PostgreSQL. Запустите PostgreSQL и возьмите локальную роль, которой можно создавать базы. Каталог сокета поправьте под свою систему.
+Установите [нужную версию Rust](rust-toolchain.toml), Git с поддержкой `git show-ref --exists`, `flock` из util-linux с параметром `--no-fork` и PostgreSQL. Запустите PostgreSQL и выберите локальную роль с правом создавать базы данных. Выполните команды в Bash. Укажите каталог сокета PostgreSQL для вашей системы.
 
 ```sh
 cargo build --locked --bin forge-server
@@ -129,19 +154,31 @@ git -C demo push -u origin HEAD:main
 
 Посмотрите [свободные задачи для новичков](https://github.com/git-rust/git-crab/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22+no%3Aassignee) или [просьбы о помощи](https://github.com/git-rust/git-crab/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22). Если списки пусты, можно поправить инструкцию по установке или [описать воспроизводимое отличие от GitLab CE](https://github.com/git-rust/git-crab/issues/new?template=compatibility.yml).
 
-[Руководство для участников](CONTRIBUTING.md) проведет через первый PR. Для одной из проверок хватит Python. Соблюдайте [правила поведения](CODE_OF_CONDUCT.md).
+В [руководстве для участников](CONTRIBUTING.md) описано, как подготовить первый PR. Для одной из проверок хватит Python. Соблюдайте [правила поведения](CODE_OF_CONDUCT.md).
 
 ## Документация
 
+[Сервер на Rust](src/main.rs) включает [интерфейс GitLab CE 19.6.2](docs/ce-assets.md)
+из каталога [web/](web/). В [руководстве по фронтенду](tools/frontend/README.md)
+можно проследить путь запроса от компонентов Vue до обработчиков на Rust.
+[Инструменты развёртывания](deploy/README.md) помогают установить GitCrab.
+В [каталоге проверок](qa/) есть [оригинальные сквозные тесты GitLab](qa/gitlab_e2e/README.md)
+и [отдельный стенд GitLab CE](docs/ce-web.md) для сравнения.
+
 [GitLab CE Compatibility and Performance Benchmark](https://github.com/git-rust/git-crab-compat/tree/main/benchmark) сравнивает GitCrab и GitLab FOSS CE 19.6.2 на временных стендах. Для сравнения выполните `git submodule update --init tools/ce` из корня репозитория и следуйте инструкции в `tools/ce/benchmark/README.md`. Для сборки и запуска GitCrab подмодуль не нужен.
 
-Вся документация на английском.
+После установки используйте команду `gitcrab`. Цель сборки Cargo и исполняемый
+файл по-прежнему называются `forge-server`. Старые параметры `FORGE_*`, имена
+баз данных и записанные идентификаторы остаются в силе. GitCrab сохраняет
+названия протоколов GitLab, форматы импорта, клиентские интерфейсы и сведения
+об авторах исходного кода.
+
+Подробные руководства доступны на английском языке.
 
 - [Поддержка функций, известные пробелы и чек-лист миграции](docs/compatibility.md)
 - [Эксплуатация, Compose и резервные копии](docs/operations.md)
 - [Развертывание готового образа за прокси с HTTPS](deploy/README.md)
 - [Репетиция миграции](docs/migration.md)
-- [Фронтенд GitLab CE внутри GitCrab](docs/ce-assets.md) и [гид по фронтенду](frontend/README.md)
 - [Сообщить о проблеме](https://github.com/git-rust/git-crab/issues/new/choose) или [о барьере доступности](ACCESSIBILITY.md)
 
 ## Лицензия

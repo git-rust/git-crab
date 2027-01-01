@@ -23,7 +23,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Reject incomplete or unpinned test results
-        run: python3 deploy/test-rollback-evidence.py
+        run: python3 qa/test-rollback-evidence.py
       - uses: ./.github/actions/server-cache
         with:
           graph: integration
@@ -34,4 +34,4 @@ jobs:
           SCENARIO: ${{ matrix.scenario }}
         run: |
           export PATH="/usr/lib/postgresql/16/bin:$PATH"
-          python3 deploy/test-ce-rollback.py "$SCENARIO"
+          python3 qa/test-ce-rollback.py "$SCENARIO"
