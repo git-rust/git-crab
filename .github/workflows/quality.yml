@@ -57,7 +57,7 @@ jobs:
               scripts/package-ce.py|scripts/ce-*-assets.json|web/ce.zip|tests/fixtures/ce-*/ce-web-routes.tsv) rust=true frontend=true ;;
               tools/frontend/vendor/gitlab/*.graphql) rust=true frontend=true ;;
               tools/frontend/*) frontend=true ;;
-              src/*|interop/*|migrations/*|tests/*|web/*) rust=true ;;
+              src/*|migrations/*|tests/*|web/*) rust=true ;;
               *) rust=true dependencies=true python=true frontend=true ;;
             esac
             case "$path" in
@@ -159,6 +159,11 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/server-cache
         if: env.RUN_RUST_CHECKS == 'true' && matrix.package == 'forge-server'
+      - name: Prepare the pinned Rust adapters
+        if: env.RUN_RUST_CHECKS == 'true' && matrix.package != 'forge-server'
+        run: |
+          git submodule update --init --depth 1 -- tools/ce
+          python3 -B tools/ce/benchmark/run prepare "$GITHUB_WORKSPACE"
       - run: ./scripts/check-rust "$PACKAGE"
         if: env.RUN_RUST_CHECKS == 'true'
         env:
@@ -267,6 +272,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Prepare the pinned Rust adapters
+        run: |
+          git submodule update --init --depth 1 -- tools/ce
+          python3 -B tools/ce/benchmark/run prepare "$GITHUB_WORKSPACE"
       - name: Install cargo-deny 0.22.2
         run: |
           tool_dir="$(mktemp -d)"

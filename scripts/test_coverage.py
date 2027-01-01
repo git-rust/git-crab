@@ -41,17 +41,24 @@ class CoverageTest(unittest.TestCase):
                     self.assertNotIn("private", str(error.exception))
 
     def test_round_trip_shared_lines(self):
-        records = [
-            f"SF:{coverage.ROOT}/src/shared.rs", "DA:7,0", "DA:9,0",
-            f"SF:{coverage.ROOT}/interop/ce-web/src/../../../src/shared.rs", "DA:7,3",
-            f"SF:{coverage.ROOT}/interop/gitaly/src/main.rs", "DA:40,1",
-            f"SF:{coverage.ROOT}/tests/server.rs", "DA:3,9",
-            "SF:/path/outside/src/lib.rs", "DA:4,9",
-        ]
-        files = coverage.read_lcov(records)
-        self.assertEqual(coverage.line_totals(files), (2, 3))
-        with tempfile.TemporaryDirectory() as folder:
-            output = Path(folder)
+        with tempfile.TemporaryDirectory() as folder, patch.object(coverage, "ROOT", Path(folder).resolve()):
+            output = coverage.ROOT
+            benchmark = output / "tools/ce/benchmark"
+            benchmark.mkdir(parents=True)
+            (benchmark / "server").symlink_to(output, target_is_directory=True)
+            records = [
+                f"SF:{output}/src/shared.rs", "DA:7,0", "DA:9,0",
+                f"SF:{output}/tools/ce/interop/ce-web/src/pipeline_inputs/../../../../benchmark/server/src/shared.rs",
+                "DA:7,3",
+                "SF:tools/ce/benchmark/server/src/shared.rs", "DA:7,2",
+                f"SF:{output}/tools/ce/interop/gitaly/src/main.rs", "DA:40,1",
+                f"SF:{output}/tests/server.rs", "DA:3,9",
+                "SF:tools/ce/benchmark/src/helper.rs", "DA:4,9",
+                "SF:/path/outside/src/lib.rs", "DA:4,9",
+            ]
+            files = coverage.read_lcov(records)
+            self.assertEqual(coverage.line_totals(files), (2, 3))
+            self.assertEqual(files, {"src/shared.rs": {7: 3, 9: 0}, "tools/ce/interop/gitaly/src/main.rs": {40: 1}})
             coverage.report(output, files)
             self.assertEqual(coverage.read_lcov((output / "rust.lcov").read_text().splitlines()), files)
             root = ET.parse(output / "cobertura.xml").getroot()

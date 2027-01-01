@@ -13,7 +13,7 @@ Follow the [code of conduct](CODE_OF_CONDUCT.md). Use [private reporting](SECURI
 
 ## A first check with Python
 
-For changes to the contributor guides or issue forms, run `python3 scripts/check-community.py` from the repository root. It checks required files and local links without a network connection. CI also parses the GitHub forms.
+For changes to the contributor guides or issue forms, run `python3 scripts/check-community.py` from the repository root. It checks required files and local links offline without submodules. Link to [git-crab-compat](https://github.com/git-rust/git-crab-compat) for optional tools and give their local paths as code. CI also parses the GitHub forms.
 
 From the repository root, compare how the visual test helpers count repeated and disabled controls. This one test needs only Python 3.10 or later.
 
@@ -48,16 +48,29 @@ Keep permission checks close to the write and reuse existing checks. If a concur
 
 ## Rust checks
 
-From the repository root, run formatting checks, Clippy and the test suite with the Rust version in [rust-toolchain.toml](rust-toolchain.toml).
+From the repository root, run formatting checks, Clippy and the server test suite with the Rust version in [rust-toolchain.toml](rust-toolchain.toml). The default command checks `forge-server` without requiring a submodule.
 
 ```sh
 ./scripts/check-rust
 ```
 
-Pass a package name to check just the server (`./scripts/check-rust forge-server`)
-or an adapter (`./scripts/check-rust forge-ce-web`). The optional CE web
-adapter has its own [manifest](interop/ce-web/Cargo.toml) and lockfile. Build
-it separately with `cargo build --locked --manifest-path interop/ce-web/Cargo.toml`.
+### Optional Rust adapters
+
+The CE web, Gitaly and CE work item adapters live in [git-crab-compat](https://github.com/git-rust/git-crab-compat) under `tools/ce/interop/`. Each has a separate Cargo manifest and lockfile. Before checking the adapters or collecting full Rust coverage, prepare the pinned submodule from the GitCrab root.
+
+```sh
+git submodule update --init --depth 1 -- tools/ce
+python3 -B tools/ce/benchmark/run prepare "$PWD"
+```
+
+Select one package by name or check all three and their dependencies with [cargo-deny](#dependencies-and-secrets).
+
+```sh
+./scripts/check-rust forge-ce-web forge-gitaly forge-ce-work-items
+./scripts/check-dependencies
+```
+
+To build the gateway separately, run `cargo build --locked --manifest-path tools/ce/interop/ce-web/Cargo.toml`.
 
 ## Integration and browser tests
 
@@ -126,7 +139,7 @@ GitHub default setup scans Rust, Python, JavaScript/TypeScript and Actions for s
 ./scripts/check-code-quality javascript
 ```
 
-[Workflows → Rust coverage](.github/workflows/coverage.yml) measures pushes to `main` and PRs that change coverage tooling. For other branches, select **Run workflow** to collect an artifact on demand. This keeps the normal PR checks from repeating the full integration suite. To reproduce the measurement on Linux, first check the server prerequisites, then run
+[Workflows → Rust coverage](.github/workflows/coverage.yml) measures pushes to `main` and PRs that change coverage tooling. For other branches, select **Run workflow** to collect an artifact on demand. This keeps the normal PR checks from repeating the full integration suite. To reproduce full coverage on Linux, [prepare the three adapters](#optional-rust-adapters) and run the following commands.
 
 ```sh
 ./scripts/doctor server

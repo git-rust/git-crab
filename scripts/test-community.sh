@@ -19,6 +19,12 @@ reject() {
 }
 
 python3 scripts/check-community.py
+mkdir -p tools/ce/interop/ce-web
+touch tools/ce/interop/ce-web/Cargo.toml
+cp CONTRIBUTING.md saved-guide
+printf '\n[Optional adapter](tools/ce/interop/ce-web/Cargo.toml)\n' >> CONTRIBUTING.md
+reject 'link into optional submodule tools/ce/interop/ce-web/Cargo.toml' python3 scripts/check-community.py
+mv saved-guide CONTRIBUTING.md
 cp -R .agents/skills/gitcrab-contribute .agents/skills/duplicate
 reject '.agents/skills/duplicate' python3 scripts/check-community.py
 mv .agents/skills/duplicate saved

@@ -28,16 +28,29 @@ check_clippy() {
             (.[] | "::error file=\(.file | escape | gsub(","; "%2C") | gsub(":"; "%3A")),line=\(.line),col=\(.col)::\(.reason | escape)"))'
 }
 
+adapters_ready() {
+    [[ -d tools/ce/interop && -L tools/ce/benchmark/server && tools/ce/benchmark/server -ef . ]]
+}
+
 if (( $# == 0 )); then
-    set -- forge-server forge-ce-web forge-gitaly forge-ce-work-items
+    set -- forge-server
+    if adapters_ready; then
+        set -- "$@" forge-ce-web forge-gitaly forge-ce-work-items
+    elif [[ -d tools/ce/interop ]]; then
+        printf '%s\n' 'Checking only forge-server. For adapters run python3 -B tools/ce/benchmark/run prepare "$PWD".' >&2
+    fi
 fi
 
 for package in "$@"; do
     case "$package" in
         forge-server) manifest=Cargo.toml ;;
-        forge-ce-web) manifest=interop/ce-web/Cargo.toml ;;
-        forge-gitaly) manifest=interop/gitaly/Cargo.toml ;;
-        forge-ce-work-items) manifest=interop/ce-work-items/Cargo.toml ;;
+        forge-ce-web|forge-gitaly|forge-ce-work-items)
+            manifest=tools/ce/interop/${package#forge-}/Cargo.toml
+            if ! adapters_ready || [[ ! -f $manifest ]]; then
+                printf 'Prepare the pinned tools/ce submodule before checking %s.\n' "$package" >&2
+                exit 2
+            fi
+            ;;
         *)
             printf 'Unknown Rust package: %s\n' "$package" >&2
             exit 2
