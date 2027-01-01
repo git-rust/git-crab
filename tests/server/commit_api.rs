@@ -611,6 +611,13 @@ fn branch_list_reports_invalid_per_page_by_id_and_path() {
                 get_error(base, &format!("{path}?per_page=a"), owner, 400),
                 json!({"error":"per_page is invalid"})
             );
+            for page in ["0", "-1"] {
+                assert_eq!(
+                    get_error(base, &format!("{path}?page={page}"), owner, 400),
+                    json!({"error":"page does not have a valid value"}),
+                    "page={page}"
+                );
+            }
             let list = api(
                 base,
                 &format!("{path}?per_page=1&search=feature"),
@@ -688,6 +695,10 @@ fn repository_error_body_identifies_missing_refs_for_reporter() {
                 ("branches", "", "404 Branch Not Found"),
                 ("commits", "", "404 Commit Not Found"),
                 ("commits", "/sequence", "404 Commit Not Found"),
+                ("commits", "/refs", "404 Commit Not Found"),
+                ("commits", "/diff", "404 Commit Not Found"),
+                ("commits", "/comments", "404 Commit Not Found"),
+                ("commits", "/merge_requests", "404 Commit Not Found"),
             ] {
                 let route = format!("{project}/repository/{resource}");
                 api(
