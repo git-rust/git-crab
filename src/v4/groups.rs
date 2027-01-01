@@ -150,6 +150,7 @@ pub(super) struct Namespace {
     pub(super) id: i64,
     pub(super) archived: bool,
     pub(super) description: Option<String>,
+    default_branch_name: Option<String>,
     pub(super) deletion_marked_at: Option<chrono::DateTime<chrono::Utc>>,
     pub(super) pending_deletion: bool,
     pub(super) permanent_deletion_date: Option<chrono::NaiveDate>,
@@ -188,20 +189,31 @@ impl Namespace {
     }
 
     fn json(&self, app: &App) -> Value {
-        let mut group = self.summary_json(app);
+        let mut group = self.base_json(app);
+        group["default_branch"] = json!(self.default_branch_name);
         group["shared_runners_setting"] = json!(self.shared_runners_setting());
         group
     }
 
     fn summary_json(&self, app: &App) -> Value {
+        let mut namespace = self.base_json(app);
+        if self.kind == "group" {
+            namespace["access_level"] = json!(self.access_level);
+        }
+        namespace
+    }
+
+    fn base_json(&self, app: &App) -> Value {
         let url = if self.kind == "user" {
             format!("{}{}", app.origin, self.full_path)
         } else {
             web_url(app, &self.kind, &self.full_path)
         };
-        let mut value = json!({"id":self.id,"name":self.name,"path":self.path,"full_path":self.full_path,"full_name":self.full_name,"kind":self.kind,
-            "parent_id":self.parent_id,"visibility":self.visibility,"web_url":url,"access_level":self.access_level});
+        let mut value = json!({"id":self.id,"name":self.name,"path":self.path,"full_path":self.full_path,
+            "kind":self.kind,"parent_id":self.parent_id,"web_url":url});
         if self.kind == "group" {
+            value["full_name"] = json!(self.full_name);
+            value["visibility"] = json!(self.visibility);
             value["avatar_url"] = Value::Null;
             value["created_at"] = json!(self.created_at);
             value["request_access_enabled"] = json!(self.request_access_enabled);
@@ -217,15 +229,11 @@ impl Namespace {
             value["require_two_factor_authentication"] =
                 json!(self.require_two_factor_authentication);
             value["two_factor_grace_period"] = json!(self.two_factor_grace_period);
-        } else if self.kind == "user" {
-            let fields = value.as_object_mut().expect("namespace is an object");
-            fields.remove("full_name");
-            fields.remove("visibility");
-            fields.remove("access_level");
+        } else {
             let avatar = self
                 .personal_owner_id
                 .map(|id| format!("{}api/v4/users/{id}/avatar", app.origin));
-            fields.insert("avatar_url".into(), json!(avatar));
+            value["avatar_url"] = json!(avatar);
         }
         value
     }
@@ -233,7 +241,7 @@ impl Namespace {
 const SELECT:&str="SELECT n.id,n.path,n.name,n.full_path,n.kind,n.visibility,forge_group_archived(n.id) AS archived,n.created_at,n.parent_id,coalesce(a.access_level,0) AS access_level,n.project_creation_level,n.subgroup_creation_level,n.require_two_factor_authentication,n.two_factor_grace_period,n.lfs_enabled,n.request_access_enabled,n.allow_mfa_for_subgroups,
     CASE WHEN n.kind='user' THEN (SELECT u.api_id FROM accounts u WHERE u.username=n.personal_owner) END AS personal_owner_id,
     n.shared_runners_enabled,n.allow_descendants_override_disabled_shared_runners,
-    n.description,n.deletion_marked_at,forge_group_pending_deletion(n.id) AS pending_deletion,
+    n.description,n.default_branch_name,n.deletion_marked_at,forge_group_pending_deletion(n.id) AS pending_deletion,
     (n.deletion_marked_at AT TIME ZONE 'UTC')::date+forge_deletion_days() AS permanent_deletion_date,
     (SELECT string_agg(p.name,' / ' ORDER BY k.ordinality) FROM unnest(n.traversal_ids) WITH ORDINALITY k(id,ordinality)
     JOIN namespaces p ON p.id=k.id) AS full_name";
@@ -664,6 +672,7 @@ struct NewGroup {
     request_access_enabled: Option<bool>,
     avatar: Option<String>,
     description: Option<String>,
+    default_branch: Option<String>,
     name: String,
     path: String,
     parent_id: Option<i64>,
@@ -679,6 +688,8 @@ struct EditGroup {
     shared_runners_setting: Option<Value>,
     name: Option<String>,
     description: Option<String>,
+    #[serde(default, deserialize_with = "super::present")]
+    default_branch: Option<Option<String>>,
     path: Option<String>,
     visibility: Option<String>,
     #[serde(default, deserialize_with = "super::optional_boolean")]
@@ -726,6 +737,15 @@ pub(crate) fn validate_name(name: &str) -> WebResult<()> {
     }
     Ok(())
 }
+
+fn group_default_branch(value: Option<&str>) -> WebResult<Option<&str>> {
+    let branch = value.filter(|name| !name.trim().is_empty());
+    if branch.is_some_and(|name| name.chars().count() > 255 || name.chars().any(char::is_control)) {
+        return Err(bad_request("Invalid group default branch"));
+    }
+    Ok(branch)
+}
+
 #[derive(Deserialize)]
 pub(super) struct GroupForm {
     #[serde(rename = "group[name]")]
@@ -781,6 +801,7 @@ async fn create(
     }
     let (actor, token) = crate::access::authenticated_v4(&app.db, &headers).await?;
     validate_name(&input.name)?;
+    let branch = group_default_branch(input.default_branch.as_deref())?;
     if let Some(text) = &input.description {
         issues::validate_text(text, 2000, false)?;
     }
@@ -834,8 +855,8 @@ async fn create(
     };
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO namespaces(kind,path,name,parent_id,project_creation_level,subgroup_creation_level,visibility,setup_for_company,jobs_to_be_done,require_two_factor_authentication,two_factor_grace_period,description,lfs_enabled,
-            shared_runners_enabled,allow_descendants_override_disabled_shared_runners,request_access_enabled)
-         VALUES('group',$1,$2,$3,coalesce($4,'developer'),coalesce($5,'maintainer'),$6,$7,$8,$9,coalesce($10,48),$11,coalesce($12,true),$13,$14,coalesce($15,true)) RETURNING id",
+            shared_runners_enabled,allow_descendants_override_disabled_shared_runners,request_access_enabled,default_branch_name)
+         VALUES('group',$1,$2,$3,coalesce($4,'developer'),coalesce($5,'maintainer'),$6,$7,$8,$9,coalesce($10,48),$11,coalesce($12,true),$13,$14,coalesce($15,true),$16) RETURNING id",
     )
     .bind(input.path)
     .bind(input.name)
@@ -846,6 +867,7 @@ async fn create(
     .bind(input.require_two_factor_authentication).bind(input.two_factor_grace_period)
     .bind(input.description).bind(input.lfs_enabled)
     .bind(runners_enabled).bind(allow_override).bind(input.request_access_enabled)
+    .bind(branch)
     .fetch_one(&mut *tx)
     .await
     .map_err(route_error)?;
@@ -873,6 +895,7 @@ async fn edit(
     if let Some(name) = &input.name {
         validate_name(name)?;
     }
+    let branch = group_default_branch(input.default_branch.as_ref().and_then(Option::as_deref))?;
     if let Some(text) = &input.description {
         issues::validate_text(text, 2000, false)?;
     }
@@ -889,7 +912,8 @@ async fn edit(
     if let Some(setting) = input.shared_runners_setting {
         shared_runners::edit(&mut tx, &group, setting).await?;
     }
-    sqlx::query("UPDATE namespaces SET name=coalesce($2,name),project_creation_level=coalesce($3,project_creation_level),subgroup_creation_level=coalesce($4,subgroup_creation_level),require_two_factor_authentication=coalesce($5,require_two_factor_authentication),two_factor_grace_period=coalesce($6,two_factor_grace_period),description=coalesce($7,description),visibility=coalesce($8,visibility),lfs_enabled=coalesce($9,lfs_enabled),request_access_enabled=coalesce($10,request_access_enabled) WHERE id=$1")
+    sqlx::query("UPDATE namespaces SET name=coalesce($2,name),project_creation_level=coalesce($3,project_creation_level),subgroup_creation_level=coalesce($4,subgroup_creation_level),require_two_factor_authentication=coalesce($5,require_two_factor_authentication),two_factor_grace_period=coalesce($6,two_factor_grace_period),description=coalesce($7,description),visibility=coalesce($8,visibility),lfs_enabled=coalesce($9,lfs_enabled),request_access_enabled=coalesce($10,request_access_enabled),
+        default_branch_name=CASE WHEN $11 THEN $12 ELSE default_branch_name END WHERE id=$1")
         .bind(group.id)
         .bind(input.name)
         .bind(input.levels.project_creation_level)
@@ -900,6 +924,8 @@ async fn edit(
         .bind(input.visibility)
         .bind(input.lfs_enabled)
         .bind(input.request_access_enabled)
+        .bind(input.default_branch.is_some())
+        .bind(branch)
         .execute(&mut *tx)
         .await
         .map_err(internal)?;
