@@ -50,6 +50,16 @@ compose=(compose_config --project-directory . -p gitcrab -f deploy/compose/host.
     fi
 )
 
+# Compose 2.38 omits false from bind JSON, while 5.8 omits true.
+ruby -ryaml - <<'RUBY'
+{"host" => "gitcrab-web", "ce" => "app"}.each do |stack, service|
+  path = "deploy/compose/#{stack}-assets.yaml"
+  mounts = YAML.safe_load(File.read(path)).dig("services", service, "volumes")
+  assets = mounts.select { |mount| mount["target"] == "/opt/forge/ce-web" }
+  abort "#{path} must disable create_host_path" unless assets.one? && assets.first.dig("bind", "create_host_path") == false
+end
+RUBY
+
 check_profile() {
     local stack=$1 profile=$2 ui=$3 mode=$4
     local options=(--project-directory . -p gitcrab -f "deploy/compose/$stack.yaml")
@@ -100,7 +110,8 @@ check_profile() {
             $env.FORGE_REQUIRE_CE_ASSETS == "true" and $env.FORGE_STOCK_ASSETS_DIR == "/opt/forge/ce-web" and
             $env.FORGE_GRAVATAR_ENABLED == "false" and
             ($assets | length) == 1 and ($assets[0] | .type == "bind" and .read_only and
-                .source == env.FORGE_STOCK_ASSETS_DIR and .bind.create_host_path == false)
+                .source == env.FORGE_STOCK_ASSETS_DIR and
+                (.bind | type == "object" and (has("create_host_path") == false or .create_host_path == false)))
          else $assets == [] and $env.FORGE_REQUIRE_CE_ASSETS == null and $env.FORGE_STOCK_ASSETS_DIR == null end) and
         (if $profile == "https" then
             .volumes.caddy_data.name == "gitcrab_caddy_data" and ($s.proxy.networks | keys) == ["edge"] and
