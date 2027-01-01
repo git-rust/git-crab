@@ -54,7 +54,7 @@ data-encoding = "2"
 # Enable type and migration support on the PostgreSQL driver directly. SQLx's
 # cross-database features also resolve the unused MySQL driver and legacy RSA.
 sqlx = { version = "=0.8.6", default-features = false, features = ["runtime-tokio", "postgres", "derive"] }
-sqlx-postgres = { version = "=0.8.6", default-features = false, features = ["chrono", "uuid", "json", "migrate"] }
+sqlx-postgres = { version = "=0.9.1", default-features = false, features = ["chrono", "uuid", "json", "migrate"] }
 sqlx-core = { version = "=0.8.6", default-features = false, features = ["migrate"] }
 sqlx-macros = { version = "=0.8.6", default-features = false, features = ["migrate"] }
 tempfile = "3"
