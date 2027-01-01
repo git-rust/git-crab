@@ -16,7 +16,8 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) for commands, [the compatibility checkli
 | API, web and permissions | `src/v4/`, `src/web.rs`, `src/web/`, `src/access.rs`, `src/access/` |
 | Git, SSH and CI | `src/git_http.rs`, `src/ssh.rs`, `src/ci/` |
 | UI and upstream assets | [frontend guide](tools/frontend/README.md), [sources and notices](docs/upstream.md) |
-| Integration and CE comparisons | `tests/server.rs`, `tests/server/`, [compatibility tests](tests/compat/README.md), [upstream QA](qa/gitlab_e2e/README.md), `interop/` |
+| Integration and CE comparisons | `tests/server.rs`, `tests/server/`, [compatibility tests](tests/compat/README.md), [upstream QA](qa/gitlab_e2e/README.md) |
+| Optional Rust adapters | [git-crab-compat](https://github.com/git-rust/git-crab-compat) at `tools/ce/interop/`. Follow the [adapter setup](CONTRIBUTING.md#optional-rust-adapters) for adapter checks and full coverage. |
 | Packaging and installation | `Dockerfile`, [deployment guide](deploy/README.md), `.github/workflows/` |
 
 ## Change and verify

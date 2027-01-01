@@ -10,10 +10,10 @@
 !web/**
 !migrations/
 !migrations/**
-!interop/ce-web/Cargo.toml
-!interop/ce-web/Cargo.lock
-!interop/ce-web/src/**
-!interop/ce-web/graphql/**
+!tools/ce/interop/ce-web/Cargo.toml
+!tools/ce/interop/ce-web/Cargo.lock
+!tools/ce/interop/ce-web/src/**
+!tools/ce/interop/ce-web/graphql/**
 !scripts/package-ce.py
 !scripts/ce-19.6.2-*-assets.json
 !tests/fixtures/ce-19.6.2/ce-web-routes.tsv

@@ -9,7 +9,16 @@ From the repository root, identify the affected package and observable behavior.
 
 1. Find the user entry point and the nearest test. For a server integration case check its registration in `tests/server.rs` and the test name in `tests/server/`. Reproduce the problem with a focused Rust test before editing the handler.
 2. Check both an authorized and denied role. For writes, verify the state after denial, concurrent changes and a retry. Preserve applied SQLx migrations.
-3. Run the exact test, then `./scripts/check-rust PACKAGE` with `forge-server`, `forge-ce-web`, `forge-gitaly` or `forge-ce-work-items`. For dependency changes run `./scripts/check-dependencies`. Follow [the integration instructions](../../../CONTRIBUTING.md#integration-and-browser-tests) for the local suite, including its exclusion of the paired crash replay.
+3. Run the exact test, then `./scripts/check-rust forge-server` for the standalone server. Follow [the integration instructions](../../../CONTRIBUTING.md#integration-and-browser-tests) for the local suite, including its exclusion of the paired crash replay.
+
+Before checking adapters or dependencies, prepare the pinned submodule from the repository root.
+
+```sh
+git submodule update --init --depth 1 -- tools/ce
+python3 -B tools/ce/benchmark/run prepare "$PWD"
+```
+
+With the adapters prepared, `./scripts/check-rust` checks all four packages. Otherwise it checks the server alone. To check a single adapter, pass `forge-ce-web`, `forge-gitaly` or `forge-ce-work-items`. For dependency changes run `./scripts/check-dependencies`, which requires all four manifests.
 
 For a project visibility change, run this example as a non-root user with local PostgreSQL tools.
 

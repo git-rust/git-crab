@@ -1,6 +1,6 @@
 # Evaluate the GitCrab Linux archive
 
-Use a fresh Debian 13 (trixie) system on amd64 or arm64. The binary links to the system libraries. Other distributions and older glibc versions are untested. The archive contains the standalone server and its embedded UI. The [CE reference environment](https://github.com/git-rust/git-crab/blob/main/docs/ce-web.md) builds the optional `forge-ce-web` adapter separately.
+Use a fresh Debian 13 (trixie) system on amd64 or arm64. The binary links to the system libraries. Other distributions and older glibc versions are untested. The archive contains the standalone server and its embedded UI. You can run the archive without Git submodules. The [CE reference environment](https://github.com/git-rust/git-crab/blob/main/docs/ce-web.md) builds the optional `forge-ce-web` gateway separately from the `tools/ce` submodule in a GitCrab source checkout.
 
 Choose a published version from [GitHub Releases](https://github.com/git-rust/git-crab/releases). Download the assets together into an empty directory and [verify provenance and checksums](https://github.com/git-rust/git-crab/blob/main/docs/releasing.md#verify-a-download) before extraction. Set `version` to the verified version without the `v` prefix.
 

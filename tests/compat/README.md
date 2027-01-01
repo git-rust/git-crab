@@ -326,6 +326,15 @@ round, target and CE revision. The local REST report must also match the clean
 GitCrab checkout and executable digest. Standalone reports omit the paired
 run ID and round. The candidate report retains evidence hashes
 for each suite on both targets.
+
+`forge.server_tree_sha256` hashes the selected [Git tree entries](replacement_report.py#L26).
+After the adapter move, the `tools/ce` gitlink replaces the old `interop/` entries.
+Keep earlier reports with their original hash scope. Set `SERVER_SHA` to
+`forge.revision` and run `git rev-parse "$SERVER_SHA:tools/ce"` in GitCrab
+to recover the companion revision. The driver checks that revision and
+tracked files before and after each run. `forge.binary_sha256` covers the
+server executable only. Adapter runs still need separate binary digests.
+
 Each run creates new local projects. A round label alone cannot establish
 that an instance was restored or that the full two-way exchange passed.
 

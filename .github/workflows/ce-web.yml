@@ -5,7 +5,8 @@ on:
     paths:
       - .github/workflows/ce-web.yml
       - .dockerignore
-      - interop/ce-web/**
+      - .gitmodules
+      - tools/ce
       - src/v4/web_repository/stock_job/**
       - qa/ce-web.compose.yaml
       - qa/test-ce-web.sh
@@ -25,5 +26,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Check out the pinned CE gateway
+        run: git submodule update --init --depth 1 -- tools/ce
       - name: Check startup, restart and port conflict on GitLab CE 19.6.2
         run: bash qa/test-ce-web.sh

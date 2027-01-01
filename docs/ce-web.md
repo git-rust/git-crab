@@ -4,9 +4,10 @@ The `forge-ce-web` gateway forwards HTTP requests to GitLab FOSS CE 19.6.2. Rail
 
 ## Start a local lab
 
-The gateway has its own [Cargo manifest](../interop/ce-web/Cargo.toml) and [lockfile](../interop/ce-web/Cargo.lock). Run these commands from the repository root with Docker Compose v2. The reference stack uses a separate Compose project and volumes.
+GitCrab pins the [compatibility repository](https://github.com/git-rust/git-crab-compat) at `tools/ce`. The gateway uses its own Cargo manifest and lockfile in `tools/ce/interop/ce-web`. Run these commands from the GitCrab repository root with Docker Compose v2. The reference stack uses a separate Compose project and volumes.
 
 ```sh
+git submodule update --init -- tools/ce
 docker compose -f qa/ce-web.compose.yaml config --quiet
 docker compose -f qa/ce-web.compose.yaml up -d --build --wait --wait-timeout 720
 docker compose -f qa/ce-web.compose.yaml ps
@@ -16,11 +17,23 @@ Open [the sign-in page](http://localhost:3443/users/sign_in). GitLab stores the 
 
 The [reference configuration](../qa/ce-web.compose.yaml) publishes only the gateway, on host loopback. Inside the Compose network the gateway connects to `http://gitlab:8080` (NGINX). Puma listens on `127.0.0.1:8188` inside the GitLab container and keeps its Unix socket for Workhorse. Neither Rails nor PostgreSQL has a published port. Changing the browser port leaves both internal ports unchanged.
 
+## Build the gateway locally with Cargo
+
+From the GitCrab repository root, prepare the adapter sources for the current server checkout. The Docker build reads the shared job trace formatter directly from the server build context and skips this preparation step.
+
+```sh
+git submodule update --init -- tools/ce
+python3 -B tools/ce/benchmark/run prepare "$PWD"
+cargo build --locked --manifest-path tools/ce/interop/ce-web/Cargo.toml
+```
+
 ## Check the reference server
 
-Run `bash qa/test-ce-web.sh` with ports 3443 and 3444 free, Bash, GNU timeout, curl, jq and OpenSSL. The test creates a random Compose project with fresh volumes. It starts the default gateway, checks the generated listeners and NGINX readiness, then verifies an authenticated `GET /api/v4/version` and the sign-in form through the gateway. A second start recreates the containers on port 3444 using the same volumes and the same temporary read-only API token. Both starts require a stable Puma process. The final check deliberately forces a port conflict and expects readiness to fail. The test removes its own volumes on exit.
+Run `bash qa/test-ce-web.sh` with ports 3443 and 3444 free, Bash, GNU timeout, curl, jq and OpenSSL. The test builds the pinned gateway from the initialized `tools/ce` submodule by default. To reuse a local gateway image without checking out the submodule, set `CE_WEB_TEST_IMAGE` to its image name.
 
-The [reference lab workflow](../.github/workflows/ce-web.yml) runs this check on pull requests that change the Compose file or test. By default the test builds the gateway from the checkout. To reuse a local gateway image, set `CE_WEB_TEST_IMAGE` to its image name. Run [GitCrab server tests](../CONTRIBUTING.md#integration-and-browser-tests) separately.
+The test creates a random Compose project with fresh volumes. It starts the default gateway, checks the generated listeners and NGINX readiness, then verifies an authenticated `GET /api/v4/version` and the sign-in form through the gateway. A second start recreates the containers on port 3444 using the same volumes and the same temporary read-only API token. Both starts require a stable Puma process. The final check deliberately forces a port conflict and expects readiness to fail. The test removes its own volumes on exit.
+
+The [reference lab workflow](../.github/workflows/ce-web.yml) runs this check on pull requests that change the submodule, shared job formatter, Docker context rules, Compose file, test script or workflow. Run [GitCrab server tests](../CONTRIBUTING.md#integration-and-browser-tests) separately.
 
 ## Diagnose an unhealthy lab
 

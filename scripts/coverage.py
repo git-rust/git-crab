@@ -15,11 +15,11 @@ import xml.etree.ElementTree as ET
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGES = {
     "forge-server": "Cargo.toml",
-    "forge-ce-web": "interop/ce-web/Cargo.toml",
-    "forge-gitaly": "interop/gitaly/Cargo.toml",
-    "forge-ce-work-items": "interop/ce-work-items/Cargo.toml",
+    "forge-ce-web": "tools/ce/interop/ce-web/Cargo.toml",
+    "forge-gitaly": "tools/ce/interop/gitaly/Cargo.toml",
+    "forge-ce-work-items": "tools/ce/interop/ce-work-items/Cargo.toml",
 }
-SOURCES = ("src/", "interop/ce-web/src/", "interop/gitaly/src/", "interop/ce-work-items/src/")
+SOURCES = tuple((Path(manifest).parent / "src").as_posix() + "/" for manifest in PACKAGES.values())
 PAIRED = "migration_rehearsal::rollback::replay_confirmed_writes_after_a_crash"
 
 
@@ -28,7 +28,8 @@ def read_lcov(lines):
     current = None
     for line in lines:
         if line.startswith("SF:"):
-            path = Path(line[3:].strip()).resolve()
+            # The gateway includes shared modules through tools/ce/benchmark/server.
+            path = (ROOT / line[3:].strip()).resolve()
             current = None
             if path.is_relative_to(ROOT):
                 name = path.relative_to(ROOT).as_posix()
@@ -132,9 +133,9 @@ def run_tests(label, command):
 # Inspect production objects before merging in unit-test hits.
 CHILD_PROBES = {
     "src/health.rs": "let mut cache = app.probe.checks.lock()",
-    "interop/ce-web/src/main.rs": "let listener = tokio::net::TcpListener::bind(options.listen)",
-    "interop/ce-web/src/pipeline_inputs.rs": 'id.split_once("/jobs/")',
-    "interop/ce-web/src/pipeline_inputs/job.rs": "fetch_archive(gateway, self.job_archive_request(id)?)",
+    "tools/ce/interop/ce-web/src/main.rs": "let listener = tokio::net::TcpListener::bind(options.listen)",
+    "tools/ce/interop/ce-web/src/pipeline_inputs.rs": 'id.split_once("/jobs/")',
+    "tools/ce/interop/ce-web/src/pipeline_inputs/job.rs": "fetch_archive(gateway, self.job_archive_request(id)?)",
 }
 
 

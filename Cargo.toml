@@ -1,5 +1,5 @@
 [workspace]
-exclude = ["interop/ce-web", "interop/gitaly", "interop/ce-work-items"]
+exclude = ["tools/ce/interop/ce-web", "tools/ce/interop/gitaly", "tools/ce/interop/ce-work-items"]
 resolver = "3"
 
 [workspace.lints.clippy]

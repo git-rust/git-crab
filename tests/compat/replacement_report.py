@@ -23,7 +23,18 @@ SUITES = {
     "performance": "E07.02.02-01",
     "paired_fixture": "E01.02.01-01",
 }
-SERVER_SOURCE = ("Cargo.toml", "Cargo.lock", "build.rs", "rust-toolchain.toml", "src", "migrations", "web", "tools/frontend", "interop")
+SERVER_SOURCE = ("Cargo.toml", "Cargo.lock", "build.rs", "rust-toolchain.toml", "src", "migrations", "web",
+                 "tools/frontend", "tools/ce")
+
+
+def verified_revision():
+    ce_tools.require(ce_tools.SCHEMA_VALIDATOR)
+    revision = git(ROOT, "rev-parse", "HEAD")
+    companion = ROOT / "tools/ce"
+    if (git(companion, "rev-parse", "HEAD") != git(ROOT, "rev-parse", f"{revision}:tools/ce")
+            or git(companion, "status", "--porcelain", "--untracked-files=no")):
+        raise SystemExit("Expected the clean tools/ce checkout pinned by GitCrab")
+    return revision
 
 
 def write_log(path, log, secrets):
@@ -196,7 +207,7 @@ def main():
         parser.error("Keep evidence outside both source checkouts")
     if git(args.upstream, "status", "--porcelain", "--untracked-files=no", "--", "qa"):
         parser.error("Expected the clean pinned FOSS QA source")
-    ce_tools.require(ce_tools.SCHEMA_VALIDATOR)
+    server_revision = verified_revision()
     try:
         declarations, sources = qa_report.declarations(args.declarations, args.upstream)
         plan = qa_report.selection(declarations)
@@ -212,8 +223,8 @@ def main():
         parser.error("CE /api/v4/version does not identify the pinned FOSS 19.6.2 build")
     with open(smoke.BINARY, "rb") as binary:
         digest = hashlib.file_digest(binary, "sha256").hexdigest()
-    server_tree = subprocess.check_output(["git", "-C", ROOT, "ls-tree", "-r", "HEAD", "--", *SERVER_SOURCE])
-    report = {"forge": {"revision": git(ROOT, "rev-parse", "HEAD"), "binary_sha256": digest,
+    server_tree = subprocess.check_output(["git", "-C", ROOT, "ls-tree", "-r", server_revision, "--", *SERVER_SOURCE])
+    report = {"forge": {"revision": server_revision, "binary_sha256": digest,
                         "server_tree_sha256": hashlib.sha256(server_tree).hexdigest(),
                         "source_dirty": bool(git(ROOT, "status", "--porcelain", "--untracked-files=no"))},
               "ce": {"source_revision": PIN, "api_revision": version["revision"], "version": version["version"]},
@@ -248,7 +259,7 @@ def main():
         examples[target], schemas[target] = target_checks(args, target, settings, report, secrets)
     with open(smoke.BINARY, "rb") as binary:
         if (hashlib.file_digest(binary, "sha256").hexdigest() != digest
-                or git(ROOT, "rev-parse", "HEAD") != report["candidate"]["revision"]
+                or verified_revision() != report["candidate"]["revision"]
                 or git(ROOT, "status", "--porcelain", "--untracked-files=no")):
             parser.error("Candidate changed during the paired run")
     report["contracts"] = qa_report.join(declarations, plan, examples, schemas)

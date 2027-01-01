@@ -35,7 +35,7 @@ services:
     stop_grace_period: 1m
     build:
       context: ..
-      dockerfile: interop/ce-web/Dockerfile
+      dockerfile: tools/ce/interop/ce-web/Dockerfile
     environment:
       FORGE_CE_WEB_UPSTREAM: http://gitlab:8080
       FORGE_CE_WEB_PUBLIC_URL: ${FORGE_CE_WEB_PUBLIC_URL:-http://localhost:${FORGE_CE_WEB_PORT:-3443}}
