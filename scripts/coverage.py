@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Measure Linux Rust line coverage, including killed child servers."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -80,6 +81,30 @@ def output_of(*args):
     return subprocess.check_output(args, text=True).strip()
 
 
+def coverage_revisions():
+    def head(root):
+        top, revision = output_of("git", "-C", root, "rev-parse", "--show-toplevel", "HEAD").splitlines()
+        if Path(top).resolve() != root or not re.fullmatch(r"[a-f0-9]{40}", revision):
+            raise ValueError("Invalid coverage checkout")
+        return revision
+
+    server = head(ROOT)
+    compat = head(ROOT / "tools/ce")
+    link = output_of("git", "-C", ROOT, "ls-tree", server, "--", "tools/ce")
+    if link != f"160000 commit {compat}\ttools/ce":
+        raise ValueError("tools/ce revision does not match the server gitlink")
+    return server, compat
+
+
+def binary_summary(binary, production):
+    if (str(binary) not in production or binary.is_symlink()
+            or not binary.is_file() or not os.access(binary, os.X_OK)):
+        raise ValueError(f"Expected production executable {binary.name}")
+    with binary.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    return f"- Instrumented `{binary.name}` SHA-256 `{digest}`"
+
+
 def objects(command, package, harness=None):
     artifacts = set()
     for line in output_of(*command, "--message-format=json-render-diagnostics").splitlines():
@@ -156,6 +181,7 @@ def child_hits(files):
 
 def measure(temp, output, prepare=False):
     start = time.time()
+    server_revision, compat_revision = coverage_revisions()
     # Cargo only applies this wrapper to workspace members, excluding dependencies.
     wrapper = temp / "instrument"
     # dash drops Cargo's CARGO_BIN_EXE_forge-server variable because of the hyphen.
@@ -165,13 +191,14 @@ def measure(temp, output, prepare=False):
     profiles.mkdir()
     # The integration harness embeds the absolute path of the server binary.
     # On hosted runners the checkout path is the same in every job.
-    target = ROOT / "target" if prepare else temp / "target"
+    target = ROOT / "target" if prepare else temp.resolve() / "target"
     os.environ.update(RUSTC_WORKSPACE_WRAPPER=str(wrapper), CARGO_TARGET_DIR=str(target),
                       CARGO_PROFILE_DEV_DEBUG="0", CARGO_INCREMENTAL="0",
                       LLVM_PROFILE_FILE=str(profiles / "%8m%c.profraw"))
     production, tests = set(), set()
-    summary = [f"## Rust coverage for {output_of('git', 'rev-parse', 'HEAD')}", "",
-               output_of("rustc", "--version"), output_of("postgres", "--version"), ""]
+    summary = [f"## Rust coverage for {server_revision}", "",
+               output_of("rustc", "--version"), output_of("postgres", "--version"), "",
+               f"- tools/ce revision `{compat_revision}`"]
     for package, manifest in PACKAGES.items():
         args = ["--locked", "--all-features", "-p", package, "--manifest-path", manifest]
         production.update(objects(["cargo", "build", *args], package))
@@ -185,11 +212,13 @@ def measure(temp, output, prepare=False):
     if not prepare:
         summary.append(run_tests("PostgreSQL", ["cargo", "test", "--locked", "-p", "forge-server", "--test", "server",
                                                 "--", "--ignored", "--skip", PAIRED]))
-    os.environ["FORGE_BIN"] = str(target / "debug/forge-server")
+    server = target / "debug/forge-server"
+    gateway = target / "debug/forge-ce-web"
+    summary.extend(binary_summary(binary, production) for binary in (server, gateway))
+    os.environ["FORGE_BIN"] = str(server)
     summary.append(run_manual_bridge())
     if subprocess.run([sys.executable, "tests/smoke.py"], capture_output=True).returncode:
         raise RuntimeError("Git and PostgreSQL smoke failed")
-    gateway = target / "debug/forge-ce-web"
     if subprocess.run([sys.executable, "tests/ce_web_gateway.py", gateway], capture_output=True).returncode:
         raise RuntimeError("CE web gateway loopback test failed")
     summary.extend(["- Git and PostgreSQL smoke passed", "- CE web gateway and job artifacts passed",
