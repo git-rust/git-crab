@@ -1,5 +1,5 @@
 use super::{Project, issues};
-use crate::access::{WebError, WebResult, internal};
+use crate::access::{Permission, WebError, WebResult, internal};
 use axum::{
     Json,
     http::{HeaderMap, StatusCode},
@@ -18,6 +18,17 @@ pub(crate) enum Level {
 }
 
 impl Level {
+    pub(super) fn feature_available(self, project: &Project, private_minimum: Permission) -> bool {
+        match self {
+            Self::Enabled => true,
+            Self::Private => project
+                .direct_level
+                .max(project.group_level)
+                .is_some_and(|level| level >= i32::from(private_minimum.level())),
+            Self::Disabled => false,
+        }
+    }
+
     pub(super) fn from_value(
         value: Option<&Value>,
         message: &'static str,

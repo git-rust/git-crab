@@ -411,15 +411,8 @@ pub(super) async fn page(
                 row["public_jobs"] = json!(public_jobs);
                 row["builds_access_level"] = json!(builds_access_level);
                 // Feature availability is distinct from permission to read individual jobs.
-                let jobs_enabled = match builds_access_level {
-                    super::ci_visibility::Level::Disabled => false,
-                    super::ci_visibility::Level::Private => p
-                        .direct_level
-                        .max(p.group_level)
-                        .is_some_and(|level| level >= 10),
-                    super::ci_visibility::Level::Enabled => true,
-                };
-                row["jobs_enabled"] = json!(jobs_enabled);
+                row["jobs_enabled"] =
+                    json!(builds_access_level.feature_available(p, Permission::Guest));
             }
             if !viewer.is_empty() {
                 let api = format!("{}api/v4/projects/{}", app.origin, p.api_id);
@@ -435,9 +428,9 @@ pub(super) async fn page(
                     links["issues"] = json!(format!("{api}/issues"));
                 }
                 // Keep the legacy NULL fallback of forge_merge_requests_available.
-                let enabled = meta.merge_requests_access_level.is_none_or(|level| {
-                    super::merge_request_access::permits(level, p.direct_level.max(p.group_level))
-                });
+                let enabled = meta
+                    .merge_requests_access_level
+                    .is_none_or(|level| level.feature_available(p, Permission::Read));
                 row["can_create_merge_request_in"] = json!(
                     enabled
                         && crate::project_contribution::allowed(viewer, p.code_visible())
@@ -480,10 +473,11 @@ pub(super) async fn page(
                 row["container_expiration_policy"] =
                     super::registry_repositories::cleanup::default_policy(meta.created_at);
             }
-            if app.registry_signer.is_some() {
-                row["container_registry_access_level"] =
-                    json!(meta.container_registry_access_level);
-            }
+            row["container_registry_access_level"] = json!(meta.container_registry_access_level);
+            row["container_registry_enabled"] = json!(
+                meta.container_registry_access_level
+                    .feature_available(p, Permission::Read)
+            );
         }
         if let Some(imported) = meta.imported {
             row["import_status"] = json!(if imported { "finished" } else { "none" });
