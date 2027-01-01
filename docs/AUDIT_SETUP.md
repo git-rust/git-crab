@@ -2,7 +2,7 @@
 
 Run `./scripts/audit.sh` from a Linux checkout. Use the [contributor checks](../CONTRIBUTING.md) for the affected packages and the [Quality workflow](../.github/workflows/quality.yml) for CI coverage. The audit adds local diagnostics. It does not run the test suites, compare servers or edit source files.
 
-## Codex Setup Script
+## Install the audit tools
 
 Run this Bash block from the repository root with network access, Git, a C/C++ toolchain, pkg-config, rustup, Python 3, pip and ripgrep. The Z3 wheel provides the shared library for a user-local install. With a matching system Z3 development package, omit the wheel and its environment variables.
 
@@ -41,16 +41,30 @@ cargo clippy --all-targets --locked
 ruff check
 ```
 
-The full `./scripts/audit.sh` run also invokes `cargo rapx perf` when available. Budget for it separately. The [first run](../AUDIT_SUMMARY.md) on the server exceeded 96 minutes and used over 15 GiB of resident memory before it was stopped. GitHub Actions does not run this step.
+The full `./scripts/audit.sh` run also invokes `cargo rapx perf` when available.
+Budget for it separately. The [first server run](https://github.com/git-rust/git-crab/blob/f8b8b7d0a62777d549a9566208ebaf1425e0fc52/AUDIT_SUMMARY.md#L21)
+reached 15.33 GiB of resident memory after 96 minutes and was stopped.
+The library and adapter checks completed, leaving the server binary unmeasured.
+GitHub Actions skips this step.
 
 ## Reading the reports
 
 Each run replaces the nine text reports in the ignored `audit_reports/` directory. Keep them private. A missing tool writes `SKIPPED: <tool>` to the console and its report. Inspect skips even on exit 0. Any failed check gives exit 1 after the other checks run. Both matches and no matches are normal outcomes for ripgrep. Review the matching lines in context.
 
-- `check.txt` and `clippy.txt` cover all targets of the default workspace members. In `scripts/check-rust` the five new warning lints stay warnings under `-D warnings`. The `dbg_macro` ban and existing checks still fail the build.
+- `check.txt` and `clippy.txt` cover the root package, including tests and examples. Count diagnostics by target before attributing warnings to production code. Use [check-rust](../scripts/check-rust) to include the three separate adapter manifests.
 - `rapx_deslopify.txt`, `rapx_audit.txt` and optional `rapx_perf.txt` cover RAPx's default targets. The script forwards `--locked` to Cargo.
-- `deny.txt` uses the full `cargo deny check` with [deny.toml](../deny.toml). CI checks advisories across three manifests with [check-dependencies](../scripts/check-dependencies). `ruff.txt` uses [ruff.toml](../ruff.toml) from the root.
+- `deny.txt` uses the full `cargo deny check` with [deny.toml](../deny.toml). CI runs [check-dependencies](../scripts/check-dependencies) for advisories and treats unmaintained packages as warnings. `ruff.txt` uses [ruff.toml](../ruff.toml) from the root.
 - `stubs.txt` and `unsafe.txt` are line searches. Text such as an HTML placeholder or a test assertion can match.
+
+### Historical baseline
+
+The [first audit](https://github.com/git-rust/git-crab/blob/f8b8b7d0a62777d549a9566208ebaf1425e0fc52/AUDIT_SUMMARY.md#L3-L29)
+used server revision `af2c1355` and audit settings `96bd847a`. It exited 1.
+The full dependency check reported 438 license rejections without an explicit
+allowlist and two unmaintained packages. The advisory check passed.
+RAPx timed out exploring one function in the CE web adapter, so its zero
+reported candidates covered only part of that function. The [file inventory and review notes](https://github.com/git-rust/git-crab/blob/f8b8b7d0a62777d549a9566208ebaf1425e0fc52/AUDIT_SUMMARY.md#L31-L82)
+refer to that checkout. Repeat the checks before drawing conclusions about a newer revision.
 
 ## Project skills
 

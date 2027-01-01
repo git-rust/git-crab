@@ -4,23 +4,17 @@ Use [Docker Hub](../deploy/dockerhub.md) for a prebuilt image or [the host deplo
 
 ## Build a local instance
 
-From the repository root, use Docker Compose and OpenSSL. Create `.env` once. If it exists, keep the password that PostgreSQL used to initialize the database.
-
-```sh
-(umask 077; set -C; printf 'FORGE_DB_PASSWORD=%s\n' "$(openssl rand -hex 32)" > .env)
-docker compose -f compose.native.yaml up --build -d
-docker compose -f compose.native.yaml ps
-```
-
-[Native Compose](../compose.native.yaml) runs PostgreSQL 17, GitCrab and Caddy. It binds HTTPS to `localhost:3443` and Git SSH to `localhost:2222` on loopback. Set `FORGE_HTTPS_PORT` or `FORGE_SSH_PORT` in `.env` to change a port. Keep the named volumes for PostgreSQL, repositories and Caddy certificates. The `down --volumes` option deletes them.
+Follow [Build with Compose](../README.md#build-with-compose) from the checkout
+root. To change the loopback ports before startup, set `FORGE_HTTPS_PORT` or
+`FORGE_SSH_PORT` in `.env`. Run `docker compose ps` to inspect the services.
 
 Once Caddy has generated its local certificate, copy the public CA and check readiness. Adjust the URL if you changed the port.
 
 ```sh
-docker compose -f compose.native.yaml exec -T proxy \
+docker compose exec -T proxy \
   cat /data/caddy/pki/authorities/local/root.crt > forge-local-ca.crt
 curl --fail --cacert forge-local-ca.crt https://localhost:3443/health/ready
-docker compose -f compose.native.yaml exec -T app gitcrab create-user alice
+docker compose exec -T app gitcrab create-user alice
 ```
 
 Trust this CA in your test browser and point Git at it with `GIT_SSL_CAINFO` or `http.sslCAInfo`. The default build includes the [GitLab CE frontend](ce-assets.md).
@@ -34,13 +28,42 @@ For browser sign-in, set a password of 12 to 1,024 UTF-8 bytes. Changing the pas
 ```bash
 read -rs -p 'Browser password for alice ' password
 printf '\n'
-printf '%s\n' "$password" | docker compose -f compose.native.yaml exec -T app gitcrab set-password alice
+printf '%s\n' "$password" | docker compose exec -T app gitcrab set-password alice
 unset password
 ```
 
 For a native process, run `gitcrab set-password alice` on the right side of the pipe. Use the same executable and database as the running server.
 
 To investigate a password login, match the response's `X-Request-Id` with the `correlation_id` in the `password_login` JSON event on standard error. Check the UTC time and `outcome`. Restrict access to logs and keep credentials, cookies and raw request bodies out of incident reports.
+
+## Keep existing Compose volumes
+
+Run Compose from the checkout root. Keep the same project name, environment
+files and database password. Check the original name with `docker compose ls --all`.
+If the directory name changes, pass `-p` with that name on every command.
+Keep an existing `COMPOSE_PROJECT_NAME` or `-p` override. The project name
+determines the prefixes of `database`, `repositories` and, with Caddy, `caddy_data`.
+The `down --volumes` option deletes these volumes.
+
+| Mode | Old command or option | Replacement |
+| --- | --- | --- |
+| Checkout build | `docker compose -f compose.native.yaml up --build -d` | `docker compose up --build -d --wait` |
+| Published image | `docker compose -f compose.hub.yaml` | `docker compose --project-directory . -f deploy/compose/hub.yaml` |
+| Installed host | `docker compose -p gitcrab -f compose.host.yaml` | `docker compose -p gitcrab --project-directory . -f deploy/compose/host.yaml` |
+| Optional overlays | `-f compose.NAME.yaml` | Append `-f deploy/compose/NAME.yaml` after the base file |
+
+Use the same overlays in the same order. For a published image, `hub-ssh`
+adds [Git SSH](../deploy/git-ssh.md) and `ce-assets` mounts [external assets](ce-assets.md).
+Hosts use `host-ssh` or `host-trial` (registration and Git SSH), plus
+`host-assets` for external assets. Keep the host arguments
+`--env-file /etc/gitcrab/host.env --env-file revision.env` and
+[update the installed deployment command](../deploy/README.md#upgrade-an-existing-host)
+before the first upgrade. If you saved the published image configuration as
+`compose.yaml` in a separate directory, keep that file and project name.
+
+[Back up first](#backup-and-restore). Compare the volume names in
+`docker volume ls` before and after the upgrade. Check an existing project,
+its Git refs and permissions [before resuming writes](#verify-an-upgrade-or-recovery).
 
 ## Monitor availability
 
@@ -139,15 +162,16 @@ services:
 
 Run these commands in the checkout matching the original release. Wait for a successful `pg_isready` before restoring. Start the app only after `restore` succeeds.
 
-```sh
-docker compose -p forge-fallback -f compose.native.yaml -f compose.restore.yaml up -d --wait db &&
-docker compose -p forge-fallback -f compose.native.yaml -f compose.restore.yaml exec -T db \
+```bash
+restore=(docker compose -p forge-fallback -f compose.yaml -f compose.restore.yaml)
+"${restore[@]}" up -d --wait db &&
+"${restore[@]}" exec -T db \
   pg_isready -h 127.0.0.1 -U forge -d forge &&
-docker compose -p forge-fallback -f compose.native.yaml -f compose.restore.yaml build app &&
-docker compose -p forge-fallback -f compose.native.yaml -f compose.restore.yaml run --rm --no-deps -T \
+"${restore[@]}" build app &&
+"${restore[@]}" run --rm --no-deps -T \
   -v forge-backup:/rehearsal-backup:ro app restore \
   --repos /var/lib/forge/repositories/restored --source /rehearsal-backup/snapshot &&
-docker compose -p forge-fallback -f compose.native.yaml -f compose.restore.yaml up -d --no-build
+"${restore[@]}" up -d --no-build
 ```
 
 ### Verify an upgrade or recovery
@@ -158,14 +182,14 @@ Check readiness, sign-in, Git refs over HTTPS and SSH, and access for an owner, 
 
 ### Run the packaged upgrade rehearsal
 
-Run [the same test as the image workflow](../deploy/test-upgrade.sh) on an isolated Linux Docker daemon with Bash, Git, curl, jq, OpenSSL, GNU Coreutils and tar. Use a clean checkout at the candidate commit. The following example tests a local build. For a published candidate, pull its verified index by digest and set `GITCRAB_IMAGE` to that reference instead.
+Run [the same test as the image workflow](../qa/test-upgrade.sh) on an isolated Linux Docker daemon with Bash, Git, curl, jq, OpenSSL, GNU Coreutils and tar. Use a clean checkout at the candidate commit. The following example tests a local build. For a published candidate, pull its verified index by digest and set `GITCRAB_IMAGE` to that reference instead.
 
 ```bash
 revision=$(git rev-parse HEAD)
 export GITCRAB_IMAGE="gitcrab-rehearsal:$revision"
 docker build --target native --provenance=false --tag "$GITCRAB_IMAGE" \
   --label "org.opencontainers.image.revision=$revision" .
-bash deploy/test-upgrade.sh
+bash qa/test-upgrade.sh
 ```
 
 The test pins [alpha.1](https://github.com/git-rust/git-crab/releases/tag/v0.1.0-alpha.1), PostgreSQL 17 and Distribution by digest. It resolves the candidate to a local image ID before starting any services. Record the printed image IDs, architecture, source revisions, schema versions and measurements with the release. All data is synthetic. The test publishes random loopback ports and removes its own volumes on exit. Keep shell tracing off to protect temporary credentials.

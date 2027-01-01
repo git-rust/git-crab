@@ -32,7 +32,7 @@ fn pipeline_editor_respects_project_permissions_and_detects_stale_commits() -> s
     reader.expect("GET", editor, None, 403);
     let head = || owner.get(&format!("{scope}/repository/branches/main"))["commit"]["id"].clone();
     let tags = include_str!(
-        "../../frontend/vendor/gitlab/ci/pipeline_editor/graphql/queries/runner_tags.query.graphql"
+        "../../tools/frontend/vendor/gitlab/ci/pipeline_editor/graphql/queries/runner_tags.query.graphql"
     );
     owner.post(
         "/api/v4/user/runners",
@@ -50,13 +50,13 @@ fn pipeline_editor_respects_project_permissions_and_detects_stale_commits() -> s
     let lint = |actor: Api<'_>, yaml: &str, dry_run| {
         actor.graphql(
             include_str!(
-                "../../frontend/vendor/gitlab/ci/pipeline_editor/graphql/mutations/ci_lint.mutation.graphql"
+                "../../tools/frontend/vendor/gitlab/ci/pipeline_editor/graphql/mutations/ci_lint.mutation.graphql"
             ),
             json!({"projectPath":"owner/build","content":yaml,"ref":"main","dryRun":dry_run}),
         )
     };
     let template = include_str!(
-        "../../frontend/vendor/gitlab/ci/pipeline_editor/graphql/queries/get_starter_template.query.graphql"
+        "../../tools/frontend/vendor/gitlab/ci/pipeline_editor/graphql/queries/get_starter_template.query.graphql"
     );
     let starter = owner.graphql(
         template,
@@ -84,14 +84,14 @@ fn pipeline_editor_respects_project_permissions_and_detects_stale_commits() -> s
     let save = |api: Api<'_>, action: &str, sha: &Value, file: &str, yaml: &str, branch: &str| {
         api.graphql(
             include_str!(
-                "../../frontend/vendor/gitlab/ci/pipeline_editor/graphql/mutations/commit_ci_file.mutation.graphql"
+                "../../tools/frontend/vendor/gitlab/ci/pipeline_editor/graphql/mutations/commit_ci_file.mutation.graphql"
             ),
             json!({"action":action,"projectPath":"owner/build","branch":branch,"startBranch":"main",
             "message":"Configure pipeline","filePath":file,"lastCommitId":sha,"content":yaml}),
         )
     };
     let latest_commit = include_str!(
-        "../../frontend/vendor/gitlab/ci/pipeline_editor/graphql/queries/latest_commit_sha.query.graphql"
+        "../../tools/frontend/vendor/gitlab/ci/pipeline_editor/graphql/queries/latest_commit_sha.query.graphql"
     );
     let original = owner.graphql(
         latest_commit,
@@ -130,7 +130,7 @@ fn pipeline_editor_respects_project_permissions_and_detects_stale_commits() -> s
     assert_eq!(head(), latest);
     let read = owner.graphql(
         include_str!(
-            "../../frontend/vendor/gitlab/ci/pipeline_editor/graphql/queries/blob_content.query.graphql"
+            "../../tools/frontend/vendor/gitlab/ci/pipeline_editor/graphql/queries/blob_content.query.graphql"
         ),
         json!({"projectPath":"owner/build","path":file,"ref":"fix/ci"}),
     )?;
@@ -140,7 +140,7 @@ fn pipeline_editor_respects_project_permissions_and_detects_stale_commits() -> s
     );
     let pipeline = owner.graphql(
         include_str!(
-            "../../frontend/vendor/gitlab/ci/pipeline_editor/graphql/queries/get_pipeline_iid.query.graphql"
+            "../../tools/frontend/vendor/gitlab/ci/pipeline_editor/graphql/queries/get_pipeline_iid.query.graphql"
         ),
         json!({"fullPath":"owner/build","sha":original}),
     )?;
@@ -345,7 +345,7 @@ fn repository_blobs_report_text_paths_and_lfs_metadata_with_code_access() {
                "createMergeRequestIn":merge_request, "forkProject":fork})
     };
     let stock_blob_info = include_str!(
-        "../../frontend/vendor/gitlab/app/graphql/queries/repository/blob_info.query.graphql"
+        "../../tools/frontend/vendor/gitlab/app/graphql/queries/repository/blob_info.query.graphql"
     );
     let stock_readme = |actor: Option<&str>, project: &Value| {
         query(

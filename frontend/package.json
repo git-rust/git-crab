@@ -1,9 +1,0 @@
-{
-  "name": "gitcrab-ce",
-  "private": true,
-  "scripts": {
-    "upstream": "node verify_sources.mjs --checkout",
-    "verify": "python3 ../scripts/package-ce.py",
-    "package": "python3 ../scripts/package-ce.py --from-container"
-  }
-}

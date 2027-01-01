@@ -98,7 +98,7 @@ install_release() {
         phase='verifying the staged installation'
         cd "$release"
         [[ -s $config && -x $entry && $(git rev-parse HEAD) == "$revision" ]]
-        git diff --quiet "$revision" -- compose.host.yaml compose.hub.yaml deploy/gitcrab-deploy
+        git diff --quiet "$revision" -- deploy/compose/host.yaml deploy/compose/hub.yaml deploy/gitcrab-deploy
         cmp "$entry" deploy/gitcrab-deploy
         grep -Fxq "GITCRAB_DOMAIN=$domain" "$config"
         printf 'GITCRAB_REVISION=%s\nGITCRAB_DIGEST=%s\n' "$revision" "$digest" | cmp - revision.env
@@ -131,7 +131,7 @@ install_release() {
         git clone -q --depth 1 --filter=blob:none --no-checkout https://github.com/git-rust/git-crab.git "$work/checkout"
         cd "$work/checkout"
         git fetch -q --depth 1 --filter=blob:none origin "$revision"
-        git sparse-checkout set --no-cone /compose.host.yaml /compose.hub.yaml /deploy/gitcrab-deploy
+        git sparse-checkout set --no-cone /deploy/compose/{host,hub}.yaml /deploy/gitcrab-deploy
         git checkout -q --detach "$revision"
         [[ $(git rev-parse HEAD) == "$revision" ]]
         docker pull "$image"
@@ -139,7 +139,8 @@ install_release() {
         printf 'GITCRAB_REVISION=%s\nGITCRAB_DIGEST=%s\n' "$revision" "$digest" > revision.env
         printf 'GITCRAB_DB_PASSWORD=%s\nGITCRAB_DOMAIN=%s\n' "$(openssl rand -hex 32)" "$domain" > "$work/host.env"
         grep -Eq '^GITCRAB_DB_PASSWORD=[a-f0-9]{64}$' "$work/host.env"
-        compose=(docker compose --env-file "$work/host.env" --env-file revision.env -p gitcrab -f compose.host.yaml)
+        compose=(docker compose --project-directory . --env-file "$work/host.env" --env-file revision.env
+            -p gitcrab -f deploy/compose/host.yaml)
         "${compose[@]}" config --format json | jq -e --arg image "$image" '
             (.services | keys) == ["db","gitcrab-web"] and all(.services[]; .build == null) and
             .services.db.ports == null and .services.db.mem_limit == "335544320" and
@@ -153,11 +154,13 @@ install_release() {
         mv "$work/checkout" "$release"
         cd "$release"
         install -o root -g root -m 0755 deploy/gitcrab-deploy "$entry"
-        compose=(docker compose --env-file "$config" --env-file revision.env -p gitcrab -f compose.host.yaml)
+        compose=(docker compose --project-directory . --env-file "$config" --env-file revision.env
+            -p gitcrab -f deploy/compose/host.yaml)
         "${compose[@]}" up -d --no-build --pull never --wait --wait-timeout 180
     fi
     phase='local readiness'
-    compose=(docker compose --env-file "$config" --env-file revision.env -p gitcrab -f compose.host.yaml)
+    compose=(docker compose --project-directory . --env-file "$config" --env-file revision.env
+        -p gitcrab -f deploy/compose/host.yaml)
     web=$("${compose[@]}" ps -q gitcrab-web)
     db=$("${compose[@]}" ps -q db)
     [[ -n $web && -n $db ]]

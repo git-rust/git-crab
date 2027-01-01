@@ -4,7 +4,7 @@ set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 
 status=0
-for manifest in Cargo.toml interop/gitaly/Cargo.toml interop/ce-work-items/Cargo.toml; do
+for manifest in Cargo.toml interop/ce-web/Cargo.toml interop/gitaly/Cargo.toml interop/ce-work-items/Cargo.toml; do
     cargo deny --manifest-path "$manifest" --config deny.toml --locked --all-features \
         --target x86_64-unknown-linux-gnu --target aarch64-unknown-linux-gnu \
         check --warn unmaintained advisories || status=1

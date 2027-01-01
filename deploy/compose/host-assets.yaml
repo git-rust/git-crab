@@ -1,0 +1,13 @@
+services:
+  gitcrab-web:
+    extends:
+      file: deploy/compose/ce-assets.yaml
+      service: app
+    # Compose resolves inherited bind sources relative to the file defining the service.
+    volumes:
+      - type: bind
+        source: ${FORGE_STOCK_ASSETS_DIR:?Set FORGE_STOCK_ASSETS_DIR to the unpacked CE browser package}
+        target: /opt/forge/ce-web
+        read_only: true
+        bind:
+          create_host_path: false

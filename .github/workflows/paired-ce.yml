@@ -25,8 +25,8 @@ jobs:
           persist-credentials: false
       - name: Check lab evidence handling offline
         run: |
-          python3 -B deploy/test-rollback-evidence.py
-          python3 -B deploy/test-ce-profiles.py
+          python3 -B qa/test-rollback-evidence.py
+          python3 -B qa/test-ce-profiles.py
           python3 -B scripts/compat.py check
           python3 -B tests/compat/test_route_inventory.py
           python3 -B tests/compat/test_route_observations.py
@@ -45,10 +45,10 @@ jobs:
           echo "$RUNNER_TEMP/preview/bin" >> "$GITHUB_PATH"
       - name: Prepare pinned browser documents before starting the lab
         if: matrix.profile == 'graphql'
-        run: bash deploy/prepare-ce-graphql.sh
+        run: bash qa/prepare-ce-graphql.sh
       - name: Compare both sides and verify isolated cleanup
         env:
           PROFILE: ${{ matrix.profile }}
         run: |
           export PATH="/usr/lib/postgresql/16/bin:$PATH"
-          python3 -B deploy/ce_profiles.py "$PROFILE"
+          python3 -B qa/ce_profiles.py "$PROFILE"

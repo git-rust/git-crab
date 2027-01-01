@@ -1,7 +1,3 @@
-# Match the compiler version in rust-toolchain.toml.
-FROM rust:1.100.0-slim-trixie@sha256:24516ae4487ab804e3db145c93f7240e58e225587ab9b7c62ea31a218727bf67 AS rust-build
-WORKDIR /src
-
 # Only the packaging stage needs Python. Verify the same browser archive as CI.
 FROM python:3.13-slim-trixie@sha256:608ead88b4be5e5f73e861b3fc7cc07076c9565a907051140a252e4d7be36534 AS ce-notices
 WORKDIR /src
@@ -11,8 +7,15 @@ COPY tests/fixtures/ce-19.6.2/ce-web-routes.tsv tests/fixtures/ce-19.6.2/
 COPY web/ce.zip web/
 RUN python3 scripts/package-ce.py --export-notices /notices
 
-FROM rust-build AS build
-COPY . .
+# Match the compiler version in rust-toolchain.toml.
+FROM rust:1.100.0-slim-trixie@sha256:24516ae4487ab804e3db145c93f7240e58e225587ab9b7c62ea31a218727bf67 AS build
+WORKDIR /src
+COPY Cargo.toml Cargo.lock build.rs ./
+COPY src/ src/
+COPY migrations/ migrations/
+COPY web/ web/
+COPY scripts/ce-19.6.2-*-assets.json scripts/
+COPY deploy/rust-notices.sh deploy/Inflector-LICENSE deploy/
 RUN --mount=type=cache,id=forge-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=forge-release-target,target=/src/target,sharing=locked \
     cargo clean --release --package forge-server \
@@ -21,25 +24,13 @@ RUN --mount=type=cache,id=forge-cargo-registry,target=/usr/local/cargo/registry,
     && sh deploy/rust-notices.sh
 
 # Keep relative links between bundled asset notices and their licenses intact.
-RUN install -d /usr/share/doc/gitcrab \
-    && cp --parents LICENSE docs/GitLab-LICENSE Cargo.lock frontend/vendor/gitlab/LICENSE \
+COPY LICENSE ./
+COPY docs/GitLab-LICENSE docs/
+COPY tools/frontend/vendor/gitlab/LICENSE /usr/share/doc/gitcrab/frontend/vendor/gitlab/LICENSE
+RUN cp --parents LICENSE docs/GitLab-LICENSE Cargo.lock \
         web/*/*LICENSE* web/*/*NOTICE* web/*/SOURCES.md \
         src/v4/templates/*-LICENSE src/v4/templates/SOURCES.md /usr/share/doc/gitcrab/ \
     && chmod -R a+rX /usr/share/doc/gitcrab/
-
-FROM rust-build AS ce-web-build
-COPY Cargo.toml Cargo.lock ./
-COPY src/main.rs src/main.rs
-COPY interop/ce-web/ interop/ce-web/
-RUN --mount=type=cache,id=forge-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
-    --mount=type=cache,id=forge-release-target,target=/src/target,sharing=locked \
-    cargo build --release --locked -p forge-ce-web \
-    && install -m 0755 target/release/forge-ce-web /usr/local/bin/
-
-FROM debian:trixie-slim AS ce-web
-COPY --from=ce-web-build /usr/local/bin/forge-ce-web /usr/local/bin/forge-ce-web
-USER 10001:10001
-ENTRYPOINT ["forge-ce-web"]
 
 FROM debian:trixie-slim AS runtime
 LABEL org.opencontainers.image.title="GitCrab" \
@@ -59,7 +50,6 @@ FROM runtime AS native
 USER root
 COPY --from=build /usr/local/bin/forge-server /usr/local/bin/gitcrab
 RUN ln -s gitcrab /usr/local/bin/forge-server
-COPY --from=ce-web-build /usr/local/bin/forge-ce-web /usr/local/bin/forge-ce-web
 COPY --from=build /usr/share/doc/gitcrab/ /usr/share/doc/gitcrab/
 COPY --from=ce-notices /notices/ /usr/share/doc/gitcrab/ce/
 USER forge

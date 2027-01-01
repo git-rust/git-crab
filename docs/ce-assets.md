@@ -6,7 +6,7 @@ English is the default even when the browser requests a different language. User
 
 In **Preferences**, users can select Auto, Light or Dark, choose one of six interface themes and switch between fixed and fluid layouts. Auto uses the [CE color mode script](../web/settings/application_color_mode.js) from `app/views/layouts/_application_color_mode_js.html.haml`. The [browser test](../tests/preferences_browser.py) changes the OS theme while the page is open.
 
-The [frontend guide](../frontend/README.md) traces the original CE page sources to GitCrab templates, routes and tests. The browser uses CE’s Rspack entry points. GitCrab serves the HTML and handles the REST and GraphQL requests.
+The [frontend guide](../tools/frontend/README.md) traces the original CE page sources to GitCrab templates, routes and tests. The browser uses CE’s Rspack entry points. GitCrab serves the HTML and handles the REST and GraphQL requests.
 
 The creation forms in `web/dashboard` adapt the rendered GitLab CE `projects/new` and `groups/new` templates. The CE bundles handle field validation and namespace selection. The form endpoints use the same permission checks and persistence code as the v4 API.
 
@@ -122,14 +122,14 @@ The check runs before the database connection, migrations or HTTP listener. An i
 
 ## Native container
 
-Set the database password as described in [operations](operations.md). Keep both Compose files in all subsequent commands, including upgrades. The override also works with `compose.native.yaml` in place of `compose.yaml`. The app sees a read-only bind mount at `/opt/forge/ce-web`. The host files must be readable by UID 10001.
+Set the database password as described in [Build with Compose](../README.md#build-with-compose). From the repository root, use [the external asset override](../deploy/compose/ce-assets.yaml) alongside [compose.yaml](../compose.yaml) for every command, including upgrades. The app sees a read-only bind mount at `/opt/forge/ce-web`. The host files must be readable by UID 10001.
 
 ```sh
-export COMPOSE_FILE=compose.yaml:compose.ce-assets.yaml
-docker compose config --quiet
-docker compose build app
-docker compose run --rm --no-deps app verify-ce-assets /opt/forge/ce-web
-docker compose up -d
+export COMPOSE_FILE=compose.yaml:deploy/compose/ce-assets.yaml
+docker compose --project-directory . config --quiet
+docker compose --project-directory . build app
+docker compose --project-directory . run --rm --no-deps app verify-ce-assets /opt/forge/ce-web
+docker compose --project-directory . up -d
 ```
 
 For an upgrade, verify a new directory with the target binary or image before switching the service to it. Keep the old binary and directory together until the browser checks pass. Replace the container after changing the mount. For a native service, restart the process after changing its environment. Asset verification runs on every start. The process serves verified bytes from memory.

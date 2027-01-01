@@ -62,17 +62,17 @@ jobs:
           ruby-version: '3.4.10'
           bundler: '4.0.19'
           bundler-cache: false
-      - run: python3 -B -m unittest discover -s deploy/gitlab_e2e -t .
-      - run: ruby -c deploy/gitlab_e2e/events.rb
-      - run: bash deploy/test-prepare-gitlab-qa.sh
-      - run: bash deploy/test-prepare-gitlab-qa-browser.sh
+      - run: python3 -B -m unittest discover -s qa/gitlab_e2e -t .
+      - run: ruby -c qa/gitlab_e2e/events.rb
+      - run: bash qa/test-prepare-gitlab-qa.sh
+      - run: bash qa/test-prepare-gitlab-qa-browser.sh
       - run: env -i HOME="$HOME" PATH="$PATH" TMPDIR="$RUNNER_TEMP" LANG=C.UTF-8 python3 -B tests/compat/test_qa_report.py
         if: ${{ !cancelled() }}
-      - run: env -i HOME="$HOME" PATH="$PATH" TMPDIR="$RUNNER_TEMP" LANG=C.UTF-8 python3 -B deploy/test-ce-profiles.py
+      - run: env -i HOME="$HOME" PATH="$PATH" TMPDIR="$RUNNER_TEMP" LANG=C.UTF-8 python3 -B qa/test-ce-profiles.py
         if: ${{ !cancelled() }}
-      - run: env -i HOME="$HOME" PATH="$PATH" TMPDIR="$RUNNER_TEMP" LANG=C.UTF-8 python3 -B deploy/test-ce-native-qa.py
+      - run: env -i HOME="$HOME" PATH="$PATH" TMPDIR="$RUNNER_TEMP" LANG=C.UTF-8 python3 -B qa/test-ce-native-qa.py
         if: ${{ !cancelled() }}
-      - run: env -i HOME="$HOME" PATH="$PATH" TMPDIR="$RUNNER_TEMP" LANG=C.UTF-8 python3 -B deploy/test-ce-design-qa.py
+      - run: env -i HOME="$HOME" PATH="$PATH" TMPDIR="$RUNNER_TEMP" LANG=C.UTF-8 python3 -B qa/test-ce-design-qa.py
         if: ${{ !cancelled() }}
 
   plan:
@@ -87,7 +87,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - run: /usr/bin/python3 -B deploy/test-gitlab-e2e-workflow.py
+      - run: /usr/bin/python3 -B qa/test-gitlab-e2e-workflow.py
       - name: Restrict the QA profiles before creating jobs
         id: select
         env:
@@ -200,7 +200,7 @@ jobs:
         id: browser
         if: matrix.prepare && env.QA_BROWSER == 'chrome'
         timeout-minutes: 8
-        run: bash deploy/prepare-gitlab-qa-browser.sh
+        run: bash qa/prepare-gitlab-qa-browser.sh
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         id: gems
         if: matrix.prepare
@@ -217,7 +217,7 @@ jobs:
             sudo apt-get update -qq
             sudo apt-get install -y --no-install-recommends libnss-wrapper
           fi
-          bash deploy/prepare-gitlab-qa.sh "$RUNNER_TEMP/qa"
+          bash qa/prepare-gitlab-qa.sh "$RUNNER_TEMP/qa"
           echo "$RUNNER_TEMP/qa/ruby/bin" >> "$GITHUB_PATH"
           echo /usr/lib/postgresql/16/bin >> "$GITHUB_PATH"
       - name: Verify the selected browser and reset Capybara before creating accounts
@@ -232,7 +232,7 @@ jobs:
             [[ $(command -v chromedriver) -ef $bin/chromedriver ]] || exit 1
             [[ $RUNNER_TEMP/qa/chromedriver -ef $bin/chromedriver ]] || exit 1
           fi
-          bash deploy/check-gitlab-qa-browser.sh "$RUNNER_TEMP/qa"
+          bash qa/check-gitlab-qa-browser.sh "$RUNNER_TEMP/qa"
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         if: >-
           github.ref == 'refs/heads/main' && github.event_name != 'pull_request' &&

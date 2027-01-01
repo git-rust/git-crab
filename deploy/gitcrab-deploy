@@ -27,17 +27,18 @@ ref=$(docker image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$tag
 label=$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$ref")
 [[ $label == "$revision" ]] || { echo 'Incorrect image revision' >&2; exit 1; }
 printf 'GITCRAB_REVISION=%s\nGITCRAB_DIGEST=%s\n' "$revision" "${ref#*@}" > revision.env
-compose=(docker compose --env-file "$config" --env-file revision.env -p gitcrab -f compose.host.yaml)
+compose=(docker compose --project-directory . --env-file "$config" --env-file revision.env
+    -p gitcrab -f deploy/compose/host.yaml)
 if [[ -f /etc/gitcrab/git-ssh ]]; then
     [[ ! -f /etc/gitcrab/public-trial ]] || { echo 'Trial already configures Git SSH' >&2; exit 1; }
-    compose+=(-f compose.host-ssh.yaml)
+    compose+=(-f deploy/compose/host-ssh.yaml)
     "${compose[@]}" config --environment | awk -f deploy/check-ssh-ports.awk
 elif [[ -f /etc/gitcrab/public-trial ]]; then
-    compose+=(-f compose.host-trial.yaml)
+    compose+=(-f deploy/compose/host-trial.yaml)
 fi
 if [[ -d /opt/gitcrab/ce-web ]]; then
     export FORGE_STOCK_ASSETS_DIR=/opt/gitcrab/ce-web
-    compose+=(-f compose.host-assets.yaml)
+    compose+=(-f deploy/compose/host-assets.yaml)
 fi
 "${compose[@]}" config --quiet
 "${compose[@]}" up --detach --no-build --wait --wait-timeout 180

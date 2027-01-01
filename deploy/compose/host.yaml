@@ -1,0 +1,43 @@
+# Reuse the Docker Hub services with a distinct name on the proxy network.
+services:
+  db:
+    extends:
+      file: deploy/compose/hub.yaml
+      service: db
+    mem_limit: ${GITCRAB_DB_MEMORY:-320m}
+  gitcrab-web:
+    extends:
+      file: deploy/compose/hub.yaml
+      service: app
+    image: ruthercode/gitcrab@${GITCRAB_DIGEST:?Set GITCRAB_DIGEST}
+    environment:
+      FORGE_PUBLIC_URL: https://${GITCRAB_DOMAIN:?Set GITCRAB_DOMAIN}
+      GITCRAB_REVISION: ${GITCRAB_REVISION:?Set GITCRAB_REVISION}
+    mem_limit: ${GITCRAB_APP_MEMORY:-512m}
+    networks: [default, edge]
+  proxy:
+    image: caddy:2-alpine
+    profiles: [https]
+    restart: unless-stopped
+    environment:
+      GITCRAB_DOMAIN: ${GITCRAB_DOMAIN:?Set GITCRAB_DOMAIN}
+      NO_PROXY: gitcrab-web,localhost,127.0.0.1
+      no_proxy: gitcrab-web,localhost,127.0.0.1
+    networks: [edge]
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile.host:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+    depends_on:
+      gitcrab-web:
+        condition: service_healthy
+
+networks:
+  edge:
+
+volumes:
+  database:
+  repositories:
+  caddy_data:

@@ -1,0 +1,52 @@
+name: Default Compose installation
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/compose.yml
+      - compose.yaml
+      - deploy/compose/**
+      - deploy/Caddyfile
+      - qa/test-default-compose.sh
+      - qa/default_compose_browser.py
+      - qa/upgrade-fixture.sh
+      - .dockerignore
+      - Dockerfile
+      - Cargo.toml
+      - Cargo.lock
+      - build.rs
+      - src/**
+      - migrations/**
+      - web/**
+      - scripts/package-ce.py
+      - scripts/ce-19.6.2-*-assets.json
+      - tests/fixtures/ce-19.6.2/ce-web-routes.tsv
+      - deploy/rust-notices.sh
+      - deploy/Inflector-LICENSE
+      - LICENSE
+      - docs/GitLab-LICENSE
+      - tools/frontend/vendor/gitlab/LICENSE
+
+permissions:
+  contents: read
+
+concurrency:
+  group: compose-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  installation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install Chromium and Playwright for the sign-in check
+        run: |
+          python3 -m venv "$RUNNER_TEMP/compose"
+          "$RUNNER_TEMP/compose/bin/python3" -m pip install playwright==1.56.0
+          "$RUNNER_TEMP/compose/bin/python3" -m playwright install --with-deps chromium
+          echo "$RUNNER_TEMP/compose/bin" >> "$GITHUB_PATH"
+      - name: Start GitCrab and verify sign-in, Git push and job logs
+        run: bash qa/test-default-compose.sh

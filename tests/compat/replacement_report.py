@@ -23,7 +23,7 @@ SUITES = {
     "performance": "E07.02.02-01",
     "paired_fixture": "E01.02.01-01",
 }
-SERVER_SOURCE = ("Cargo.toml", "Cargo.lock", "build.rs", "rust-toolchain.toml", "src", "migrations", "web", "frontend", "interop")
+SERVER_SOURCE = ("Cargo.toml", "Cargo.lock", "build.rs", "rust-toolchain.toml", "src", "migrations", "web", "tools/frontend", "interop")
 
 
 def write_log(path, log, secrets):

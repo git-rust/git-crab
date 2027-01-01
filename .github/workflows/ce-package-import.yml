@@ -23,11 +23,11 @@ jobs:
         run: |
           npm --version
           python3 -B scripts/test_prepare_migration_files.py
-          python3 -B deploy/test-ce-package-import.py
+          python3 -B qa/test-ce-package-import.py
       - uses: ./.github/actions/server-cache
       - name: Prepare the locked candidate and native file regressions
         run: cargo test --locked --package forge-server --test server --no-run
       - name: Capture, import and restore six private CE files
         run: |
           export PATH="/usr/lib/postgresql/16/bin:$PATH"
-          python3 -B deploy/ce_package_import.py
+          python3 -B qa/ce_package_import.py

@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 
 const PROJECT: &str = "owner/thread-fixture";
 const WIDGET: &str = include_str!(
-    "../../../frontend/vendor/gitlab/vue_merge_request_widget/queries/states/draft.query.graphql"
+    "../../../tools/frontend/vendor/gitlab/vue_merge_request_widget/queries/states/draft.query.graphql"
 );
 
 fn graphql(api: Api<'_>, query: &str, variables: Value) -> Value {
@@ -202,7 +202,7 @@ async fn upgrade_preserves_rest_ids_and_disambiguates_legacy_notes() {
 }
 
 const NOTES: &str = include_str!(
-    "../../../frontend/vendor/gitlab/app/graphql/queries/mcp/merge_requests/get_merge_request_notes.query.graphql"
+    "../../../tools/frontend/vendor/gitlab/app/graphql/queries/mcp/merge_requests/get_merge_request_notes.query.graphql"
 );
 
 fn query_notes(api: Api<'_>, iid: &str, mut vars: Value) -> Value {
@@ -277,7 +277,7 @@ fn notes_query_pages_through_rest_comments_and_replies() {
 }
 
 const CREATE: &str = include_str!(
-    "../../../frontend/vendor/gitlab/app/graphql/queries/mcp/merge_requests/create_note.mutation.graphql"
+    "../../../tools/frontend/vendor/gitlab/app/graphql/queries/mcp/merge_requests/create_note.mutation.graphql"
 );
 
 fn denied(api: Api<'_>, query: &str, input: Value) {
@@ -451,7 +451,7 @@ fn create_note_uses_the_returned_merge_request_id_and_persists_in_rest() {
 }
 
 const UPDATE: &str = include_str!(
-    "../../../frontend/vendor/gitlab/app/graphql/queries/mcp/merge_requests/update_note.mutation.graphql"
+    "../../../tools/frontend/vendor/gitlab/app/graphql/queries/mcp/merge_requests/update_note.mutation.graphql"
 );
 
 #[test]
@@ -500,7 +500,7 @@ fn update_note_edits_only_the_authorized_rest_comment() {
 }
 
 const RESOLVE: &str = include_str!(
-    "../../../frontend/vendor/gitlab/app/graphql/queries/mcp/merge_requests/discussion_toggle_resolve.mutation.graphql"
+    "../../../tools/frontend/vendor/gitlab/app/graphql/queries/mcp/merge_requests/discussion_toggle_resolve.mutation.graphql"
 );
 
 #[test]

@@ -4,11 +4,9 @@ on:
   pull_request:
     paths:
       - .github/workflows/deploy.yml
-      - compose.host*.yaml
-      - compose.hub*.yaml
-      - compose.ce-assets.yaml
+      - deploy/compose/*.yaml
       - deploy/gitcrab-deploy
-      - deploy/test-host.sh
+      - qa/test-host.sh
       - deploy/check-ssh-ports.awk
       - deploy/check-https.sh
       - deploy/Caddyfile.host
@@ -46,7 +44,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - run: bash deploy/test-host.sh
+      - run: bash qa/test-host.sh
 
   verify-https:
     if: github.event_name == 'workflow_dispatch' && inputs.operation == 'verify-https'

@@ -21,7 +21,7 @@ jobs:
           persist-credentials: false
       - name: Check preflight and receipt controls offline
         run: |
-          python3 -B deploy/test-ce-ci-history.py
+          python3 -B qa/test-ce-ci-history.py
           test -s scripts/export-ci-artifact-locks.rb
           grep -q '^def upload_archive(' tests/ci_job_protocol.py
       - uses: ./.github/actions/server-cache
@@ -30,4 +30,4 @@ jobs:
       - name: Capture and restore a private CE tag pipeline
         run: |
           export PATH="/usr/lib/postgresql/16/bin:$PATH"
-          python3 -B deploy/ce_ci_history.py
+          python3 -B qa/ce_ci_history.py

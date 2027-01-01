@@ -29,7 +29,7 @@ in each round. These are planned counts. Matched capacity remains unmeasured.
 
 - Use the four synthetic projects per side in the [two-way exchange](https://github.com/git-rust/git-crab-compat/blob/main/benchmark/tools/e8/exchange.md). Keep independent PostgreSQL clusters, Git storage, LFS, uploads, CI artifacts, package storage, registry data and encryption keys. Record project, ref, object and file counts and byte totals at the same frozen checkpoint. Production data and production credentials are excluded.
 - Run Git over HTTPS and SSH, REST, GraphQL, upstream QA, Chromium, Runner, artifact and package clients, private Registry reads and writes, and the isolated callback receiver. Keep the [full inventory](../tests/fixtures/ce-19.6.2/) in scope, including contracts without a client. No narrower pilot is approved.
-- Require zero missing objects, lost acknowledgements, unexpected grants, duplicate deliveries, failed samples or unexplained contract differences. Apply the [per-operation resource checks](https://github.com/git-rust/git-crab-compat/blob/main/benchmark/tools/e8/exchange.md#interpret-the-verdict) independently in both rounds. Report time to the first verified read and write, and time to verified rollback. Without an agreed downtime limit, downtime acceptance remains blocked.
+- Require zero missing objects, lost acknowledgements, unexpected grants, duplicate deliveries, failed samples or unexplained contract differences. Apply the [per-operation resource checks](https://github.com/git-rust/git-crab-compat/blob/main/benchmark/tools/e8/exchange.md#interpret-the-verdict) independently in both rounds. Record the first verified client read and write for each transfer and rollback. Each continuous window through verified write recovery must be at most 600,000 ms.
 - Before a replay, prove both original stores are isolated and independently restorable. Verify opposite origins, protected reads, deletes, IDs, digests and queue receipts on each target. Evaluate direct boot and conversion separately. Rehearse rollback before writes, after a confirmed write and after a lost response. Preserve the original snapshots through both replays.
 
 ## Evidence available before the run
@@ -130,7 +130,7 @@ where at least one RGB channel differed by more than 16.
 
 The mobile profile had the largest difference. The percentages help prioritize
 investigation in [#20](https://github.com/git-rust/git-crab/issues/20).
-The [comparison](../deploy/ce_visual.py) requires an exact match.
+The [comparison](../qa/ce_visual.py) requires an exact match.
 This run used fresh stores and does not cover migration or recovery.
 GitCrab binary SHA-256 was `ce56b98c3d8786d9fa1587a5b3746b9f1751a5ce3d328c11e58cb0bf19755ac6`.
 

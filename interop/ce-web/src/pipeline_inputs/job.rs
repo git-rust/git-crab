@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use std::{sync::LazyLock, time::Duration};
 
 mod actions;
+#[path = "../../../../src/v4/web_repository/stock_job/trace_format/mod.rs"]
 mod trace;
 
 pub(super) use actions::JobAction;
