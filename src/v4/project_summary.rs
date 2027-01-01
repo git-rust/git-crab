@@ -67,6 +67,7 @@ struct Meta {
     pipeline_variable_role: crate::ci::OverrideRole,
     ci_allow_fork_pipelines_to_run_in_parent_project: bool,
     skip_branch_pipelines_for_mrs: bool,
+    group_runners_enabled: bool,
     ci_forward_deployment_enabled: bool,
     ci_forward_deployment_rollback_allowed: bool,
     build_timeout: Option<i32>,
@@ -283,7 +284,7 @@ pub(super) async fn page(
         (SELECT count(*) FROM project_forks f JOIN forge_readable_projects($2) child ON child.id=f.project_id
          WHERE f.parent_id=p.id) AS forks_count,
         p.container_registry_access_level,p.ci_allow_fork_pipelines_to_run_in_parent_project,
-        p.skip_branch_pipelines_for_mrs,
+        p.skip_branch_pipelines_for_mrs,p.group_runners_enabled,
         p.ci_forward_deployment_enabled,p.ci_forward_deployment_rollback_allowed,
         p.keep_latest_artifact AND (SELECT keep_latest_artifact FROM ci_artifact_settings WHERE singleton) AS keep_latest_artifact,
         coalesce(reg.settings || jsonb_build_object('next_run_at',reg.next_run_at), receipt.container_expiration_policy) AS container_expiration_policy
@@ -410,15 +411,8 @@ pub(super) async fn page(
                 row["public_jobs"] = json!(public_jobs);
                 row["builds_access_level"] = json!(builds_access_level);
                 // Feature availability is distinct from permission to read individual jobs.
-                let jobs_enabled = match builds_access_level {
-                    super::ci_visibility::Level::Disabled => false,
-                    super::ci_visibility::Level::Private => p
-                        .direct_level
-                        .max(p.group_level)
-                        .is_some_and(|level| level >= 10),
-                    super::ci_visibility::Level::Enabled => true,
-                };
-                row["jobs_enabled"] = json!(jobs_enabled);
+                row["jobs_enabled"] =
+                    json!(builds_access_level.feature_available(p, Permission::Guest));
             }
             if !viewer.is_empty() {
                 let api = format!("{}api/v4/projects/{}", app.origin, p.api_id);
@@ -434,9 +428,9 @@ pub(super) async fn page(
                     links["issues"] = json!(format!("{api}/issues"));
                 }
                 // Keep the legacy NULL fallback of forge_merge_requests_available.
-                let enabled = meta.merge_requests_access_level.is_none_or(|level| {
-                    super::merge_request_access::permits(level, p.direct_level.max(p.group_level))
-                });
+                let enabled = meta
+                    .merge_requests_access_level
+                    .is_none_or(|level| level.feature_available(p, Permission::Read));
                 row["can_create_merge_request_in"] = json!(
                     enabled
                         && crate::project_contribution::allowed(viewer, p.code_visible())
@@ -458,6 +452,7 @@ pub(super) async fn page(
             row["ci_allow_fork_pipelines_to_run_in_parent_project"] =
                 json!(meta.ci_allow_fork_pipelines_to_run_in_parent_project);
             row["ci_skip_branch_pipelines_for_mrs"] = json!(meta.skip_branch_pipelines_for_mrs);
+            row["group_runners_enabled"] = json!(meta.group_runners_enabled);
             row["ci_forward_deployment_enabled"] = json!(meta.ci_forward_deployment_enabled);
             row["ci_forward_deployment_rollback_allowed"] =
                 json!(meta.ci_forward_deployment_rollback_allowed);
@@ -478,10 +473,11 @@ pub(super) async fn page(
                 row["container_expiration_policy"] =
                     super::registry_repositories::cleanup::default_policy(meta.created_at);
             }
-            if app.registry_signer.is_some() {
-                row["container_registry_access_level"] =
-                    json!(meta.container_registry_access_level);
-            }
+            row["container_registry_access_level"] = json!(meta.container_registry_access_level);
+            row["container_registry_enabled"] = json!(
+                meta.container_registry_access_level
+                    .feature_available(p, Permission::Read)
+            );
         }
         if let Some(imported) = meta.imported {
             row["import_status"] = json!(if imported { "finished" } else { "none" });

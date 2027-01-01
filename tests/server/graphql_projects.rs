@@ -978,6 +978,7 @@ fn project_ci_switches_persist_independently_of_shared_runners() {
         Some(json!({"name":"empty","namespace_id":group["id"],"visibility":"private"})),
         201,
     );
+    assert_eq!(project["group_runners_enabled"], true);
     let route = format!("/api/v4/projects/{}", project["id"]);
     let query = r#"{project(fullPath:"switches/empty"){ciCdSettings{skipBranchPipelinesForMrs groupRunnersEnabled}}}"#;
     let read = |base: &str, skip: bool, group: bool| {
@@ -994,8 +995,10 @@ fn project_ci_switches_persist_independently_of_shared_runners() {
             response["data"]["project"]["ciCdSettings"],
             json!({"skipBranchPipelinesForMrs":skip,"groupRunnersEnabled":group})
         );
+        let detail = api(base, &route, &owner, "GET", None, 200);
+        assert_eq!(detail["group_runners_enabled"], group);
         assert_eq!(
-            api(base, &route, &owner, "GET", None, 200)["shared_runners_enabled"],
+            detail["shared_runners_enabled"],
             project["shared_runners_enabled"]
         );
     };
@@ -1030,6 +1033,17 @@ fn project_ci_switches_persist_independently_of_shared_runners() {
     drop(app);
     let (_app, base) = serve(db.forge(), root.path());
     read(&base, true, false);
+    let user = api(&base, "/api/v4/user", &peer, "GET", None, 200);
+    api(
+        &base,
+        &format!("{route}/members"),
+        &owner,
+        "POST",
+        Some(json!({"user_id":user["id"],"access_level":40})),
+        201,
+    );
+    let detail = api(&base, &route, &peer, "GET", None, 200);
+    assert_eq!(detail["group_runners_enabled"], false);
     update(&base, &owner, "skipBranchPipelinesForMrs", false);
     update(&base, &owner, "groupRunnersEnabled", true);
     read(&base, false, true);

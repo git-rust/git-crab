@@ -405,6 +405,13 @@ pub(super) async fn branches(
         .map_err(super::project_error)?;
     let page = match q.pagination.validate() {
         Ok(page) => page,
+        Err(crate::access::WebError(StatusCode::BAD_REQUEST, _))
+            if q.pagination.page.as_ref().is_some_and(|value| {
+                value.trim().parse::<i64>().is_ok_and(|number| number < 1)
+            }) =>
+        {
+            return Ok(super::parameter_error("page does not have a valid value").into_response());
+        }
         Err(crate::access::WebError(StatusCode::BAD_REQUEST, "Invalid per_page")) => {
             return Ok(super::parameter_error("per_page is invalid").into_response());
         }
