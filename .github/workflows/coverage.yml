@@ -29,6 +29,10 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+      - name: Prepare pinned adapters and shared server sources
+        run: |
+          git submodule update --init --depth 1 -- tools/ce
+          python3 -B tools/ce/benchmark/run prepare "$GITHUB_WORKSPACE"
       - run: rustup component add llvm-tools-preview
       - uses: ./.github/actions/server-cache
       - name: Test report generation
@@ -104,6 +108,10 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+      - name: Restore adapter paths for source coverage and child probes
+        run: |
+          git submodule update --init --depth 1 -- tools/ce
+          python3 -B tools/ce/benchmark/run prepare "$GITHUB_WORKSPACE"
       - run: rustup component add llvm-tools-preview
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:

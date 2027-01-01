@@ -207,6 +207,27 @@ class Evidence(unittest.TestCase):
         with self.assertRaises(ValueError):
             native.rspec_json(b'{"examples":[{"id":"test","full_description":"test","status":"skipped"}]}', b"[]")
 
+    def test_server_tree_binds_the_checked_out_companion(self):
+        git = paired.git
+        server = git(paired.ROOT, "rev-parse", "HEAD")
+        pin = git(paired.ROOT, "rev-parse", f"{server}:tools/ce")
+        tree = git(paired.ROOT, "ls-tree", "-r", server, "--", *paired.SERVER_SOURCE)
+        self.assertEqual([row for row in tree.splitlines() if row.endswith("\ttools/ce")],
+                         [f"160000 commit {pin}\ttools/ce"])
+        self.assertNotIn("interop", paired.SERVER_SOURCE)
+
+        def checkout(path, *args):
+            if path == paired.ROOT / "tools/ce":
+                return {"rev-parse": actual, "status": changes}[args[0]]
+            return git(path, *args)
+
+        with patch.object(paired.ce_tools, "require"), patch.object(paired, "git", side_effect=checkout):
+            actual, changes = pin, ""
+            self.assertEqual(paired.verified_revision(), server)
+            for actual, changes in ((server, ""), (pin, " M api/schemas.rb")):
+                with self.assertRaises(SystemExit):
+                    paired.verified_revision()
+
     def test_schema_id_and_candidate_are_required(self):
         candidate = {"revision": "b" * 40, "binary_sha256": "c" * 64, "run_id": "123a1", "ce_revision": PIN}
         rows = [{"schema": name, "errors": [], "http": 200} for name in REST_SCHEMAS]

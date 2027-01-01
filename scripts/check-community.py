@@ -24,7 +24,6 @@ DOCUMENTS = (
 GUIDES = {
     "deploy": "README.md",
     "docs": "compatibility.md",
-    "interop/gitaly": "README.md",
     "qa": "native-qa.md",
     "qa/gitlab_e2e": "README.md",
     "tests/compat": "README.md",
@@ -66,7 +65,9 @@ def check_document(name):
                 if not path or re.match(r"[a-zA-Z][\w+.-]*:|//", path):
                     continue
                 target = (source.parent / unquote(path)).resolve()
-                if not target.is_relative_to(ROOT) or not target.exists():
+                if target.is_relative_to(ROOT / "tools/ce"):
+                    yield f"{name}:{line_no}: link into optional submodule {url}"
+                elif not target.is_relative_to(ROOT) or not target.exists():
                     yield f"{name}:{line_no}: broken or out-of-tree link {url}"
 
 
