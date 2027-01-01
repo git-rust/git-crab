@@ -1016,6 +1016,8 @@ pub(super) struct Member {
     state: String,
     locked: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    two_factor_enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     created_at: Option<String>,
     expires_at: Option<chrono::NaiveDate>,
 }
@@ -1028,10 +1030,18 @@ fn member_email() -> &'static str {
     });
     EMAIL.as_str()
 }
-fn member_select(all: bool) -> String {
+fn member_select(all: bool, viewer_bind: u8) -> String {
     format!(
         "SELECT u.api_id AS id,u.username,coalesce(u.display_name,u.username) AS name,
          {} AS public_email,g.access_level,'active'::text AS state,
+         CASE WHEN EXISTS(
+             SELECT FROM accounts v WHERE v.username=${viewer_bind} AND NOT v.blocked
+             AND (v.instance_admin OR EXISTS(
+                 SELECT FROM namespace_membership a
+                 WHERE a.namespace_id=$1 AND a.actor=v.username AND a.access_level=50
+             ))
+         ) THEN EXISTS(SELECT FROM account_totp WHERE id=u.api_id AND last_counter IS NOT NULL)
+         END AS two_factor_enabled,
          coalesce(u.login_locked_until>statement_timestamp(),false) AS locked,{}",
         member_email(),
         member_dates(all)
@@ -1049,14 +1059,21 @@ fn member_dates(all: bool) -> &'static str {
         DIRECT_DATES
     }
 }
-async fn member_row(db: &mut PgConnection, group: i64, user: i64, all: bool) -> WebResult<Member> {
+async fn member_row(
+    db: &mut PgConnection,
+    group: i64,
+    user: i64,
+    all: bool,
+    actor: &str,
+) -> WebResult<Member> {
     sqlx::query_as(&format!(
         "{} {} AND u.api_id=$2",
-        member_select(all),
+        member_select(all, 3),
         member_from(all)
     ))
     .bind(group)
     .bind(user)
+    .bind(actor)
     .fetch_optional(db)
     .await
     .map_err(internal)?
@@ -1141,13 +1158,14 @@ async fn members(
         .map_err(internal)?;
     let rows: Vec<Member> = sqlx::query_as(&format!(
         "{} {filter} ORDER BY u.username LIMIT $4 OFFSET $5",
-        member_select(all)
+        member_select(all, 6)
     ))
     .bind(ns.id)
     .bind(search)
     .bind(&ids)
     .bind(i64::from(page.size))
     .bind(page.offset() as i64)
+    .bind(&actor)
     .fetch_all(&mut *tx)
     .await
     .map_err(internal)?;
@@ -1167,7 +1185,7 @@ async fn member(
     let actor = identify_v4(&app.db, &headers).await?;
     let mut tx = issues::snapshot(&app.db).await?;
     let ns = visible_members_group(&mut tx, &actor, &id).await?;
-    let member = member_row(&mut tx, ns.id, user, all).await?;
+    let member = member_row(&mut tx, ns.id, user, all, &actor).await?;
     Ok(Json(member.with_profile(&app)))
 }
 #[derive(Deserialize)]
@@ -1364,10 +1382,11 @@ pub(super) async fn change_membership(
         let row = sqlx::query_as(&format!(
             "{} FROM group_members g JOIN accounts u ON u.username=g.username
              WHERE g.namespace_id=$1 AND u.api_id=$2",
-            member_select(false),
+            member_select(false, 3),
         ))
         .bind(ns.id)
         .bind(user)
+        .bind(actor)
         .fetch_one(&mut *conn)
         .await
         .map_err(internal)?;
