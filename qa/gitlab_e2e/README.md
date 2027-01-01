@@ -162,6 +162,11 @@ and returns exit code 2 for any of these problems. Older reports used
 `cleanup_failed` for both RSpec errors outside examples and lab cleanup
 failures. Keep that code when replaying those reports.
 
+If a completed RSpec summary reports exactly one error outside examples
+and its source is unambiguous, the runner logs only the hook (`after_context`
+or `after_suite`) and a fixed failure category to stderr. It omits the raw
+message and leaves the report artifacts unchanged.
+
 Each record has `id`, `status`, `started`, `duration` in seconds, `stage`
 and `reason`. Keep raw logs, browser captures, exception text and
 credentials out of artifacts.

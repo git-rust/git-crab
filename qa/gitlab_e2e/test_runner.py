@@ -135,16 +135,52 @@ sys.exit(int(os.environ["EXIT"]))
 
     def test_teardown_problems_preserve_finished_results(self):
         events = [["suite", 20261, 2, False], *completed(A), *completed(B, "failed", "assertion")]
-        for trailer, hang, expected in (
-            ([["summary", 2, 1, 1]], False, ["rspec_outside_examples"]),
-            ([], True, ["teardown_timeout"]),
-            ([["summary", 2, 1, 2]], True, ["rspec_outside_examples", "teardown_timeout"]),
+        outside = "rspec_outside_examples"
+        for trailer, hang, expected, diagnostic in (
+            ([["summary", 2, 1, 1]], False, [outside], ""),
+            ([], True, ["teardown_timeout"], ""),
+            ([["summary", 2, 1, 2]], True, [outside, "teardown_timeout"], ""),
+            ([["summary", 2, 1, 1, ["after_suite", "http_404"]]], False, [outside],
+             "rspec_outside_examples after_suite http_404\n"),
+            ([["summary", 2, 1, 1, ["after_context", "network_error"]]], True, [outside, "teardown_timeout"],
+             "rspec_outside_examples after_context network_error\n"),
         ):
-            with self.subTest(expected=expected):
+            with self.subTest(trailer=trailer), redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()) as err:
                 problems = []
-                rows = self.invoke([A, B], events + trailer, code=1, hang=hang, problems=problems)
+                rows = self.invoke([A, B], events + trailer, code=1, hang=hang, problems=problems,
+                                   stdout="secret-body", stderr="secret-message")
+                self.assertEqual(out.getvalue(), "")
+                self.assertEqual(err.getvalue(), diagnostic)
                 self.assertEqual(problems, expected)
                 self.assertEqual([(r["status"], r["reason"]) for r in rows], [("passed", ""), ("failed", "assertion")])
+
+    def test_unconfirmed_hook_diagnostics_are_rejected_without_output(self):
+        pair = ["after_suite", "http_404"]
+        valid = ["summary", 1, 0, 1, pair]
+        for trailer in (
+            [["summary", 1, 0, 1, ["before_suite", "http_404"]]],
+            [["summary", 1, 0, 1, ["after_context", "sentinel-password"]]],
+            [["summary", 1, 0, 1, ["after_context", "authentication_failed"]]],
+            [["summary", 1, 0, 1, [*pair, "private-file"]]],
+            [["summary", 1, 0, 1, ["after_suite"]]],
+            [["summary", 1, 0, 1, ["after_suite", ["http_404"]]]],
+            [["summary", 1, 0, 1, pair, pair]],
+            [["summary", 1, 0, 0, pair]],
+            [["summary", 1, 0, 2, pair]],
+            [["summary", 1, 0, True, pair]],
+            [["summary", 0, 0, 1, pair]],
+            [["summary", 2, 0, 1, pair]],
+            [["summary", 1, 1, 1, pair]],
+            [["start", B, time.time()], valid],
+            [valid, valid],
+        ):
+            with self.subTest(trailer=trailer), redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()) as err:
+                problems = []
+                row, _ = self.invoke([A, B], [["suite", 20261, 1, False], *completed(A), *trailer],
+                                     code=1, problems=problems, stdout="secret-body", stderr="secret-message")
+                self.assertEqual((row["status"], row["reason"]), ("setup_error", "invalid_result"))
+                self.assertEqual(problems, [])
+                self.assertEqual((out.getvalue(), err.getvalue()), ("", ""))
 
     def test_outside_errors_keep_row_reason_for_incomplete_or_unreported_results(self):
         for ids, problems in (([A, B], []), ([A], None)):

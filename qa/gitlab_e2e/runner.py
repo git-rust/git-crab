@@ -232,6 +232,7 @@ def _reconcile(rows, stream, seed, code, *, problems=None, details=None):
     finished = set()
     failures = 0
     summary = None
+    hook_detail = None
     setup_reason = "setup_failed"
     for event in events:
         if summary is not None or not isinstance(event, list) or len(event) < 2:
@@ -240,7 +241,15 @@ def _reconcile(rows, stream, seed, code, *, problems=None, details=None):
             _, total, failed, errors, *extra = event
             if any(type(n) is not int or n < 0 for n in (total, failed, errors)):
                 raise ValueError("invalid summary")
-            if extra:
+            if extra and total:
+                match extra:
+                    case [[("after_suite" | "after_context") as hook, str() as reason]] if (
+                        errors == 1 and reason in REASONS["failed"]
+                    ):
+                        hook_detail = hook, reason
+                    case _:
+                        raise ValueError("invalid RSpec hook diagnostic")
+            elif extra:
                 if (len(extra) != 1 or extra[0] not in SETUP_REASONS or total or failed or not errors
                         or finished or active):
                     raise ValueError("invalid suite setup failure")
@@ -284,6 +293,10 @@ def _reconcile(rows, stream, seed, code, *, problems=None, details=None):
 
     complete = not active and len(finished) == count > 0
     outside_errors = summary is not None and summary[2] > 0
+    if hook_detail:
+        if not complete or summary[:2] != (count, failures):
+            raise ValueError("unconfirmed RSpec hook diagnostic")
+        print("rspec_outside_examples", *hook_detail, file=sys.stderr)
     if complete and isinstance(problems, list) and (code is None or outside_errors):
         if summary and summary[:2] != (count, failures):
             raise ValueError("conflicting RSpec counts")
