@@ -628,7 +628,7 @@ pub(super) async fn containing(
 ) -> WebResult<Response> {
     let (_, repo) = readable_commit_repository(&app, &headers, &id).await?;
     let page = q.pagination.validate()?;
-    let sha = resolve(&repo, Some(&reference)).await?;
+    let sha = resolve_commit(&repo, &reference).await?;
     let mut args = vec![
         "for-each-ref",
         "--contains",

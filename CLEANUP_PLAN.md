@@ -22,7 +22,7 @@ The [earlier audit and test log](https://github.com/git-rust/git-crab/blob/f8b8b
 | DONE | Phase 1 covered [migration history](https://github.com/git-rust/git-crab/issues/1370), [CI import preflight](https://github.com/git-rust/git-crab/issues/1368), [Git errors](https://github.com/git-rust/git-crab/issues/1367) and [benchmark separation](https://github.com/git-rust/git-crab/issues/1384). Preserve the distinction between an empty repository and a failed Git read. |
 | IN_PROGRESS | [Repository layout #1409](https://github.com/git-rust/git-crab/issues/1409) uses [server PR #1410](https://github.com/git-rust/git-crab/pull/1410) and [compat PR #98](https://github.com/git-rust/git-crab-compat/pull/98). Verify clean startup, each supported deployment mode, upgrades that retain data and independent server and adapter builds. |
 | IN_PROGRESS | [Original GitLab QA #1403](https://github.com/git-rust/git-crab/issues/1403) and [draft PR #1406](https://github.com/git-rust/git-crab/pull/1406) cover 368 RSpec IDs. Record actual starts, first results, retries and blocked cases separately on each target. |
-| IN_PROGRESS | Recheck repository responses after [#1399](https://github.com/git-rust/git-crab/pull/1399) and web changes after [#1182](https://github.com/git-rust/git-crab/pull/1182). Compare [REST](https://github.com/git-rust/git-crab-compat/issues/31), [GraphQL](https://github.com/git-rust/git-crab-compat/issues/32) and [browser state](https://github.com/git-rust/git-crab-compat/issues/33) for allowed and denied roles. |
+| IN_PROGRESS | Recheck web changes after [#1182](https://github.com/git-rust/git-crab/pull/1182). Compare [REST](https://github.com/git-rust/git-crab-compat/issues/31), [GraphQL](https://github.com/git-rust/git-crab-compat/issues/32) and [browser state](https://github.com/git-rust/git-crab-compat/issues/33) for allowed and denied roles. |
 | TODO | [Split the remaining compatibility tests](https://github.com/git-rust/git-crab-compat/issues/94) by consumer. Keep server fixtures, including GraphQL documents used at compile time. Verify callers before moving shared files. |
 | BLOCKED | Full replacement requires [all 56 readiness checks](https://github.com/git-rust/git-crab-compat/issues/73). Round A awaits complete scenario coverage and a verified candidate. The [earlier rehearsal](docs/ce-rehearsal.md) found incompatible database schemas. |
 
@@ -32,6 +32,13 @@ The [earlier audit and test log](https://github.com/git-rust/git-crab/blob/f8b8b
 - Run the [contributor checks](CONTRIBUTING.md) and [audit checks](docs/AUDIT_SETUP.md#routine-checks). Run Rust builds and tests sequentially with `CARGO_BUILD_JOBS=2`. Check all four packages with [scripts/check-rust](scripts/check-rust) before integration.
 - Update the status here. Record the SHA, PR, commands, test counts by outcome and remaining risks in the issue. [Report confirmed server differences](https://github.com/git-rust/git-crab/issues/new?template=compatibility.yml) with both revisions, role, steps and redacted results. Follow the [private reporting policy](SECURITY.md) for security issues. Track measurement errors in [compat](https://github.com/git-rust/git-crab-compat/issues/21).
 - Prefer a local Linux VM. Only a [new release publication](.github/workflows/dockerhub.yml) may trigger the [Vultr benchmark](https://github.com/git-rust/git-crab-compat/issues/87). Retrying an existing release does not authorize another rental.
+
+## Repository API checks
+
+The [earlier diagnostic](https://github.com/git-rust/git-crab-compat/actions/runs/52823835178/job/163516094648) matched 25 of 30 REST cases after [#1399](https://github.com/git-rust/git-crab/pull/1399).
+[#1402](https://github.com/git-rust/git-crab/pull/1402) fixed [nonpositive branch pages](https://github.com/git-rust/git-crab/issues/1400) and [four missing-commit responses](https://github.com/git-rust/git-crab/issues/1401).
+The [paired repeat](https://github.com/git-rust/git-crab-compat/issues/92#issuecomment-8286191175) matched all 30 cases on `cf375b7b`, which has the same tree as `774cc11a`.
+The REST ledger contains 104 observations and 520 blocked records. These checks give no round A credit.
 
 ## Compatibility Ready criteria
 
