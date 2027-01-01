@@ -164,7 +164,7 @@ migrations | cmp "$work/before" -
 check_data
 fixture_http owner /api/v4/projects --json '{"name":"after-snapshot","visibility":"private"}' >/dev/null
 stop
-later="SELECT count(*) FROM projects WHERE name='after-snapshot'"
+later="SELECT count(*) FROM projects WHERE path='after-snapshot'"
 [[ $(sql "$later") == 1 ]]
 
 phase='refuse future migration'

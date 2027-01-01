@@ -562,7 +562,7 @@ async fn review_history_before_defaults(db: &Postgres) -> anyhow::Result<sqlx::P
     sqlx::raw_sql(
         "INSERT INTO accounts(username,token_digest,projects_limit,can_create_group,color_scheme_id)
              VALUES('owner',sha256('owner'::bytea),10,true,1);
-         INSERT INTO projects(id,name,owner,ready) VALUES(gen_random_uuid(),'fixture','owner',true);",
+         INSERT INTO public.forge_projects(id,name,owner,ready) VALUES(gen_random_uuid(),'fixture','owner',true);",
     )
     .execute(&mut conn)
     .await?;
@@ -579,7 +579,7 @@ async fn baseline_preserves_review_history_and_contribution_index() -> anyhow::R
         "INSERT INTO reviews(id,project_id,iid,author,title,source_branch,target_branch,imported_state)
              SELECT gen_random_uuid(),id,n,'owner','Review','topic'||n,'main',
                     CASE WHEN n=1 THEN 'merged' END
-             FROM projects CROSS JOIN generate_series(1,2) n;",
+             FROM public.forge_projects CROSS JOIN generate_series(1,2) n;",
     )
     .execute(&mut conn)
     .await?;

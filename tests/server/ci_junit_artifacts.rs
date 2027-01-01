@@ -842,7 +842,7 @@ report_only:
             "-d",
             postgres.dsn.as_str(),
             "-c",
-            &format!("UPDATE projects SET visibility='{visibility}',public_jobs=NULL,builds_access_level=NULL WHERE api_id={project_id}"),
+            &format!("UPDATE public.forge_projects SET visibility='{visibility}',public_jobs=NULL,builds_access_level=NULL WHERE api_id={project_id}"),
         ]));
         let public = visibility == "public";
         for (path, expected) in &typed_reports {
@@ -929,7 +929,7 @@ report_only:
         "-d",
         postgres.dsn.as_str(),
         "-c",
-        &format!("UPDATE projects SET visibility='public' WHERE api_id={project_id}"),
+        &format!("UPDATE public.forge_projects SET visibility='public' WHERE api_id={project_id}"),
     ]));
     for route in &aggregates {
         assert_eq!(

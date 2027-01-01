@@ -298,7 +298,7 @@ fn admin_limits_blocking_and_recovery_follow_live_credentials() {
     assert_eq!(get(&path)["can_create_project"], false);
     let public = api(&base, &path, &owner, "GET", None, 200);
     assert!(public.get("projects_limit").is_none());
-    sql(&db,"WITH project AS (SELECT id FROM projects WHERE name='personal'),
+    sql(&db,"WITH project AS (SELECT id FROM public.forge_projects WHERE name='personal'),
         pipeline AS (INSERT INTO ci_pipelines (iid,project_id,sha,branch,actor,status,source,checkout_id)
             SELECT 1,id,repeat('a',40),'main','learner','pending','api',gen_random_uuid() FROM project RETURNING id),
         job AS (INSERT INTO ci_jobs(pipeline_id,name,stage,stage_index,script,after_script,tags,status)

@@ -28,17 +28,6 @@ pub(crate) async fn prepare(db: &PgPool, access: Access) -> Result<()> {
             // SQLx applies each migration under a savepoint inside this transaction.
             let mut tx = conn.begin().await?;
             let ledger = has_public_ledger(&mut tx).await?;
-            let bigint_projects: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT FROM pg_catalog.pg_attribute
-                 WHERE attrelid=pg_catalog.to_regclass('public.projects') AND attname='id'
-                   AND attnum>0 AND NOT attisdropped AND atttypid='pg_catalog.int8'::regtype)",
-            )
-            .fetch_one(&mut *tx)
-            .await?;
-            ensure!(
-                !bigint_projects,
-                "incompatible schema: projects.id is bigint, GitCrab requires UUID"
-            );
             let mut pending = up_migrations(MIGRATOR.iter())?;
             let latest = if ledger {
                 check_applied(&mut tx, &mut pending).await?
@@ -46,6 +35,17 @@ pub(crate) async fn prepare(db: &PgPool, access: Access) -> Result<()> {
                 None
             };
             if latest.is_none() {
+                let bigint_projects: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT FROM pg_catalog.pg_attribute
+                     WHERE attrelid=pg_catalog.to_regclass('public.projects') AND attname='id'
+                       AND attnum>0 AND NOT attisdropped AND atttypid='pg_catalog.int8'::regtype)",
+                )
+                .fetch_one(&mut *tx)
+                .await?;
+                ensure!(
+                    !bigint_projects,
+                    "incompatible schema: projects.id is bigint, GitCrab requires UUID"
+                );
                 ensure!(
                     empty_schema(&mut tx).await?,
                     "incompatible schema: GitCrab baseline requires an empty schema"
@@ -59,6 +59,9 @@ pub(crate) async fn prepare(db: &PgPool, access: Access) -> Result<()> {
                     first > last,
                     "non-contiguous migration history: missing migration {first} before {last}"
                 );
+            }
+            if latest.is_some() {
+                require_project_identity(&mut tx).await?;
             }
             for migration in pending.into_values() {
                 tx.apply(migration).await?;
@@ -91,6 +94,45 @@ async fn has_public_ledger(conn: &mut PgConnection) -> Result<bool> {
         "incompatible schema: SQLx migration history must resolve to public"
     );
     Ok(exists)
+}
+
+async fn require_project_identity(conn: &mut PgConnection) -> Result<()> {
+    // Migration 401 installs both sides of the mapping before later constraints and defaults.
+    let valid: bool = sqlx::query_scalar(
+        "SELECT count(*) = 6
+         FROM (VALUES ('id','api_id','int8'), ('storage_id','id','uuid'),
+                      ('path','name','varchar'), ('name','display_name','varchar'),
+                      ('owner','owner','text'), ('ready','ready','bool')) AS cols(src,dst,kind)
+         JOIN pg_catalog.pg_attribute p ON p.attrelid = pg_catalog.to_regclass('public.projects')
+              AND p.attname = cols.src AND p.atttypid = cols.kind::regtype
+         JOIN pg_catalog.pg_attribute f ON f.attrelid = pg_catalog.to_regclass('public.forge_projects')
+              AND f.attname = cols.dst AND f.atttypid = p.atttypid
+         JOIN pg_catalog.pg_class v ON v.oid = f.attrelid AND v.relkind = 'v'
+         WHERE (SELECT option_value::boolean FROM pg_catalog.pg_options_to_table(v.reloptions)
+                WHERE option_name = 'security_invoker')
+           AND pg_catalog.pg_column_is_updatable(f.attrelid, f.attnum, false)
+           AND (p.attname <> 'id' OR (
+               pg_catalog.pg_get_serial_sequence('public.projects', p.attname) = 'public.projects_id_seq'
+               AND EXISTS (
+                   SELECT FROM pg_catalog.pg_attrdef a
+                   WHERE a.adrelid = p.attrelid AND a.adnum = p.attnum
+                     AND pg_catalog.pg_get_expr(a.adbin,a.adrelid) = 'nextval(''projects_id_seq''::regclass)'
+               )
+           ))
+           AND EXISTS (
+               SELECT FROM pg_catalog.pg_rewrite r
+               JOIN pg_catalog.pg_depend d ON d.classid = 'pg_catalog.pg_rewrite'::regclass
+                    AND d.objid = r.oid AND d.refclassid = 'pg_catalog.pg_class'::regclass
+               WHERE r.ev_class = v.oid AND d.refobjid = p.attrelid AND d.refobjsubid = p.attnum
+           )",
+    )
+    .fetch_one(conn)
+    .await?;
+    ensure!(
+        valid,
+        "incompatible schema: GitCrab project identity mapping is missing or invalid"
+    );
+    Ok(())
 }
 
 async fn empty_schema(conn: &mut PgConnection) -> Result<bool, sqlx::Error> {
@@ -180,7 +222,7 @@ async fn require_current(db: &PgPool) -> Result<()> {
         "the target schema is missing {pending} migrations; this read-only command will not apply them. \
          Back up the target and start this GitCrab version once, or use a restored copy"
     );
-    Ok(())
+    require_project_identity(&mut conn).await
 }
 
 /// Whether the current schema has a column. The table itself may be absent.

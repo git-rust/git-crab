@@ -230,7 +230,7 @@ pub(super) const PIPELINE:&str="jsonb_build_object('id',c.id,'iid',c.iid,'projec
 
 pub(super) async fn last_for_commit(app: &App, project: uuid::Uuid, sha: &str) -> WebResult<Value> {
     let row = sqlx::query_scalar(&format!(
-        "SELECT ({PIPELINE})-'name' FROM ci_pipelines c JOIN projects p ON p.id=c.project_id
+        "SELECT ({PIPELINE})-'name' FROM ci_pipelines c JOIN forge_projects p ON p.id=c.project_id
         WHERE c.project_id=$2 AND c.sha=$3 AND c.source<>'parent_pipeline' ORDER BY c.id DESC LIMIT 1"
     ))
     .bind(app.origin.as_str())
@@ -326,7 +326,7 @@ async fn list(
         AND NOT coalesce($10::boolean,false)
         AND ($11::timestamptz IS NULL OR c.created_at<=$11) AND ($12::timestamptz IS NULL OR c.created_at>=$12)
         AND ($13::timestamptz IS NULL OR c.updated_at<=$13) AND ($14::timestamptz IS NULL OR c.updated_at>=$14)
-        AND {extra} {latest_order}) c JOIN projects p ON p.id=c.project_id JOIN accounts actor ON actor.username=c.actor");
+        AND {extra} {latest_order}) c JOIN forge_projects p ON p.id=c.project_id JOIN accounts actor ON actor.username=c.actor");
     use sqlx::Arguments;
     let mut args = sqlx::postgres::PgArguments::default();
     args.add(ctx.project.id).map_err(internal)?;
@@ -455,7 +455,7 @@ pub(super) async fn by_id(app: &App, project: uuid::Uuid, number: i64) -> WebRes
         'queued_duration',nullif(floor(extract(epoch FROM (coalesce(timing.started_at,timing.finished_at)-c.created_at))),0),
         'duration',(SELECT floor(sum(extract(epoch FROM upper(period)-lower(period)))) FROM unnest(timing.periods) period),
         'user',jsonb_build_object('id',u.api_id,'username',u.username,'name',u.username))
-        FROM ci_pipelines c JOIN projects p ON p.id=c.project_id JOIN accounts u ON u.username=c.actor
+        FROM ci_pipelines c JOIN forge_projects p ON p.id=c.project_id JOIN accounts u ON u.username=c.actor
         CROSS JOIN LATERAL (
             SELECT CASE WHEN c.history_finished_at IS NOT NULL THEN c.history_started_at
                         ELSE min(j.started_at) END AS started_at,

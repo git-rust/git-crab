@@ -27,7 +27,7 @@ pub(in crate::v4::admin_accounts) async fn counts(
     details: bool,
 ) -> WebResult<BTreeMap<String, String>> {
     let mut sql = String::from(
-        "SELECT 'projects', count(*) FROM projects WHERE ready
+        "SELECT 'projects', count(*) FROM forge_projects WHERE ready
          UNION ALL SELECT 'users', count(*) FROM accounts
          UNION ALL SELECT 'groups', count(*) FROM namespaces WHERE kind='group'",
     );

@@ -62,7 +62,7 @@ pub(super) async fn rows(
           ($1<>'' AND NOT p.archived AND p.deletion_marked_at IS NULL
            AND NOT forge_group_archived(p.namespace_id) AND NOT forge_group_pending_deletion(p.namespace_id)) AS writable
          FROM issue_design_discussions t JOIN issue_design_notes n ON n.discussion_id=t.id
-         JOIN issues i ON i.id=t.issue_id JOIN projects p ON p.id=i.project_id
+         JOIN issues i ON i.id=t.issue_id JOIN forge_projects p ON p.id=i.project_id
          JOIN LATERAL forge_issue_designs($1,p.id,i.id,t.version_id) f ON f.design_id=t.design_id
          JOIN accounts a ON a.username=n.author
          LEFT JOIN accounts r ON r.username=t.resolved_by

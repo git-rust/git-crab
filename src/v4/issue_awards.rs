@@ -341,7 +341,7 @@ async fn write_scope(
     super::lifecycle::writable(&mut tx, ctx.project.id).await?;
     if matches!(kind, Kind::IssueNote | Kind::Snippet | Kind::SnippetNote) {
         // Keep project visibility and feature settings stable through the recheck.
-        sqlx::query("SELECT FROM projects WHERE id=$1 FOR SHARE")
+        sqlx::query("SELECT FROM forge_projects WHERE id=$1 FOR SHARE")
             .bind(ctx.project.id)
             .fetch_optional(&mut *tx)
             .await

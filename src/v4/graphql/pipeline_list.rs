@@ -143,7 +143,7 @@ impl Query {
 pub(super) async fn schedule(ctx: &Context<'_>, number: i64) -> Result<Option<PipelineSchedule>> {
     let request = ctx.data::<ApiRequest>()?;
     let Some((project, id)) = sqlx::query_as::<_, (i64, i64)>(
-        "SELECT p.api_id,c.schedule_id FROM ci_pipelines c JOIN projects p ON p.id=c.project_id
+        "SELECT p.api_id,c.schedule_id FROM ci_pipelines c JOIN forge_projects p ON p.id=c.project_id
          WHERE c.id=$1 AND c.schedule_id IS NOT NULL",
     )
     .bind(number)

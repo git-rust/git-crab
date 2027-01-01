@@ -94,7 +94,7 @@ fn environment_stop_preserves_errors_retries_finished_manual_cleanup_and_stops_s
         "WITH pipeline AS (
             INSERT INTO ci_pipelines (iid,project_id,sha,branch,actor,status,source,checkout_id)
             SELECT 1,id,repeat('a',40),'main','owner','success','api',gen_random_uuid()
-            FROM projects WHERE api_id={project_id} RETURNING id,project_id
+            FROM public.forge_projects WHERE api_id={project_id} RETURNING id,project_id
         ), jobs AS (
             INSERT INTO ci_jobs (pipeline_id,name,stage,stage_index,script,after_script,tags,status,finished_at,
                                  environment_id,environment,manual_job)
@@ -132,7 +132,7 @@ fn environment_stop_preserves_errors_retries_finished_manual_cleanup_and_stops_s
          INSERT INTO ci_deployments (iid,project_id,environment_id,api_ref,api_sha,api_tag,api_actor,
                                      api_status,api_updated_at,api_finished_at)
          SELECT 2,id,{deployed},'main',repeat('a',40),false,'owner','success',now(),now()
-         FROM projects WHERE api_id={project_id}"
+         FROM public.forge_projects WHERE api_id={project_id}"
     ));
     let stop_stale = format!("{scope}/environments/stop_stale");
     assert_eq!(call(&stop_stale, None, 400)["error"], "before is missing");

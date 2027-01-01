@@ -81,7 +81,7 @@ def exercise(root, env, worker_test, runner):
         project_id = int(project['id'])
         schedule_root = scope + '/pipeline_schedules'
         due_path, revoked_path = f'{schedule_root}/{due_id}', f'{schedule_root}/{revoked_id}'
-        assert sql("DELETE FROM members m USING projects p WHERE p.id=m.project_id "
+        assert sql("DELETE FROM members m USING forge_projects p WHERE p.id=m.project_id "
                    f"AND p.api_id={project_id} AND m.username='{peer}' RETURNING m.username") == [peer]
         assert sql("UPDATE ci_pipeline_schedules SET next_run_at=now()-interval '1 second' "
                    f"WHERE id={due_id} RETURNING id") == [str(due_id)]

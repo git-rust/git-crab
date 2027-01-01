@@ -1,5 +1,5 @@
     FROM forge_visible_projects($1) p
-    JOIN projects pr ON pr.id=p.id
+    JOIN forge_projects pr ON pr.id=p.id
     JOIN namespaces n ON n.id=p.namespace_id
     WHERE ($2='' OR strpos(lower(p.display_name),lower($2))>0 OR strpos(lower(p.name),lower($2))>0
         OR strpos(lower(p.description),lower($2))>0

@@ -41,7 +41,7 @@ impl CiOutputs {
                 db,
                 "SELECT s.id,r.source_active,s.active FROM ci_pipeline_schedules s
                  JOIN gitlab_ci_schedule_imports r ON r.schedule_id=s.id AND r.target_project=s.project_id
-                 JOIN projects p ON p.id=s.project_id WHERE p.api_id=42"
+                 JOIN public.forge_projects p ON p.id=s.project_id WHERE p.api_id=42"
             ),
             "19|t|f"
         );
@@ -51,7 +51,7 @@ impl CiOutputs {
                 db,
                 "SELECT a.file_type,a.filename,encode(sha256(a.data),'hex')
                  FROM ci_job_artifacts a JOIN ci_jobs j ON j.id=a.job_id
-                 JOIN ci_pipelines p ON p.id=j.pipeline_id JOIN projects r ON r.id=p.project_id
+                 JOIN ci_pipelines p ON p.id=j.pipeline_id JOIN public.forge_projects r ON r.id=p.project_id
                  WHERE r.api_id=42 AND p.id=5 AND p.iid=17 AND p.imported_history AND j.id=7
                    AND a.digest=sha256(a.data) ORDER BY a.file_type"
             ),

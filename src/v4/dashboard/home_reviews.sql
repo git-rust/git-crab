@@ -4,7 +4,7 @@ WITH active AS (
             'project',n.name||' / '||p.display_name,'author',coalesce(a.display_name,a.username),
             'updated_at',r.updated_at) AS item
     FROM forge_home_review_candidates($1) c JOIN reviews r ON r.id=c.id
-    JOIN projects p ON p.id=c.project_id JOIN namespaces n ON n.id=p.namespace_id
+    JOIN forge_projects p ON p.id=c.project_id JOIN namespaces n ON n.id=p.namespace_id
     JOIN accounts a ON a.username=r.author
     LEFT JOIN review_sources src ON src.review_id=r.id
     WHERE c.id<>ALL($2) AND NOT coalesce(src.detached,false)

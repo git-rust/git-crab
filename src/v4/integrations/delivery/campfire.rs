@@ -105,7 +105,7 @@ pub(super) async fn send(
     let base = Url::parse(&format!("https://{label}.campfirenow.com"))?;
     let full_name: String = sqlx::query_scalar(
         "SELECT string_agg(ancestor.name,' / ' ORDER BY k.ordinality) || ' / ' || coalesce(p.display_name,p.name)
-         FROM projects p JOIN namespaces n ON n.id=p.namespace_id
+         FROM forge_projects p JOIN namespaces n ON n.id=p.namespace_id
          CROSS JOIN unnest(n.traversal_ids) WITH ORDINALITY k(id,ordinality)
          JOIN namespaces ancestor ON ancestor.id=k.id
          WHERE p.id=$1 GROUP BY p.id"

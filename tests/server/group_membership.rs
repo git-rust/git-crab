@@ -759,7 +759,7 @@ fn project_member_creator_follows_grants_not_readers_or_editors() {
     // A row from a pre-attribution installation has no known grantor.
     owner.expect("DELETE", &direct, None, 204);
     sql("INSERT INTO members(project_id,username,role)
-         SELECT id,'reader','reader' FROM projects WHERE name='sample'");
+         SELECT id,'reader','reader' FROM public.forge_projects WHERE name='sample'");
     assert!(editor.put(&direct, edit).get("created_by").is_none());
     assert!(reader.get(&effective).get("created_by").is_none());
 }
@@ -848,9 +848,9 @@ async fn project_members_upgrade_without_inventing_a_grantor() {
         "INSERT INTO accounts(username,token_digest,projects_limit,can_create_group)
             SELECT name,sha256(name::bytea),10,true
             FROM (VALUES ('owner'), ('reader'), ('issuer')) AS u(name);
-         INSERT INTO projects(id,name,owner,ready) VALUES(gen_random_uuid(),'fixture','owner',true);
+         INSERT INTO public.forge_projects(id,name,owner,ready) VALUES(gen_random_uuid(),'fixture','owner',true);
          INSERT INTO members(project_id,username,role,created_at)
-            SELECT id,'reader','reader','2024-01-02T03:04:05Z' FROM projects;",
+            SELECT id,'reader','reader','2024-01-02T03:04:05Z' FROM public.forge_projects;",
     )
     .execute(&mut conn)
     .await

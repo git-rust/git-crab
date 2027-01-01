@@ -66,7 +66,7 @@ async fn resolve(
                     project.direct_level.is_none()
                         && project.group_level.is_none()
                         && sqlx::query_scalar::<_, bool>(
-                            "SELECT request_access_enabled FROM projects WHERE id=$1 FOR SHARE",
+                            "SELECT request_access_enabled FROM forge_projects WHERE id=$1 FOR SHARE",
                         )
                         .bind(project.id)
                         .fetch_one(conn)

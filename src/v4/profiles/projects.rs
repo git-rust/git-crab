@@ -25,7 +25,7 @@ pub(in crate::v4) const VISIBLE: &str = "SELECT v.api_id AS id,v.owner||'/'||v.n
             n.name AS namespace,v.visibility::text AS visibility,coalesce(p.last_activity_at,p.created_at) AS updated_at,
             greatest(v.direct_level,v.group_level)::int AS access,
             (SELECT count(*) FROM project_stars WHERE project_id=v.id) AS stars
-         FROM forge_visible_projects($1) v JOIN namespaces n ON n.id=v.namespace_id JOIN projects p ON p.id=v.id
+         FROM forge_visible_projects($1) v JOIN namespaces n ON n.id=v.namespace_id JOIN forge_projects p ON p.id=v.id
          WHERE p.deletion_marked_at IS NULL";
 
 pub(super) async fn list(

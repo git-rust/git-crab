@@ -442,7 +442,7 @@ impl Run<'_> {
         let linked: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT FROM gitlab_fork_imports i
                 JOIN project_forks f USING (project_id,parent_id)
-                JOIN projects c ON c.id=f.project_id JOIN projects p ON p.id=f.parent_id
+                JOIN forge_projects c ON c.id=f.project_id JOIN forge_projects p ON p.id=f.parent_id
              WHERE i.source_child=$1 AND i.source_parent=$2 AND c.api_id=$1 AND p.api_id=$2)",
         )
         .bind(project.source_project)
@@ -486,11 +486,12 @@ impl Run<'_> {
             version_inventory: project.version_inventory().is_some(),
         };
         let mut conn = self.db.acquire().await?;
-        let target: Uuid = sqlx::query_scalar("SELECT id FROM projects WHERE api_id=$1 AND ready")
-            .bind(id)
-            .fetch_optional(&mut *conn)
-            .await?
-            .with_context(|| format!("imported project {id} is gone"))?;
+        let target: Uuid =
+            sqlx::query_scalar("SELECT id FROM forge_projects WHERE api_id=$1 AND ready")
+                .bind(id)
+                .fetch_optional(&mut *conn)
+                .await?
+                .with_context(|| format!("imported project {id} is gone"))?;
         let ledger = source.reconcile(&mut conn, target).await?;
         for (object, summary) in ledger.summaries() {
             for action in [Action::Changed, Action::LocallyDeleted] {

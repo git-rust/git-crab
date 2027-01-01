@@ -215,7 +215,7 @@ pub(crate) async fn finish_initial_default(app: &App, repo: &Repo) -> Result<Opt
     };
     protect_default(&repo.path, &dir, &branch).map_err(failure)?;
     let mut tx = app.db.begin().await?;
-    sqlx::query("UPDATE projects SET default_branch=$2 WHERE id=$1 AND ready")
+    sqlx::query("UPDATE forge_projects SET default_branch=$2 WHERE id=$1 AND ready")
         .bind(repo.id)
         .bind(&branch)
         .execute(&mut *tx)

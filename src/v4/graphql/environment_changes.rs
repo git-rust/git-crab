@@ -163,7 +163,7 @@ pub(super) async fn update(
 ) -> Result<EnvironmentUpdatePayload> {
     let request = ctx.data::<ApiRequest>()?;
     let project: i64 = sqlx::query_scalar(
-        "SELECT p.api_id FROM ci_environments e JOIN projects p ON p.id=e.project_id WHERE e.id=$1",
+        "SELECT p.api_id FROM ci_environments e JOIN forge_projects p ON p.id=e.project_id WHERE e.id=$1",
     )
     .bind(input.id.0)
     .fetch_optional(&request.app.db)

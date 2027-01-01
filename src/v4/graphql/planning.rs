@@ -77,7 +77,7 @@ impl Catalog {
                 if self.ancestors {
                     q.push(" OR forge_project_in_group($2,x.group_id)");
                 } else if self.labels {
-                    q.push(" OR x.group_id=(SELECT namespace_id FROM projects WHERE id=$2)");
+                    q.push(" OR x.group_id=(SELECT namespace_id FROM forge_projects WHERE id=$2)");
                 }
             }
             Scope::Group(id) => {
@@ -96,7 +96,7 @@ impl Catalog {
                 if !self.only_groups && (self.labels || self.descendants) {
                     q.push(format!(
                         " OR x.project_id IN (SELECT p.id FROM forge_visible_projects($1) p
-                        JOIN projects pr ON pr.id=p.id WHERE {ISSUABLES} AND "
+                        JOIN forge_projects pr ON pr.id=p.id WHERE {ISSUABLES} AND "
                     ));
                     if self.descendants {
                         q.push("forge_project_in_group(p.id,$2)");
@@ -413,7 +413,7 @@ impl Milestones {
             descendants: self.include_descendants.unwrap_or_default(),
             only_groups: false,
         };
-        let fields = "x.data,(SELECT n.full_path||'/'||p.name FROM projects p
+        let fields = "x.data,(SELECT n.full_path||'/'||p.name FROM forge_projects p
             JOIN namespaces n ON n.id=p.namespace_id WHERE p.id=x.project_id)";
         page.read(
             ctx,

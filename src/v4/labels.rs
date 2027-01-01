@@ -156,7 +156,7 @@ async fn lookup(
 }
 
 pub(super) async fn lock(conn: &mut PgConnection, project: Uuid) -> WebResult<()> {
-    sqlx::query("SELECT id FROM projects WHERE id=$1 FOR NO KEY UPDATE")
+    sqlx::query("SELECT id FROM forge_projects WHERE id=$1 FOR NO KEY UPDATE")
         .bind(project)
         .fetch_one(conn)
         .await

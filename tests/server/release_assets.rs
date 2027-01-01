@@ -1219,7 +1219,7 @@ fn project_overview_links_visible_releases_and_available_environments() {
             "ON_ERROR_STOP=1",
             db.dsn.as_str(),
             "-c",
-            "SELECT u.project_id FROM project_repository_usage u JOIN projects p ON p.id=u.project_id
+            "SELECT u.project_id FROM project_repository_usage u JOIN public.forge_projects p ON p.id=u.project_id
              WHERE p.owner='owner' AND p.name='stats' AND u.commit_count=1
              AND NOT EXISTS (SELECT FROM project_repository_tasks t
                              WHERE t.project_id=u.project_id AND t.kind='measure')",

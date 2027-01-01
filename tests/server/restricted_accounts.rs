@@ -498,7 +498,7 @@ fn locally_blocked_accounts_keep_review_authorship_without_new_grants() {
         );
     }
     assert_eq!(
-        lab.sql("SELECT count(*) FROM projects WHERE name='personal'"),
+        lab.sql("SELECT count(*) FROM public.forge_projects WHERE name='personal'"),
         "0"
     );
     let notes=[7,9,10,11].map(|author|json!({

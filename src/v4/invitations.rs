@@ -505,7 +505,7 @@ pub(crate) async fn accept(
         "SELECT coalesce(n.full_path, p.owner || '/' || p.name) AS path, i.group_id,
          p.api_id AS project_api_id,i.invited_by,i.access_level,i.expires_at,a.api_id,a.username
          FROM membership_invitations i JOIN accounts a ON a.username=$1 AND lower(a.primary_email)=i.invite_email
-         LEFT JOIN namespaces n ON n.id=i.group_id LEFT JOIN projects p ON p.id=i.project_id
+         LEFT JOIN namespaces n ON n.id=i.group_id LEFT JOIN forge_projects p ON p.id=i.project_id
          WHERE i.token_digest=$2 AND forge_membership_active(i.expires_at) FOR UPDATE OF i",
     ).bind(actor).bind(digest.as_slice()).fetch_optional(&mut *tx).await.map_err(internal)?.ok_or_else(missing)?;
     let (id, source) = match (pending.group_id, pending.project_api_id) {

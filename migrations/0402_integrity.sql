@@ -1192,9 +1192,9 @@ ALTER TABLE public.projects
     ADD CONSTRAINT projects_squash_option_check CHECK (squash_option IN ('never', 'always', 'default_on', 'default_off')),
     ADD CONSTRAINT projects_visibility_check CHECK (visibility IN ('private', 'internal', 'public')),
     ADD CONSTRAINT projects_wiki_access_level_check CHECK (wiki_access_level IN ('enabled', 'private', 'disabled')),
-    ADD CONSTRAINT projects_api_id_key UNIQUE (api_id),
-    ADD CONSTRAINT projects_id_owner_key UNIQUE (id, owner),
-    ADD CONSTRAINT projects_owner_name_key UNIQUE (owner, name),
+    ADD CONSTRAINT projects_storage_id_key UNIQUE (storage_id),
+    ADD CONSTRAINT projects_id_owner_key UNIQUE (storage_id, owner),
+    ADD CONSTRAINT projects_owner_name_key UNIQUE (owner, path),
     ADD CONSTRAINT projects_pages_suffix_key UNIQUE (pages_suffix),
     ADD CONSTRAINT projects_pkey PRIMARY KEY (id);
 
@@ -1737,6 +1737,8 @@ CREATE UNIQUE INDEX issue_state_events_source_by_issue
     ON public.issue_state_events (issue_id, gitlab_source_id)
     WHERE (gitlab_source_id IS NOT NULL);
 
+CREATE INDEX index_issues_on_author_id ON public.issues (author_id);
+
 CREATE INDEX issues_by_milestone ON public.issues (project_id, milestone_id, iid);
 
 CREATE INDEX issues_by_updated ON public.issues (project_id, updated_at, iid);
@@ -1861,7 +1863,7 @@ CREATE INDEX project_webhook_resend_limits_expiry ON public.project_webhook_rese
 
 CREATE INDEX projects_namespace ON public.projects (namespace_id);
 
-CREATE INDEX projects_ready_public ON public.projects (api_id)
+CREATE INDEX projects_ready_public ON public.projects (id)
     WHERE (ready AND (visibility = 'public'::text));
 
 CREATE INDEX push_events_deleted_ref ON public.push_events (project_id, branch, tag, created_at)
@@ -2067,6 +2069,19 @@ CREATE TRIGGER invalidate_issue_hook_logs AFTER DELETE OR UPDATE OF confidential
 
 CREATE TRIGGER invalidate_mattermost_command_accounts AFTER INSERT OR UPDATE OF updated_at ON public.integrations FOR EACH ROW WHEN ((new.slug = 'mattermost-slash-commands'::text)) EXECUTE FUNCTION public.invalidate_mattermost_command_accounts();
 
+-- UPDATE OF distinguishes an explicitly repeated old value from an omitted column.
+-- These guards run in name order before issue_author_sync.
+CREATE TRIGGER issue_author_guard_id BEFORE UPDATE OF author_id ON public.issues
+    FOR EACH ROW WHEN (NEW.author_id IS NOT DISTINCT FROM OLD.author_id AND NEW.author IS DISTINCT FROM OLD.author)
+    EXECUTE FUNCTION public.issue_author_pair('mismatch');
+
+CREATE TRIGGER issue_author_guard_name BEFORE UPDATE OF author ON public.issues
+    FOR EACH ROW WHEN (NEW.author IS NOT DISTINCT FROM OLD.author AND NEW.author_id IS DISTINCT FROM OLD.author_id)
+    EXECUTE FUNCTION public.issue_author_pair('mismatch');
+
+CREATE TRIGGER issue_author_sync BEFORE INSERT OR UPDATE OF author, author_id ON public.issues
+    FOR EACH ROW EXECUTE FUNCTION public.issue_author_pair();
+
 CREATE TRIGGER job_webhook_after_change AFTER INSERT OR UPDATE OF status ON public.ci_jobs FOR EACH ROW WHEN (public.forge_live_ci_pipeline(new.pipeline_id)) EXECUTE FUNCTION public.enqueue_job_webhook();
 
 CREATE TRIGGER lock_group_grant BEFORE INSERT OR DELETE OR UPDATE ON public.group_members
@@ -2077,7 +2092,7 @@ CREATE TRIGGER lock_project_grant BEFORE INSERT OR DELETE OR UPDATE ON public.me
 
 CREATE TRIGGER move_group_route AFTER UPDATE OF full_path ON public.namespaces FOR EACH ROW WHEN ((old.full_path IS DISTINCT FROM new.full_path)) EXECUTE FUNCTION public.forge_move_group_route();
 
-CREATE TRIGGER move_project_route AFTER UPDATE OF owner, name ON public.projects
+CREATE TRIGGER move_project_route AFTER UPDATE OF owner, namespace_id, path ON public.projects
     FOR EACH ROW EXECUTE FUNCTION public.forge_move_project_route();
 
 CREATE TRIGGER namespace_path BEFORE INSERT ON public.namespaces
@@ -2098,7 +2113,7 @@ CREATE TRIGGER pipeline_webhook_after_change AFTER INSERT OR UPDATE OF status ON
 CREATE TRIGGER project_issue_activity AFTER INSERT OR UPDATE ON public.issues
     FOR EACH ROW EXECUTE FUNCTION public.forge_record_project_activity();
 
-CREATE TRIGGER project_namespace BEFORE INSERT OR UPDATE OF owner ON public.projects
+CREATE TRIGGER project_namespace BEFORE INSERT OR UPDATE OF owner, namespace_id ON public.projects
     FOR EACH ROW EXECUTE FUNCTION public.forge_project_namespace();
 
 CREATE TRIGGER project_push_activity AFTER INSERT ON public.push_events
@@ -2114,7 +2129,7 @@ CREATE TRIGGER project_topic_ids_after_save AFTER INSERT OR UPDATE OF topics ON 
 
 CREATE TRIGGER project_updated_at BEFORE UPDATE ON public.projects FOR EACH ROW WHEN ((old.* IS DISTINCT FROM new.*)) EXECUTE FUNCTION public.forge_project_updated_at();
 
-CREATE TRIGGER project_visibility BEFORE INSERT OR UPDATE OF owner, visibility ON public.projects
+CREATE TRIGGER project_visibility BEFORE INSERT OR UPDATE OF owner, namespace_id, visibility ON public.projects
     FOR EACH ROW EXECUTE FUNCTION public.forge_project_visibility();
 
 CREATE TRIGGER queue_ci_schedule_owner_after_group_membership AFTER DELETE OR UPDATE OF access_level, expires_at ON public.group_members
@@ -2208,7 +2223,7 @@ ALTER TABLE public.account_scoped_notification_settings
         REFERENCES public.namespaces(id) ON DELETE CASCADE,
     ADD CONSTRAINT account_scoped_notification_settings_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE,
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE,
     ADD CONSTRAINT account_scoped_notification_settings_username_fkey
         FOREIGN KEY (username)
         REFERENCES public.accounts(username) ON UPDATE CASCADE ON DELETE CASCADE;
@@ -2234,7 +2249,7 @@ ALTER TABLE public.badges
         REFERENCES public.namespaces(id) ON DELETE CASCADE,
     ADD CONSTRAINT badges_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.board_issue_positions
     ADD CONSTRAINT board_issue_positions_board_id_fkey
@@ -2265,7 +2280,7 @@ ALTER TABLE public.browser_sessions
 ALTER TABLE public.ci_catalog_projects
     ADD CONSTRAINT ci_catalog_projects_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.ci_catalog_versions
     ADD CONSTRAINT ci_catalog_versions_project_id_fkey
@@ -2278,7 +2293,7 @@ ALTER TABLE public.ci_catalog_versions
 ALTER TABLE public.ci_deployment_counters
     ADD CONSTRAINT ci_deployment_counters_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.ci_deployments
     ADD CONSTRAINT ci_deployments_api_actor_fkey
@@ -2292,7 +2307,7 @@ ALTER TABLE public.ci_deployments
         REFERENCES public.ci_jobs(id) ON DELETE CASCADE,
     ADD CONSTRAINT ci_deployments_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.ci_environment_stop_requests
     ADD CONSTRAINT ci_environment_stop_requests_environment_id_fkey
@@ -2302,7 +2317,7 @@ ALTER TABLE public.ci_environment_stop_requests
 ALTER TABLE public.ci_environments
     ADD CONSTRAINT ci_environments_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.ci_external_statuses
     ADD CONSTRAINT ci_external_statuses_actor_fkey
@@ -2315,7 +2330,7 @@ ALTER TABLE public.ci_external_statuses
 ALTER TABLE public.ci_freeze_periods
     ADD CONSTRAINT ci_freeze_periods_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.ci_group_variables
     ADD CONSTRAINT ci_group_variables_group_id_fkey
@@ -2343,7 +2358,7 @@ ALTER TABLE public.ci_job_dotenv_reports
 ALTER TABLE public.ci_job_token_group_allowlist
     ADD CONSTRAINT ci_job_token_group_allowlist_destination_id_fkey
         FOREIGN KEY (destination_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE,
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE,
     ADD CONSTRAINT ci_job_token_group_allowlist_group_id_fkey
         FOREIGN KEY (group_id)
         REFERENCES public.namespaces(id) ON DELETE CASCADE;
@@ -2351,10 +2366,10 @@ ALTER TABLE public.ci_job_token_group_allowlist
 ALTER TABLE public.ci_job_token_project_allowlist
     ADD CONSTRAINT ci_job_token_project_allowlist_destination_id_fkey
         FOREIGN KEY (destination_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE,
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE,
     ADD CONSTRAINT ci_job_token_project_allowlist_job_project_id_fkey
         FOREIGN KEY (job_project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.ci_job_triggered_pipelines
     ADD CONSTRAINT ci_job_triggered_pipelines_pipeline_id_fkey
@@ -2390,7 +2405,7 @@ ALTER TABLE public.ci_junit_failures
         REFERENCES public.ci_jobs(id) ON DELETE CASCADE,
     ADD CONSTRAINT ci_junit_failures_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.ci_junit_history_queue
     ADD CONSTRAINT ci_junit_history_queue_pipeline_id_fkey
@@ -2414,15 +2429,15 @@ ALTER TABLE public.ci_merge_request_pipeline_requests
         REFERENCES public.ci_pipelines(id) ON DELETE SET NULL,
     ADD CONSTRAINT ci_merge_request_pipeline_requests_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE,
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE,
     ADD CONSTRAINT ci_merge_request_pipeline_requests_target_project_id_fkey
         FOREIGN KEY (target_project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.ci_pipeline_counters
     ADD CONSTRAINT ci_pipeline_counters_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.ci_pipeline_schedule_plays
     ADD CONSTRAINT ci_pipeline_schedule_plays_actor_fkey
@@ -2443,7 +2458,7 @@ ALTER TABLE public.ci_pipeline_schedules
         REFERENCES public.accounts(username) ON DELETE CASCADE,
     ADD CONSTRAINT ci_pipeline_schedules_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.ci_pipeline_triggers
     ADD CONSTRAINT ci_pipeline_triggers_owner_fkey
@@ -2451,7 +2466,7 @@ ALTER TABLE public.ci_pipeline_triggers
         REFERENCES public.accounts(username) ON DELETE CASCADE,
     ADD CONSTRAINT ci_pipeline_triggers_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.ci_pipeline_variables
     ADD CONSTRAINT ci_pipeline_variables_pipeline_id_fkey
@@ -2467,7 +2482,7 @@ ALTER TABLE public.ci_pipelines
         REFERENCES public.reviews(id) ON DELETE SET NULL,
     ADD CONSTRAINT ci_pipelines_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE,
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE,
     ADD CONSTRAINT ci_pipelines_project_id_trigger_id_fkey
         FOREIGN KEY (project_id, trigger_id)
         REFERENCES public.ci_pipeline_triggers(project_id, id) ON DELETE SET NULL (trigger_id),
@@ -2484,17 +2499,17 @@ ALTER TABLE public.ci_project_runners
         REFERENCES public.accounts(username),
     ADD CONSTRAINT ci_project_runners_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.ci_project_variables
     ADD CONSTRAINT ci_project_variables_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.ci_resource_groups
     ADD CONSTRAINT ci_resource_groups_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.ci_runner_managers
     ADD CONSTRAINT ci_runner_managers_runner_id_fkey
@@ -2509,7 +2524,7 @@ ALTER TABLE public.ci_schedule_owner_checks
 ALTER TABLE public.ci_secure_files
     ADD CONSTRAINT ci_secure_files_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.collapsed_board_lists
     ADD CONSTRAINT collapsed_board_lists_list_id_fkey
@@ -2525,7 +2540,7 @@ ALTER TABLE public.commit_comments
         REFERENCES public.accounts(username),
     ADD CONSTRAINT commit_comments_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.container_registry_cleanups
     ADD CONSTRAINT container_registry_cleanups_actor_fkey
@@ -2538,17 +2553,17 @@ ALTER TABLE public.container_registry_cleanups
 ALTER TABLE public.container_registry_expiration_policies
     ADD CONSTRAINT container_registry_expiration_policies_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.container_registry_repositories
     ADD CONSTRAINT container_registry_repositories_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.container_registry_tag_rules
     ADD CONSTRAINT container_registry_tag_rules_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.custom_emoji
     ADD CONSTRAINT custom_emoji_creator_fkey
@@ -2564,7 +2579,7 @@ ALTER TABLE public.deploy_tokens
         REFERENCES public.namespaces(id) ON DELETE CASCADE,
     ADD CONSTRAINT deploy_tokens_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.feature_flag_scopes
     ADD CONSTRAINT feature_flag_scopes_strategy_id_fkey
@@ -2582,12 +2597,12 @@ ALTER TABLE public.feature_flag_strategies
 ALTER TABLE public.feature_flag_user_list_counters
     ADD CONSTRAINT feature_flag_user_list_counters_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.feature_flag_user_lists
     ADD CONSTRAINT feature_flag_user_lists_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.generic_package_files
     ADD CONSTRAINT generic_package_files_package_id_fkey
@@ -2606,7 +2621,7 @@ ALTER TABLE public.generic_packages
         REFERENCES public.ci_pipelines(id) ON DELETE SET NULL,
     ADD CONSTRAINT generic_packages_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.gitlab_account_imports
     ADD CONSTRAINT gitlab_account_imports_username_fkey
@@ -2627,12 +2642,12 @@ ALTER TABLE public.gitlab_ci_schedule_imports
         REFERENCES public.ci_pipeline_schedules(id) ON DELETE SET NULL,
     ADD CONSTRAINT gitlab_ci_schedule_imports_target_project_fkey
         FOREIGN KEY (target_project)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.gitlab_ci_variable_imports
     ADD CONSTRAINT gitlab_ci_variable_imports_target_project_fkey
         FOREIGN KEY (target_project)
-        REFERENCES public.projects(id) ON DELETE CASCADE,
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE,
     ADD CONSTRAINT gitlab_ci_variable_imports_variable_id_fkey
         FOREIGN KEY (variable_id)
         REFERENCES public.ci_project_variables(id) ON DELETE SET NULL;
@@ -2648,7 +2663,7 @@ ALTER TABLE public.gitlab_deploy_key_grant_imports
 ALTER TABLE public.gitlab_deploy_key_import_projects
     ADD CONSTRAINT gitlab_deploy_key_import_projects_target_project_fkey
         FOREIGN KEY (target_project)
-        REFERENCES public.projects(id) ON DELETE SET NULL;
+        REFERENCES public.projects(storage_id) ON DELETE SET NULL;
 
 ALTER TABLE public.gitlab_deploy_key_imports
     ADD CONSTRAINT gitlab_deploy_key_imports_key_id_fkey
@@ -2658,10 +2673,10 @@ ALTER TABLE public.gitlab_deploy_key_imports
 ALTER TABLE public.gitlab_fork_imports
     ADD CONSTRAINT gitlab_fork_imports_parent_id_fkey
         FOREIGN KEY (parent_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE,
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE,
     ADD CONSTRAINT gitlab_fork_imports_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.gitlab_generic_package_file_imports
     ADD CONSTRAINT gitlab_generic_package_file_i_target_project_source_instan_fkey
@@ -2677,7 +2692,7 @@ ALTER TABLE public.gitlab_generic_package_imports
         REFERENCES public.generic_packages(id) ON DELETE SET NULL,
     ADD CONSTRAINT gitlab_generic_package_imports_target_project_fkey
         FOREIGN KEY (target_project)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.gitlab_group_imports
     ADD CONSTRAINT gitlab_group_imports_namespace_id_fkey
@@ -2698,7 +2713,7 @@ ALTER TABLE public.gitlab_issue_imports
         REFERENCES public.issues(id) ON DELETE SET NULL,
     ADD CONSTRAINT gitlab_issue_imports_target_project_fkey
         FOREIGN KEY (target_project)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.gitlab_issue_note_imports
     ADD CONSTRAINT gitlab_issue_note_imports_note_id_fkey
@@ -2714,7 +2729,7 @@ ALTER TABLE public.gitlab_label_imports
         REFERENCES public.project_labels(id) ON DELETE SET NULL,
     ADD CONSTRAINT gitlab_label_imports_target_project_fkey
         FOREIGN KEY (target_project)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.gitlab_member_imports
     ADD CONSTRAINT gitlab_member_imports_namespace_id_fkey
@@ -2722,7 +2737,7 @@ ALTER TABLE public.gitlab_member_imports
         REFERENCES public.namespaces(id) ON DELETE CASCADE,
     ADD CONSTRAINT gitlab_member_imports_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE,
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE,
     ADD CONSTRAINT gitlab_member_imports_username_fkey
         FOREIGN KEY (username)
         REFERENCES public.accounts(username);
@@ -2733,17 +2748,17 @@ ALTER TABLE public.gitlab_milestone_imports
         REFERENCES public.project_milestones(id) ON DELETE SET NULL,
     ADD CONSTRAINT gitlab_milestone_imports_target_project_fkey
         FOREIGN KEY (target_project)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.gitlab_project_merge_settings
     ADD CONSTRAINT gitlab_project_merge_settings_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.gitlab_project_policy_imports
     ADD CONSTRAINT gitlab_project_policy_imports_target_project_fkey
         FOREIGN KEY (target_project)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.gitlab_project_webhook_imports
     ADD CONSTRAINT gitlab_project_webhook_imports_target_hook_fkey
@@ -2751,7 +2766,7 @@ ALTER TABLE public.gitlab_project_webhook_imports
         REFERENCES public.project_webhooks(id) ON DELETE SET NULL,
     ADD CONSTRAINT gitlab_project_webhook_imports_target_project_fkey
         FOREIGN KEY (target_project)
-        REFERENCES public.projects(id) ON DELETE SET NULL;
+        REFERENCES public.projects(storage_id) ON DELETE SET NULL;
 
 ALTER TABLE public.gitlab_release_imports
     ADD CONSTRAINT gitlab_release_imports_release_id_fkey
@@ -2759,12 +2774,12 @@ ALTER TABLE public.gitlab_release_imports
         REFERENCES public.project_releases(id) ON DELETE SET NULL,
     ADD CONSTRAINT gitlab_release_imports_target_project_fkey
         FOREIGN KEY (target_project)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.gitlab_repository_import_projects
     ADD CONSTRAINT gitlab_repository_import_projects_target_project_fkey
         FOREIGN KEY (target_project)
-        REFERENCES public.projects(id) ON DELETE SET NULL;
+        REFERENCES public.projects(storage_id) ON DELETE SET NULL;
 
 ALTER TABLE public.gitlab_review_approvals
     ADD CONSTRAINT gitlab_review_approvals_review_id_fkey
@@ -2798,7 +2813,7 @@ ALTER TABLE public.gitlab_review_imports
         REFERENCES public.reviews(id) ON DELETE SET NULL,
     ADD CONSTRAINT gitlab_review_imports_target_project_fkey
         FOREIGN KEY (target_project)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.gitlab_review_note_imports
     ADD CONSTRAINT gitlab_review_note_imports_comment_id_fkey
@@ -2819,7 +2834,7 @@ ALTER TABLE public.gitlab_ssh_key_imports
 ALTER TABLE public.gitlab_upload_imports
     ADD CONSTRAINT gitlab_upload_imports_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE,
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE,
     ADD CONSTRAINT gitlab_upload_imports_upload_id_fkey
         FOREIGN KEY (upload_id)
         REFERENCES public.project_uploads(id) ON DELETE SET NULL;
@@ -2827,7 +2842,7 @@ ALTER TABLE public.gitlab_upload_imports
 ALTER TABLE public.gitlab_wiki_imports
     ADD CONSTRAINT gitlab_wiki_imports_target_project_fkey
         FOREIGN KEY (target_project)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.group_group_links
     ADD CONSTRAINT group_group_links_invited_id_fkey
@@ -2869,7 +2884,7 @@ ALTER TABLE public.integration_deliveries
         REFERENCES public.integrations(id) ON DELETE CASCADE,
     ADD CONSTRAINT integration_deliveries_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.integration_hook_logs
     ADD CONSTRAINT integration_hook_logs_integration_id_fkey
@@ -2877,7 +2892,7 @@ ALTER TABLE public.integration_hook_logs
         REFERENCES public.integrations(id) ON DELETE CASCADE,
     ADD CONSTRAINT integration_hook_logs_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.integrations
     ADD CONSTRAINT integrations_group_id_fkey
@@ -2885,7 +2900,7 @@ ALTER TABLE public.integrations
         REFERENCES public.namespaces(id) ON DELETE CASCADE,
     ADD CONSTRAINT integrations_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.issue_assignees
     ADD CONSTRAINT issue_assignees_member_name_fkey
@@ -2909,7 +2924,7 @@ ALTER TABLE public.issue_awards
 ALTER TABLE public.issue_counters
     ADD CONSTRAINT issue_counters_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.issue_design_actions
     ADD CONSTRAINT issue_design_actions_issue_id_design_id_fkey
@@ -3033,6 +3048,9 @@ ALTER TABLE public.issues
     ADD CONSTRAINT issues_author_fkey
         FOREIGN KEY (author)
         REFERENCES public.accounts(username),
+    ADD CONSTRAINT issues_author_id_fkey
+        FOREIGN KEY (author_id)
+        REFERENCES public.accounts(api_id),
     ADD CONSTRAINT issues_closed_by_fkey
         FOREIGN KEY (closed_by)
         REFERENCES public.accounts(username),
@@ -3041,7 +3059,7 @@ ALTER TABLE public.issues
         REFERENCES public.project_milestones(id) ON DELETE SET NULL,
     ADD CONSTRAINT issues_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.label_subscriptions
     ADD CONSTRAINT label_subscriptions_label_id_fkey
@@ -3049,7 +3067,7 @@ ALTER TABLE public.label_subscriptions
         REFERENCES public.project_labels(id) ON DELETE CASCADE,
     ADD CONSTRAINT label_subscriptions_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE,
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE,
     ADD CONSTRAINT label_subscriptions_username_fkey
         FOREIGN KEY (username)
         REFERENCES public.accounts(username) ON UPDATE CASCADE ON DELETE CASCADE;
@@ -3060,7 +3078,7 @@ ALTER TABLE public.mattermost_command_accounts
         REFERENCES public.integrations(id) ON DELETE CASCADE,
     ADD CONSTRAINT mattermost_command_accounts_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE,
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE,
     ADD CONSTRAINT mattermost_command_accounts_username_fkey
         FOREIGN KEY (username)
         REFERENCES public.accounts(username) ON DELETE CASCADE;
@@ -3071,7 +3089,7 @@ ALTER TABLE public.members
         REFERENCES public.accounts(api_id) ON DELETE SET NULL,
     ADD CONSTRAINT members_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE,
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE,
     ADD CONSTRAINT members_username_fkey
         FOREIGN KEY (username)
         REFERENCES public.accounts(username);
@@ -3085,7 +3103,7 @@ ALTER TABLE public.membership_invitations
         REFERENCES public.accounts(username) ON DELETE CASCADE,
     ADD CONSTRAINT membership_invitations_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.membership_requests
     ADD CONSTRAINT membership_requests_group_id_fkey
@@ -3093,7 +3111,7 @@ ALTER TABLE public.membership_requests
         REFERENCES public.namespaces(id) ON DELETE CASCADE,
     ADD CONSTRAINT membership_requests_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE,
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE,
     ADD CONSTRAINT membership_requests_user_id_fkey
         FOREIGN KEY (user_id)
         REFERENCES public.accounts(api_id) ON DELETE CASCADE;
@@ -3130,7 +3148,7 @@ ALTER TABLE public.migration_checkpoints
 ALTER TABLE public.milestone_counters
     ADD CONSTRAINT milestone_counters_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.namespace_package_settings
     ADD CONSTRAINT namespace_package_settings_namespace_id_fkey
@@ -3138,7 +3156,7 @@ ALTER TABLE public.namespace_package_settings
         REFERENCES public.namespaces(id) ON DELETE CASCADE,
     ADD CONSTRAINT namespace_package_settings_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.namespace_routes
     ADD CONSTRAINT namespace_routes_namespace_id_fkey
@@ -3146,7 +3164,7 @@ ALTER TABLE public.namespace_routes
         REFERENCES public.namespaces(id) ON DELETE CASCADE,
     ADD CONSTRAINT namespace_routes_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.namespaces
     ADD CONSTRAINT namespaces_deletion_marked_by_fkey
@@ -3165,7 +3183,7 @@ ALTER TABLE public.navigation_namespace_visits
         REFERENCES public.namespaces(id) ON DELETE CASCADE,
     ADD CONSTRAINT navigation_project_visits_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE,
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE,
     ADD CONSTRAINT navigation_project_visits_username_fkey
         FOREIGN KEY (username)
         REFERENCES public.accounts(username) ON DELETE CASCADE;
@@ -3184,7 +3202,7 @@ ALTER TABLE public.notification_deliveries
         REFERENCES public.issue_notes(id) ON DELETE CASCADE,
     ADD CONSTRAINT notification_deliveries_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE,
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE,
     ADD CONSTRAINT notification_deliveries_project_id_issue_iid_fkey
         FOREIGN KEY (project_id, issue_iid)
         REFERENCES public.issues(project_id, iid) ON DELETE CASCADE,
@@ -3204,7 +3222,7 @@ ALTER TABLE public.npm_package_tags
         REFERENCES public.generic_packages(id) ON DELETE CASCADE,
     ADD CONSTRAINT npm_package_tags_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.oauth_authorization_codes
     ADD CONSTRAINT oauth_authorization_codes_application_id_fkey
@@ -3225,12 +3243,12 @@ ALTER TABLE public.oauth_grants
 ALTER TABLE public.package_protection_rules
     ADD CONSTRAINT package_protection_rules_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.pages_deployments
     ADD CONSTRAINT pages_deployments_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.pages_files
     ADD CONSTRAINT pages_files_deployment_id_fkey
@@ -3240,7 +3258,7 @@ ALTER TABLE public.pages_files
 ALTER TABLE public.pages_sessions
     ADD CONSTRAINT pages_sessions_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE,
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE,
     ADD CONSTRAINT pages_sessions_session_digest_fkey
         FOREIGN KEY (session_digest)
         REFERENCES public.browser_sessions(digest) ON DELETE CASCADE;
@@ -3259,7 +3277,7 @@ ALTER TABLE public.personal_todos
         REFERENCES public.issue_notes(id) ON DELETE CASCADE,
     ADD CONSTRAINT personal_todos_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE,
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE,
     ADD CONSTRAINT personal_todos_project_id_issue_iid_fkey
         FOREIGN KEY (project_id, issue_iid)
         REFERENCES public.issues(project_id, iid) ON DELETE CASCADE,
@@ -3281,7 +3299,7 @@ ALTER TABLE public.pipeline_webhook_deliveries
 ALTER TABLE public.project_avatars
     ADD CONSTRAINT project_avatars_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.project_board_lists
     ADD CONSTRAINT project_board_lists_group_id_board_id_fkey
@@ -3300,12 +3318,12 @@ ALTER TABLE public.project_boards
         REFERENCES public.namespaces(id) ON DELETE CASCADE,
     ADD CONSTRAINT project_boards_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.project_daily_fetches
     ADD CONSTRAINT project_daily_fetches_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.project_deploy_keys
     ADD CONSTRAINT project_deploy_keys_key_id_fkey
@@ -3313,12 +3331,12 @@ ALTER TABLE public.project_deploy_keys
         REFERENCES public.ssh_keys(id) ON DELETE CASCADE,
     ADD CONSTRAINT project_deploy_keys_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.project_design_bundles
     ADD CONSTRAINT project_design_bundles_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.project_export_requests
     ADD CONSTRAINT project_export_requests_actor_fkey
@@ -3326,7 +3344,7 @@ ALTER TABLE public.project_export_requests
         REFERENCES public.accounts(username) ON DELETE CASCADE,
     ADD CONSTRAINT project_export_requests_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.project_exports
     ADD CONSTRAINT project_exports_actor_fkey
@@ -3334,12 +3352,12 @@ ALTER TABLE public.project_exports
         REFERENCES public.accounts(username) ON DELETE CASCADE,
     ADD CONSTRAINT project_exports_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.project_feature_flags
     ADD CONSTRAINT project_feature_flags_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.project_forks
     ADD CONSTRAINT project_forks_creator_fkey
@@ -3347,10 +3365,10 @@ ALTER TABLE public.project_forks
         REFERENCES public.accounts(username),
     ADD CONSTRAINT project_forks_parent_id_fkey
         FOREIGN KEY (parent_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE,
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE,
     ADD CONSTRAINT project_forks_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.project_group_links
     ADD CONSTRAINT project_group_links_group_id_fkey
@@ -3358,7 +3376,7 @@ ALTER TABLE public.project_group_links
         REFERENCES public.namespaces(id) ON DELETE CASCADE,
     ADD CONSTRAINT project_group_links_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.project_labels
     ADD CONSTRAINT project_labels_group_id_fkey
@@ -3366,7 +3384,7 @@ ALTER TABLE public.project_labels
         REFERENCES public.namespaces(id) ON DELETE CASCADE,
     ADD CONSTRAINT project_labels_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.project_milestones
     ADD CONSTRAINT project_milestones_group_id_fkey
@@ -3374,12 +3392,12 @@ ALTER TABLE public.project_milestones
         REFERENCES public.namespaces(id) ON DELETE CASCADE,
     ADD CONSTRAINT project_milestones_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.project_redirects
     ADD CONSTRAINT project_redirects_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.project_releases
     ADD CONSTRAINT project_releases_author_fkey
@@ -3387,27 +3405,27 @@ ALTER TABLE public.project_releases
         REFERENCES public.accounts(username),
     ADD CONSTRAINT project_releases_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.project_repository_health
     ADD CONSTRAINT project_repository_health_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.project_repository_tasks
     ADD CONSTRAINT project_repository_tasks_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.project_repository_usage
     ADD CONSTRAINT project_repository_usage_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.project_stars
     ADD CONSTRAINT project_stars_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE,
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE,
     ADD CONSTRAINT project_stars_username_fkey
         FOREIGN KEY (username)
         REFERENCES public.accounts(username) ON DELETE CASCADE;
@@ -3426,7 +3444,7 @@ ALTER TABLE public.project_uploads
         REFERENCES public.issues(id) ON DELETE CASCADE,
     ADD CONSTRAINT project_uploads_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE,
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE,
     ADD CONSTRAINT project_uploads_uploaded_by_fkey
         FOREIGN KEY (uploaded_by)
         REFERENCES public.accounts(username) ON DELETE SET NULL;
@@ -3442,12 +3460,12 @@ ALTER TABLE public.project_webhook_resend_limits
         REFERENCES public.accounts(username) ON DELETE CASCADE,
     ADD CONSTRAINT project_webhook_resend_limits_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.project_webhooks
     ADD CONSTRAINT project_webhooks_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.projects
     ADD CONSTRAINT projects_deletion_marked_by_fkey
@@ -3466,12 +3484,12 @@ ALTER TABLE public.push_events
         REFERENCES public.accounts(username),
     ADD CONSTRAINT push_events_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.recently_viewed_items
     ADD CONSTRAINT recently_viewed_items_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE,
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE,
     ADD CONSTRAINT recently_viewed_items_username_fkey
         FOREIGN KEY (username)
         REFERENCES public.accounts(username) ON DELETE CASCADE;
@@ -3492,7 +3510,7 @@ ALTER TABLE public.release_milestones
 ALTER TABLE public.release_pin_journal
     ADD CONSTRAINT release_pin_journal_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.resource_events
     ADD CONSTRAINT resource_events_author_fkey
@@ -3517,7 +3535,7 @@ ALTER TABLE public.resource_token_bots
         REFERENCES public.namespaces(id) ON DELETE CASCADE,
     ADD CONSTRAINT resource_token_bots_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE,
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE,
     ADD CONSTRAINT resource_token_bots_username_fkey
         FOREIGN KEY (username)
         REFERENCES public.accounts(username) ON UPDATE CASCADE ON DELETE CASCADE;
@@ -3592,7 +3610,7 @@ ALTER TABLE public.review_context_commits
 ALTER TABLE public.review_counters
     ADD CONSTRAINT review_counters_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.review_diff_versions
     ADD CONSTRAINT review_diff_versions_review_id_fkey
@@ -3637,7 +3655,7 @@ ALTER TABLE public.review_sources
         REFERENCES public.reviews(id) ON DELETE CASCADE,
     ADD CONSTRAINT review_sources_source_project_id_fkey
         FOREIGN KEY (source_project_id)
-        REFERENCES public.projects(id);
+        REFERENCES public.projects(storage_id);
 
 ALTER TABLE public.review_threads
     ADD CONSTRAINT review_threads_resolved_by_fkey
@@ -3667,7 +3685,7 @@ ALTER TABLE public.reviews
         REFERENCES public.project_milestones(id) ON DELETE SET NULL,
     ADD CONSTRAINT reviews_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE,
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE,
     ADD CONSTRAINT reviews_updated_by_id_fkey
         FOREIGN KEY (updated_by_id)
         REFERENCES public.accounts(api_id) ON DELETE SET NULL;
@@ -3702,7 +3720,7 @@ ALTER TABLE public.snippets
         REFERENCES public.accounts(username) ON UPDATE CASCADE ON DELETE CASCADE,
     ADD CONSTRAINT snippets_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.ssh_keys
     ADD CONSTRAINT ssh_keys_username_fkey
@@ -3727,7 +3745,7 @@ ALTER TABLE public.system_webhook_rate_limits
 ALTER TABLE public.thread_subscriptions
     ADD CONSTRAINT thread_subscriptions_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE,
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE,
     ADD CONSTRAINT thread_subscriptions_project_id_issue_iid_fkey
         FOREIGN KEY (project_id, issue_iid)
         REFERENCES public.issues(project_id, iid) ON DELETE CASCADE,
@@ -3778,7 +3796,7 @@ ALTER TABLE public.wiki_awards
         REFERENCES public.wiki_notes(id) ON DELETE CASCADE,
     ADD CONSTRAINT wiki_awards_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE,
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE,
     ADD CONSTRAINT wiki_awards_username_fkey
         FOREIGN KEY (username)
         REFERENCES public.accounts(username) ON UPDATE CASCADE ON DELETE CASCADE;
@@ -3786,12 +3804,12 @@ ALTER TABLE public.wiki_awards
 ALTER TABLE public.wiki_commits
     ADD CONSTRAINT wiki_commits_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.wiki_edits
     ADD CONSTRAINT wiki_edits_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE,
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE,
     ADD CONSTRAINT wiki_edits_seq_fkey
         FOREIGN KEY (seq)
         REFERENCES public.wiki_commits(seq) ON DELETE CASCADE;
@@ -3805,7 +3823,7 @@ ALTER TABLE public.wiki_notes
         REFERENCES public.accounts(username) ON UPDATE CASCADE ON DELETE SET NULL,
     ADD CONSTRAINT wiki_notes_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE,
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE,
     ADD CONSTRAINT wiki_notes_resolved_by_fkey
         FOREIGN KEY (resolved_by)
         REFERENCES public.accounts(username) ON UPDATE CASCADE ON DELETE SET NULL;
@@ -3813,7 +3831,7 @@ ALTER TABLE public.wiki_notes
 ALTER TABLE public.wiki_page_subscriptions
     ADD CONSTRAINT wiki_page_subscriptions_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE,
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE,
     ADD CONSTRAINT wiki_page_subscriptions_username_fkey
         FOREIGN KEY (username)
         REFERENCES public.accounts(username) ON UPDATE CASCADE ON DELETE CASCADE;
@@ -3824,7 +3842,7 @@ ALTER TABLE public.work_item_namespace_preferences
         REFERENCES public.namespaces(id) ON DELETE CASCADE,
     ADD CONSTRAINT work_item_project_preferences_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE,
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE,
     ADD CONSTRAINT work_item_project_preferences_username_fkey
         FOREIGN KEY (username)
         REFERENCES public.accounts(username) ON DELETE CASCADE;
@@ -3854,7 +3872,7 @@ ALTER TABLE public.work_item_saved_views
         REFERENCES public.accounts(username) ON DELETE CASCADE,
     ADD CONSTRAINT work_item_saved_views_project_id_fkey
         FOREIGN KEY (project_id)
-        REFERENCES public.projects(id) ON DELETE CASCADE;
+        REFERENCES public.projects(storage_id) ON DELETE CASCADE;
 
 ALTER TABLE public.work_item_user_preferences
     ADD CONSTRAINT work_item_user_preferences_username_fkey

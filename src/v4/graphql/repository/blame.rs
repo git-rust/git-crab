@@ -143,7 +143,7 @@ impl Source {
             Default::default()
         };
         let project_created: DateTime<Utc> =
-            sqlx::query_scalar("SELECT created_at FROM projects WHERE id=$1")
+            sqlx::query_scalar("SELECT created_at FROM forge_projects WHERE id=$1")
                 .bind(self.repo.id)
                 .fetch_one(&request.app.db)
                 .await

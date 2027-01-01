@@ -173,7 +173,7 @@ fn dates_gate_inherited_and_direct_roles_across_git_and_lfs() {
 
     let project_uuid = psql(
         &postgres,
-        &format!("SELECT id FROM projects WHERE api_id={project_id}"),
+        &format!("SELECT id FROM public.forge_projects WHERE api_id={project_id}"),
     )
     .trim()
     .to_owned();

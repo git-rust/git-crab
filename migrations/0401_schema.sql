@@ -22,7 +22,7 @@ CREATE FUNCTION public.ci_job_has_outdated_deployment(job bigint) RETURNS boolea
     AS $$
     SELECT EXISTS(
         SELECT FROM ci_deployment_details current_deployment
-        JOIN projects p ON p.id=current_deployment.project_id
+        JOIN public.forge_projects p ON p.id=current_deployment.project_id
         JOIN ci_jobs j ON j.id=current_deployment.job_id
         CROSS JOIN LATERAL (
             SELECT d.id,d.sha
@@ -65,7 +65,7 @@ BEGIN
     WHERE src.id=d.integration_id AND src.slug=NEW.slug AND (
         src.id=NEW.id OR d.project_id=NEW.project_id OR (
             NEW.group_id IS NOT NULL AND src.group_id IS NOT NULL
-            AND EXISTS (SELECT FROM projects p JOIN namespaces n ON n.id=p.namespace_id
+            AND EXISTS (SELECT FROM public.forge_projects p JOIN namespaces n ON n.id=p.namespace_id
                         WHERE p.id=d.project_id AND NEW.group_id=ANY(n.traversal_ids))
             AND NOT EXISTS (SELECT FROM project_event_integrations(d.project_id,d.event_type)
                             WHERE id=src.id)
@@ -121,7 +121,7 @@ BEGIN
         'sha', d.sha
     ) INTO snapshot
     FROM ci_deployment_details d JOIN ci_environments e ON e.id=d.environment_id
-    JOIN projects p ON p.id=d.project_id JOIN namespaces n ON n.id=p.namespace_id
+    JOIN public.forge_projects p ON p.id=d.project_id JOIN namespaces n ON n.id=p.namespace_id
     JOIN accounts a ON a.username=d.actor
     WHERE d.id=deployment AND d.status IN ('running','blocked','success','failed','canceled')
       AND (d.status='success')=successful;
@@ -231,7 +231,7 @@ BEGIN
         'source_pipeline', jsonb_build_object('pipeline_id', parent.id, 'job_id', bridge.id,
             'project', jsonb_build_object('id', p.api_id, 'path_with_namespace', p.owner || '/' || p.name))
     ) END INTO snapshot
-    FROM ci_pipelines c JOIN projects p ON p.id=c.project_id
+    FROM ci_pipelines c JOIN public.forge_projects p ON p.id=c.project_id
     JOIN accounts a ON a.username=coalesce(NEW.retry_actor,c.actor)
     LEFT JOIN ci_project_runners r ON r.id=NEW.runner_id
     LEFT JOIN ci_jobs bridge ON c.source='parent_pipeline' AND bridge.downstream_pipeline_id=c.id
@@ -303,7 +303,7 @@ BEGIN
                 AND NOT j.retried AND j.bridge_includes IS NULL
         ),'[]'::jsonb)
     ) INTO snapshot
-    FROM projects p JOIN namespaces n ON n.id=p.namespace_id
+    FROM public.forge_projects p JOIN namespaces n ON n.id=p.namespace_id
     JOIN accounts a ON a.username=NEW.actor WHERE p.id=NEW.project_id;
     PERFORM enqueue_integration_event(NEW.project_id,'pipeline',snapshot);
     RETURN NEW;
@@ -348,7 +348,7 @@ BEGIN
         'merge_request', NULL,
         'builds', pipeline_hook_builds(NEW.id,false)
     ) INTO snapshot
-    FROM projects p JOIN accounts a ON a.username=NEW.actor WHERE p.id=NEW.project_id;
+    FROM public.forge_projects p JOIN accounts a ON a.username=NEW.actor WHERE p.id=NEW.project_id;
     -- Serialize the snapshot with updates that change the destination or
     -- disable the hook. Those updates clear the old queue while holding the
     -- same hook row lock.
@@ -589,15 +589,17 @@ CREATE FUNCTION public.forge_enqueue_system_lifecycle(payload jsonb) RETURNS voi
     SELECT id,payload FROM system_webhooks ORDER BY id FOR SHARE;
 $$;
 
+CREATE SEQUENCE public.projects_id_seq;
+
 CREATE TABLE public.projects (
-    id uuid NOT NULL,
+    storage_id uuid DEFAULT gen_random_uuid() NOT NULL,
     owner text NOT NULL,
-    name text NOT NULL,
+    path character varying NOT NULL,
     ready boolean DEFAULT false NOT NULL,
-    api_id bigint GENERATED ALWAYS AS IDENTITY (SEQUENCE NAME public.projects_api_id_seq),
+    id bigint DEFAULT nextval('public.projects_id_seq'::regclass) NOT NULL,
     default_branch text DEFAULT 'main' NOT NULL,
     import_digest bytea,
-    display_name text,
+    name character varying,
     description text DEFAULT '' NOT NULL,
     seed_readme boolean DEFAULT false NOT NULL,
     require_resolved_discussions boolean DEFAULT false NOT NULL,
@@ -652,6 +654,67 @@ CREATE TABLE public.projects (
     group_runners_enabled boolean DEFAULT true NOT NULL
 );
 
+ALTER SEQUENCE public.projects_id_seq OWNED BY public.projects.id;
+
+CREATE VIEW public.forge_projects WITH (security_invoker = true) AS
+ SELECT storage_id AS id,
+    owner,
+    path AS name,
+    ready,
+    id AS api_id,
+    default_branch,
+    import_digest,
+    name AS display_name,
+    description,
+    seed_readme,
+    require_resolved_discussions,
+    namespace_id,
+    squash_option,
+    merge_method,
+    visibility,
+    created_at,
+    last_activity_at,
+    topics,
+    pipeline_variable_role,
+    packages_enabled,
+    package_registry_level,
+    archived,
+    deletion_marked_at,
+    original_slug,
+    original_title,
+    wiki_access_level,
+    build_timeout,
+    snippets_access_level,
+    public_jobs,
+    builds_access_level,
+    merge_requests_access_level,
+    repository_access_level,
+    releases_access_level,
+    container_registry_access_level,
+    ci_allow_fork_pipelines_to_run_in_parent_project,
+    ci_separated_caches,
+    jobs_cache_index,
+    keep_latest_artifact,
+    ci_forward_deployment_enabled,
+    ci_forward_deployment_rollback_allowed,
+    updated_at,
+    description_is_null,
+    issues_access_level,
+    deletion_marked_by,
+    purge_requested,
+    pages_access_level,
+    pages_unique_domain_enabled,
+    pages_suffix,
+    pages_https_only,
+    lfs_enabled,
+    feature_flags_minimum_role,
+    shared_runners_enabled,
+    remove_source_branch_after_merge,
+    request_access_enabled,
+    skip_branch_pipelines_for_mrs,
+    group_runners_enabled
+   FROM public.projects;
+
 CREATE FUNCTION public.forge_enqueue_system_project_snapshot(item public.projects, kind text, previous_path text DEFAULT NULL::text) RETURNS void
     LANGUAGE plpgsql
     AS $$
@@ -674,8 +737,8 @@ BEGIN
         'email',coalesce(nullif(a.public_email,''),'[REDACTED]')) ORDER BY a.api_id),'[]'::jsonb)
     INTO owners FROM namespace_membership m JOIN accounts a ON a.username=m.actor
     WHERE m.namespace_id=item.namespace_id AND m.access_level=50;
-    payload := jsonb_build_object('event_name',kind,'name',coalesce(item.display_name,item.name),
-        'path',item.name,'path_with_namespace',item.owner||'/'||item.name,'project_id',item.api_id,
+    payload := jsonb_build_object('event_name',kind,'name',coalesce(item.name,item.path),
+        'path',item.path,'path_with_namespace',item.owner||'/'||item.path,'project_id',item.id,
         'project_namespace_id',item.namespace_id,'owner_name',owner_name,'owner_email',owner_email,
         'owners',owners,'project_visibility',item.visibility,'created_at',forge_system_hook_time(item.created_at),
         'updated_at',forge_system_hook_time(statement_timestamp()));
@@ -796,7 +859,7 @@ CREATE FUNCTION public.forge_issues_available(pid uuid, viewer text) RETURNS boo
     LANGUAGE sql STABLE
     AS $$
     SELECT EXISTS(
-        SELECT FROM projects p WHERE p.id=pid AND p.ready AND
+        SELECT FROM public.forge_projects p WHERE p.id=pid AND p.ready AND
         (p.issues_access_level='enabled' OR (p.issues_access_level='private'
             AND EXISTS(SELECT FROM project_membership m WHERE m.id=pid AND m.actor=viewer)))
     )
@@ -819,7 +882,7 @@ CREATE FUNCTION public.forge_lfs_enabled(project uuid) RETURNS boolean
     LANGUAGE sql STABLE STRICT
     AS $_$
     SELECT coalesce(p.lfs_enabled, n.lfs_enabled)
-    FROM projects p JOIN namespaces n ON n.id = p.namespace_id
+    FROM public.forge_projects p JOIN namespaces n ON n.id = p.namespace_id
     WHERE p.id = $1
 $_$;
 
@@ -881,7 +944,7 @@ CREATE FUNCTION public.forge_merge_requests_available(project uuid, viewer text)
                 AND greatest(a.direct_level,a.group_level)>=20
         )
         ELSE true
-    END FROM projects p WHERE p.id=$1
+    END FROM public.forge_projects p WHERE p.id=$1
 $_$;
 
 CREATE FUNCTION public.forge_move_group_route() RETURNS trigger
@@ -896,9 +959,9 @@ CREATE FUNCTION public.forge_move_project_route() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
 BEGIN
-    IF (OLD.owner,OLD.name) IS DISTINCT FROM (NEW.owner,NEW.name) THEN
-        UPDATE namespace_routes SET full_path=NEW.owner||'/'||NEW.name WHERE project_id=NEW.id;
-        INSERT INTO project_redirects(full_path,project_id) VALUES(OLD.owner||'/'||OLD.name,NEW.id)
+    IF (OLD.owner,OLD.path) IS DISTINCT FROM (NEW.owner,NEW.path) THEN
+        UPDATE namespace_routes SET full_path=NEW.owner||'/'||NEW.path WHERE project_id=NEW.storage_id;
+        INSERT INTO project_redirects(full_path,project_id) VALUES(OLD.owner||'/'||OLD.path,NEW.storage_id)
         ON CONFLICT(full_path) DO UPDATE SET project_id=EXCLUDED.project_id;
     END IF;
     RETURN NEW;
@@ -926,7 +989,7 @@ CREATE FUNCTION public.forge_notification_settings(viewer text, pid uuid) RETURN
     LANGUAGE sql STABLE
     AS $$
     WITH RECURSIVE ancestors AS (
-        SELECT namespace_id AS id,1 AS depth FROM projects WHERE id=pid
+        SELECT namespace_id AS id,1 AS depth FROM public.forge_projects WHERE id=pid
         UNION ALL
         SELECT n.parent_id,a.depth+1 FROM ancestors a JOIN namespaces n ON n.id=a.id WHERE n.parent_id IS NOT NULL
     ), scoped AS (
@@ -965,7 +1028,7 @@ CREATE FUNCTION public.forge_personal_project_allowed(owner_name text) RETURNS b
     AS $$
     SELECT NOT EXISTS (
         SELECT FROM accounts a WHERE a.username=owner_name
-        AND a.projects_limit <= (SELECT count(*) FROM projects p WHERE p.owner=owner_name)
+        AND a.projects_limit <= (SELECT count(*) FROM public.forge_projects p WHERE p.owner=owner_name)
     )
 $$;
 
@@ -987,7 +1050,7 @@ $$;
 CREATE FUNCTION public.forge_project_in_group(project uuid, owner_group bigint) RETURNS boolean
     LANGUAGE sql STABLE PARALLEL SAFE
     AS $$
-    SELECT EXISTS (SELECT FROM projects p JOIN namespaces n ON n.id=p.namespace_id
+    SELECT EXISTS (SELECT FROM public.forge_projects p JOIN namespaces n ON n.id=p.namespace_id
                    WHERE p.id=project AND n.traversal_ids @> ARRAY[owner_group])
 $$;
 
@@ -997,7 +1060,7 @@ CREATE FUNCTION public.forge_project_member_expiry(pid uuid, who text, inherited
     LANGUAGE sql STABLE PARALLEL SAFE
     AS $$
     WITH scope AS (
-        SELECT n.id,n.kind,n.personal_owner FROM projects p
+        SELECT n.id,n.kind,n.personal_owner FROM public.forge_projects p
         JOIN namespaces n ON n.id=p.namespace_id WHERE p.id=pid AND p.ready
     ), terms(level,until_date) AS (
         SELECT 50,NULL::date FROM scope WHERE personal_owner=who
@@ -1030,7 +1093,16 @@ CREATE FUNCTION public.forge_project_namespace() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
 BEGIN
-    SELECT id INTO STRICT NEW.namespace_id FROM namespaces WHERE full_path=NEW.owner;
+    IF NEW.owner IS NULL OR (TG_OP='UPDATE' AND NEW.owner IS NOT DISTINCT FROM OLD.owner
+                             AND NEW.namespace_id IS DISTINCT FROM OLD.namespace_id) THEN
+        SELECT full_path INTO STRICT NEW.owner FROM public.namespaces WHERE id=NEW.namespace_id;
+    ELSE
+        IF NEW.namespace_id IS NOT NULL AND (TG_OP='INSERT' OR NEW.namespace_id IS DISTINCT FROM OLD.namespace_id)
+           AND NOT EXISTS (SELECT FROM public.namespaces WHERE id=NEW.namespace_id AND full_path=NEW.owner) THEN
+            RAISE EXCEPTION 'inconsistent owner and namespace' USING ERRCODE='23514';
+        END IF;
+        SELECT id INTO STRICT NEW.namespace_id FROM public.namespaces WHERE full_path=NEW.owner;
+    END IF;
     RETURN NEW;
 END $$;
 
@@ -1297,8 +1369,44 @@ CREATE TABLE public.issues (
     discussion_locked boolean,
     -- REST distinguishes a missing description from an explicitly empty string.
     description_is_null boolean DEFAULT false NOT NULL,
-    start_date date
+    start_date date,
+    author_id bigint
 );
+
+CREATE FUNCTION public.issue_author_pair() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    IF TG_ARGV[0] = 'mismatch' THEN
+        RAISE foreign_key_violation USING MESSAGE='Conflicting issue author and author_id';
+    END IF;
+    IF TG_OP='UPDATE' THEN
+        IF NEW.author IS NULL OR NEW.author_id IS NULL THEN
+            RAISE not_null_violation USING MESSAGE='An issue still requires an author';
+        END IF;
+        IF NEW.author IS NOT DISTINCT FROM OLD.author AND NEW.author_id IS NOT DISTINCT FROM OLD.author_id THEN
+            RETURN NEW;
+        ELSIF NEW.author IS NOT DISTINCT FROM OLD.author THEN
+            NEW.author := NULL;
+        ELSIF NEW.author_id IS NOT DISTINCT FROM OLD.author_id THEN
+            NEW.author_id := NULL;
+        END IF;
+    END IF;
+
+    IF NEW.author IS NULL AND NEW.author_id IS NULL THEN
+        RETURN NEW;
+    ELSIF NEW.author IS NULL THEN
+        SELECT username INTO NEW.author FROM public.accounts WHERE api_id=NEW.author_id FOR KEY SHARE;
+    ELSIF NEW.author_id IS NULL THEN
+        SELECT api_id INTO NEW.author_id FROM public.accounts WHERE username=NEW.author FOR KEY SHARE;
+    ELSE
+        PERFORM FROM public.accounts WHERE username=NEW.author AND api_id=NEW.author_id FOR KEY SHARE;
+    END IF;
+    IF NOT FOUND THEN
+        RAISE foreign_key_violation USING MESSAGE='No matching issue author';
+    END IF;
+    RETURN NEW;
+END $$;
 
 -- Issue views without a viewer expose only the ordinary note count.
 CREATE VIEW public.issue_core AS
@@ -1397,7 +1505,7 @@ CREATE TABLE public.project_group_links (
 -- An unrelated project invited to a group must not become readable through
 -- a second invitation. Match the grants used by forge_project_member_expiry.
 CREATE VIEW public.project_grants AS
- SELECT p.id,
+ SELECT p.storage_id AS id,
     p.owner AS actor,
     50 AS direct_level,
     NULL::integer AS group_level
@@ -1405,15 +1513,15 @@ CREATE VIEW public.project_grants AS
      JOIN public.namespaces n ON ((n.id = p.namespace_id)))
   WHERE ((n.kind = 'user'::text) AND p.ready)
 UNION ALL
- SELECT p.id,
+ SELECT p.storage_id AS id,
     m.username AS actor,
     public.forge_project_member_level(m.role) AS direct_level,
     NULL::integer AS group_level
    FROM (public.projects p
-     JOIN public.members m ON ((m.project_id = p.id)))
+     JOIN public.members m ON ((m.project_id = p.storage_id)))
   WHERE (p.ready AND public.forge_membership_active(m.expires_at))
 UNION ALL
- SELECT p.id,
+ SELECT p.storage_id AS id,
     a.actor,
     NULL::integer AS direct_level,
     a.access_level AS group_level
@@ -1422,12 +1530,12 @@ UNION ALL
      JOIN public.namespace_membership a ON ((a.namespace_id = n.id)))
   WHERE p.ready
 UNION ALL
- SELECT p.id,
+ SELECT p.storage_id AS id,
     m.username AS actor,
     NULL::integer AS direct_level,
     LEAST(l.group_access, m.access_level) AS group_level
    FROM (((public.project_group_links l
-     JOIN public.projects p ON ((p.id = l.project_id)))
+     JOIN public.projects p ON ((p.storage_id = l.project_id)))
      JOIN public.namespaces n ON ((n.id = l.group_id)))
      JOIN public.group_members m ON ((m.namespace_id = ANY (n.traversal_ids))))
   WHERE (p.ready AND public.forge_membership_active(l.expires_at) AND public.forge_membership_active(m.expires_at) AND (NOT public.forge_group_pending_deletion(l.group_id)));
@@ -1457,7 +1565,7 @@ CREATE VIEW public.project_membership AS
     p.squash_option,
     p.merge_method,
     p.visibility
-   FROM (public.projects p
+   FROM (public.forge_projects p
      JOIN ( SELECT project_grants.id,
             project_grants.actor,
             max(project_grants.direct_level) AS direct_level,
@@ -1536,12 +1644,12 @@ CREATE VIEW public.milestone_details AS
     m.updated_at,
     ((((to_jsonb(m.*) - 'project_id'::text) - 'group_id'::text) ||
         CASE
-            WHEN (m.group_id IS NULL) THEN jsonb_build_object('project_id', p.api_id)
+            WHEN (m.group_id IS NULL) THEN jsonb_build_object('project_id', p.id)
             ELSE jsonb_build_object('group_id', m.group_id, 'group_path', g.full_path)
         END) || jsonb_build_object('expired', COALESCE((m.due_date < ((now() AT TIME ZONE 'UTC'::text))::date), false))) AS data,
     m.group_id
    FROM ((public.project_milestones m
-     LEFT JOIN public.projects p ON ((p.id = m.project_id)))
+     LEFT JOIN public.projects p ON ((p.storage_id = m.project_id)))
      LEFT JOIN public.namespaces g ON ((g.id = m.group_id)));
 
 CREATE VIEW public.issue_details AS
@@ -1629,7 +1737,7 @@ CREATE FUNCTION public.forge_readable_projects(viewer text) RETURNS SETOF public
     SELECT p.id,p.api_id,p.name,p.owner,p.default_branch,viewer,coalesce(a.role,'reader'),
            coalesce(p.display_name,p.name),p.description,p.require_resolved_discussions,
            p.namespace_id,a.direct_level,a.group_level,p.squash_option,p.merge_method,p.visibility
-    FROM projects p LEFT JOIN project_access a ON a.id=p.id AND a.actor=viewer
+    FROM public.forge_projects p LEFT JOIN project_access a ON a.id=p.id AND a.actor=viewer
     WHERE p.ready AND (p.visibility='public' OR a.id IS NOT NULL
         OR (p.visibility='internal' AND forge_can_read_internal(viewer)))
 $$;
@@ -1649,7 +1757,7 @@ CREATE FUNCTION public.forge_recent_item(viewer text, pid uuid, item_kind text, 
     WITH readable AS (
         SELECT a.id,a.owner||'/'||a.name AS path,
             greatest(a.direct_level,a.group_level) IS NOT NULL AS member,p.wiki_access_level
-        FROM forge_readable_projects(viewer) a JOIN projects p ON p.id=a.id WHERE a.id=pid
+        FROM forge_readable_projects(viewer) a JOIN public.forge_projects p ON p.id=a.id WHERE a.id=pid
     )
     SELECT i.title,p.path,'/-/work_items/'||i.iid FROM readable p
         JOIN LATERAL forge_readable_issues(viewer,p.id) i ON i.iid=number WHERE item_kind='issue'
@@ -1670,7 +1778,7 @@ CREATE FUNCTION public.forge_record_project_activity() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
 BEGIN
-    UPDATE projects SET last_activity_at=greatest(last_activity_at,statement_timestamp()) WHERE id=NEW.project_id;
+    UPDATE public.forge_projects SET last_activity_at=greatest(last_activity_at,statement_timestamp()) WHERE id=NEW.project_id;
     RETURN NULL;
 END $$;
 
@@ -1678,7 +1786,7 @@ CREATE FUNCTION public.forge_repository_code_enabled(project uuid) RETURNS boole
     LANGUAGE sql STABLE
     AS $_$
     SELECT EXISTS (
-        SELECT FROM projects p WHERE p.id=$1 AND p.ready
+        SELECT FROM public.forge_projects p WHERE p.id=$1 AND p.ready
             AND p.repository_access_level IS DISTINCT FROM 'disabled'
     )
 $_$;
@@ -1687,7 +1795,7 @@ CREATE FUNCTION public.forge_repository_code_readable(project uuid, viewer text)
     LANGUAGE sql STABLE
     AS $_$
     SELECT EXISTS (
-        SELECT FROM projects p WHERE p.id=$1 AND p.ready
+        SELECT FROM public.forge_projects p WHERE p.id=$1 AND p.ready
             AND p.repository_access_level IS DISTINCT FROM 'disabled'
             AND (p.visibility='public'
                 OR (p.visibility='internal' AND forge_can_read_internal($2))
@@ -1704,7 +1812,7 @@ BEGIN
     IF TG_TABLE_NAME='namespaces' THEN
         INSERT INTO namespace_routes(full_path,namespace_id) VALUES(NEW.full_path,NEW.id);
     ELSE
-        INSERT INTO namespace_routes(full_path,project_id) VALUES(NEW.owner||'/'||NEW.name,NEW.id);
+        INSERT INTO namespace_routes(full_path,project_id) VALUES(NEW.owner||'/'||NEW.path,NEW.storage_id);
     END IF;
     RETURN NEW;
 END $$;
@@ -1871,7 +1979,7 @@ CREATE FUNCTION public.forge_system_membership_lifecycle() RETURNS trigger
     AS $$
 DECLARE item record;
 DECLARE actor accounts%ROWTYPE;
-DECLARE p projects%ROWTYPE;
+DECLARE p public.forge_projects%ROWTYPE;
 DECLARE g namespaces%ROWTYPE;
 DECLARE kind text;
 DECLARE payload jsonb;
@@ -1890,7 +1998,7 @@ BEGIN
         payload := jsonb_build_object('group_name',g.name,'group_path',g.path,'group_id',g.id,
             'group_access',forge_system_hook_access_name(item.access_level),'expires_at',item.expires_at);
     ELSE
-        SELECT * INTO p FROM projects WHERE id=item.project_id AND ready;
+        SELECT * INTO p FROM public.forge_projects WHERE id=item.project_id AND ready;
         IF NOT FOUND THEN RETURN NULL; END IF;
         IF TG_OP='UPDATE' AND (OLD.role,OLD.expires_at) IS NOT DISTINCT FROM (NEW.role,NEW.expires_at) THEN
             RETURN NULL;
@@ -1916,7 +2024,7 @@ BEGIN
     ELSIF TG_OP='INSERT' OR NOT OLD.ready THEN
         PERFORM forge_enqueue_system_project_snapshot(NEW,'project_create');
     ELSIF NEW.namespace_id IS DISTINCT FROM OLD.namespace_id THEN
-        PERFORM forge_enqueue_system_project_snapshot(NEW,'project_transfer',OLD.owner||'/'||OLD.name);
+        PERFORM forge_enqueue_system_project_snapshot(NEW,'project_transfer',OLD.owner||'/'||OLD.path);
     ELSIF NEW.archived IS DISTINCT FROM OLD.archived THEN
         PERFORM forge_enqueue_system_project_snapshot(NEW,'project_update');
     END IF;
@@ -1981,7 +2089,7 @@ CREATE FUNCTION public.forge_thread_visible(viewer text, pid uuid, issue bigint,
     LANGUAGE sql STABLE
     AS $$
     SELECT EXISTS(
-        SELECT FROM accounts a JOIN projects p ON p.id=pid
+        SELECT FROM accounts a JOIN public.forge_projects p ON p.id=pid
         WHERE a.username=viewer AND NOT a.blocked AND p.ready
           AND p.deletion_marked_at IS NULL AND NOT forge_group_pending_deletion(p.namespace_id)
     ) AND CASE WHEN issue IS NOT NULL THEN
@@ -2072,7 +2180,7 @@ CREATE FUNCTION public.forge_visible_projects(viewer text) RETURNS SETOF public.
     SELECT p.id,p.api_id,p.name,p.owner,p.default_branch,viewer,coalesce(a.role,'reader'),
            coalesce(p.display_name,p.name),p.description,p.require_resolved_discussions,
            p.namespace_id,a.direct_level,a.group_level,p.squash_option,p.merge_method,p.visibility
-    FROM projects p LEFT JOIN project_membership a ON a.id=p.id AND a.actor=viewer
+    FROM public.forge_projects p LEFT JOIN project_membership a ON a.id=p.id AND a.actor=viewer
     WHERE p.ready AND (p.visibility='public' OR a.id IS NOT NULL
         OR (p.visibility='internal' AND forge_can_read_internal(viewer)))
 $$;
@@ -2106,7 +2214,7 @@ CREATE FUNCTION public.integration_sources(target uuid, owner_group bigint) RETU
     AS $$
     WITH ancestors AS (
         SELECT traversal_ids AS ids FROM namespaces
-        WHERE id = coalesce(owner_group, (SELECT namespace_id FROM projects WHERE id=target))
+        WHERE id = coalesce(owner_group, (SELECT namespace_id FROM public.forge_projects WHERE id=target))
     ), candidates AS (
         SELECT i AS setting, coalesce(array_position(a.ids,i.group_id), 21) AS depth
         FROM ancestors a JOIN integrations i
@@ -2151,7 +2259,7 @@ BEGIN
     WHERE source.id=h.integration_id AND source.slug=NEW.slug AND (
         source.id=NEW.id OR h.project_id=NEW.project_id OR
         (NEW.group_id IS NOT NULL AND source.group_id IS NOT NULL AND EXISTS (
-            SELECT FROM projects p JOIN namespaces n ON n.id=p.namespace_id
+            SELECT FROM public.forge_projects p JOIN namespaces n ON n.id=p.namespace_id
             WHERE p.id=h.project_id AND NEW.group_id=ANY(n.traversal_ids)
         ) AND NOT EXISTS (
             SELECT FROM integration_sources(h.project_id,NULL)
@@ -2184,7 +2292,7 @@ BEGIN
     DELETE FROM mattermost_command_accounts c
     WHERE c.integration_id=NEW.id OR c.project_id=NEW.project_id
        OR (NEW.group_id IS NOT NULL AND EXISTS (
-           SELECT FROM projects p JOIN namespaces n ON n.id=p.namespace_id
+           SELECT FROM public.forge_projects p JOIN namespaces n ON n.id=p.namespace_id
            WHERE p.id=c.project_id AND NEW.group_id=ANY(n.traversal_ids)
        ) AND NOT EXISTS (
            SELECT FROM integration_sources(c.project_id,NULL)

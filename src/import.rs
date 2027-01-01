@@ -267,8 +267,7 @@ async fn verify_staging(
     verify_objects(destination, "verify a resumed import").await
 }
 
-const SELECT_PROJECT: &str =
-    "SELECT id,api_id,ready,import_digest,default_branch FROM projects WHERE owner=$1 AND name=$2";
+const SELECT_PROJECT: &str = "SELECT id,api_id,ready,import_digest,default_branch FROM forge_projects WHERE owner=$1 AND name=$2";
 
 #[derive(sqlx::FromRow)]
 struct Project {
@@ -620,8 +619,8 @@ async fn execute(db: &PgPool, options: RepositoryOptions) -> Result<Vec<u8>> {
         let mut tx = db.begin().await?;
         check_owner(&mut tx, owner).await?;
         sqlx::query(
-            "INSERT INTO projects (id,owner,name,default_branch,import_digest,shared_runners_enabled)
-                     VALUES ($1,$2,$3,$4,$5,(SELECT shared_runners_enabled FROM namespaces WHERE full_path=$2)) ON CONFLICT (owner,name) DO NOTHING",
+            "INSERT INTO projects (storage_id,owner,path,default_branch,import_digest,shared_runners_enabled)
+                     VALUES ($1,$2,$3,$4,$5,(SELECT shared_runners_enabled FROM namespaces WHERE full_path=$2)) ON CONFLICT (owner,path) DO NOTHING",
         )
         .bind(Uuid::new_v4())
         .bind(owner)
@@ -651,7 +650,7 @@ async fn execute(db: &PgPool, options: RepositoryOptions) -> Result<Vec<u8>> {
             tokio::fs::rename(staging.path(), &destination).await?;
             std::fs::File::open(&workspace)?.sync_all()?;
         }
-        sqlx::query("UPDATE projects SET ready=true WHERE id=$1")
+        sqlx::query("UPDATE forge_projects SET ready=true WHERE id=$1")
             .bind(project.id)
             .execute(&mut *tx)
             .await?;

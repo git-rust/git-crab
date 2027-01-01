@@ -105,7 +105,7 @@ pub(crate) async fn import_from(db: &PgPool, options: Options, reader: impl Read
     let encryption_key = secrets::Key::load(&options.repos, db).await?;
     let mut tx = db.begin().await?;
     let project: Uuid = sqlx::query_scalar(
-        "SELECT id FROM projects WHERE owner=$1 AND name=$2 AND ready FOR NO KEY UPDATE",
+        "SELECT id FROM forge_projects WHERE owner=$1 AND name=$2 AND ready FOR NO KEY UPDATE",
     )
     .bind(&options.owner)
     .bind(&options.name)

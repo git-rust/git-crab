@@ -192,7 +192,7 @@ async fn persist(
     member.lock_issue_membership(&mut tx).await?;
     sqlx::query(
         "SELECT FROM forge_readable_issues($1,$2) i
-        JOIN projects p ON p.id=i.project_id WHERE i.id=$3 AND p.owner||'/'||p.name=$4",
+        JOIN forge_projects p ON p.id=i.project_id WHERE i.id=$3 AND p.owner||'/'||p.name=$4",
     )
     .bind(&member.actor)
     .bind(project)

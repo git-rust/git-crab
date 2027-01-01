@@ -34,7 +34,7 @@ puts 'LAB_EXPIRED=1'
 LOCAL = b"""
 UPDATE members AS m
    SET expires_at = (statement_timestamp() AT TIME ZONE 'UTC')::date - 1
-  FROM gitlab_member_imports AS i, projects AS p, accounts AS a
+  FROM gitlab_member_imports AS i, forge_projects AS p, accounts AS a
  WHERE m.project_id=p.id AND p.api_id=:'project'::bigint
    AND m.username='guest' AND m.role='guest' AND m.username=a.username
    AND a.api_id=:'actor'::bigint AND forge_membership_active(m.expires_at)

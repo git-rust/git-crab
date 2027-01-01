@@ -63,9 +63,9 @@ async fn authorized(
     // Serialize setting changes with authorization of every operation they govern.
     let sql = match action {
         Action::UpdateSettings => {
-            "SELECT feature_flags_minimum_role FROM projects WHERE id=$1 FOR NO KEY UPDATE"
+            "SELECT feature_flags_minimum_role FROM forge_projects WHERE id=$1 FOR NO KEY UPDATE"
         }
-        _ => "SELECT feature_flags_minimum_role FROM projects WHERE id=$1 FOR SHARE",
+        _ => "SELECT feature_flags_minimum_role FROM forge_projects WHERE id=$1 FOR SHARE",
     };
     let minimum: OverrideRole = sqlx::query_scalar(sql)
         .bind(ctx.project.id)
@@ -112,7 +112,7 @@ async fn update_settings(
     let role = settings
         .minimum_role
         .ok_or_else(|| parameter_error("minimum_role is missing"))?;
-    sqlx::query("UPDATE projects SET feature_flags_minimum_role=$2 WHERE id=$1")
+    sqlx::query("UPDATE forge_projects SET feature_flags_minimum_role=$2 WHERE id=$1")
         .bind(project.id)
         .bind(role)
         .execute(&mut *tx)

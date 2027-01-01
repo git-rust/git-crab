@@ -133,7 +133,7 @@ pub async fn prepare(
     tips: &crate::reviews::Revisions,
 ) -> WebResult<Uuid> {
     let applicable: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM projects p WHERE id=$1
+        "SELECT EXISTS(SELECT FROM forge_projects p WHERE id=$1
         AND default_branch=$2 AND EXISTS(SELECT FROM issues i WHERE i.project_id=p.id))",
     )
     .bind(repo.id)
@@ -158,7 +158,7 @@ pub async fn prepare(
     if applicable {
         sqlx::query(
             "INSERT INTO merge_issue_targets(job_id,issue_id,state_version)
-        SELECT $1,i.id,i.state_version FROM issues i JOIN projects p ON p.id=i.project_id
+        SELECT $1,i.id,i.state_version FROM issues i JOIN forge_projects p ON p.id=i.project_id
         WHERE p.id=$2 AND p.default_branch=$3 AND forge_issues_available(p.id,$5)
           AND (i.iid=ANY($4) OR EXISTS(
               SELECT FROM review_work_items w JOIN forge_readable_issues($5,$2) visible ON visible.id=w.issue_id

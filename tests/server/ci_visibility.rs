@@ -166,7 +166,7 @@ fn project_ci_visibility_is_persistent_and_the_legacy_default_is_unchanged() {
     let jobs = sql(&format!(
         "WITH pipeline AS (
             INSERT INTO ci_pipelines (iid,project_id,sha,branch,actor,status,source,checkout_id)
-            SELECT 1,id,repeat('a',40),'main','owner','success','api',gen_random_uuid() FROM projects WHERE api_id={project_id}
+            SELECT 1,id,repeat('a',40),'main','owner','success','api',gen_random_uuid() FROM public.forge_projects WHERE api_id={project_id}
             RETURNING id
         ), previous AS (
             INSERT INTO ci_jobs (pipeline_id,name,stage,stage_index,script,after_script,tags,status,retried)
@@ -293,7 +293,7 @@ fn project_ci_visibility_is_persistent_and_the_legacy_default_is_unchanged() {
         200,
     );
     sql(&format!(
-        "UPDATE projects SET builds_access_level=NULL,public_jobs=NULL WHERE api_id={project_id}"
+        "UPDATE public.forge_projects SET builds_access_level=NULL,public_jobs=NULL WHERE api_id={project_id}"
     ));
     assert_eq!(jobs_enabled(owner), None);
     for state in ["success", "failed"] {

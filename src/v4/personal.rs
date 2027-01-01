@@ -171,7 +171,7 @@ impl Todo {
 pub(super) const TODO_FROM: &str = "FROM personal_todos t JOIN accounts u ON u.username=t.author_name
     JOIN LATERAL forge_visible_projects(t.username) p ON p.id=t.project_id
     JOIN namespaces n ON n.id=p.namespace_id
-    JOIN projects todo_project ON todo_project.id=t.project_id
+    JOIN forge_projects todo_project ON todo_project.id=t.project_id
     LEFT JOIN issue_notes note ON note.id=t.issue_note_id LEFT JOIN review_comments c ON c.id=t.review_note_id
     JOIN personal_targets i ON i.project_id=t.project_id AND
         ((i.kind='Issue' AND i.iid=t.issue_iid) OR (i.kind='MergeRequest' AND i.iid=t.review_iid))
@@ -315,7 +315,7 @@ async fn account_counts(app: &App, actor: &str) -> WebResult<Value> {
     .await
     .map_err(internal)?;
     let assigned_issues: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM issue_assignees a JOIN projects p ON p.id=a.project_id
+        "SELECT count(*) FROM issue_assignees a JOIN forge_projects p ON p.id=a.project_id
          JOIN LATERAL forge_readable_issues($1,p.id) i ON i.iid=a.issue_iid
          WHERE coalesce(a.member_name,a.owner_name)=$1 AND NOT i.is_closed
            AND NOT p.archived AND p.deletion_marked_at IS NULL
@@ -332,7 +332,7 @@ async fn account_counts(app: &App, actor: &str) -> WebResult<Value> {
                 reviewer.username IS NULL AS assigned,
                 approval.head_sha AS approved_head
          FROM reviews r JOIN forge_readable_projects($1) a ON a.id=r.project_id
-         JOIN projects p ON p.id=r.project_id
+         JOIN forge_projects p ON p.id=r.project_id
          LEFT JOIN review_assignees assignee ON assignee.project_id=r.project_id AND assignee.review_iid=r.iid
          LEFT JOIN review_reviewers reviewer ON reviewer.project_id=r.project_id AND reviewer.review_iid=r.iid
          LEFT JOIN review_approvals approval ON approval.review_id=r.id AND approval.username=$1

@@ -29,7 +29,7 @@ pub struct Options {
 impl Options {
     pub async fn target(&self, db: &mut PgConnection) -> Result<Uuid> {
         sqlx::query_scalar(
-            "SELECT id FROM projects WHERE owner=$1 AND name=$2 AND ready FOR NO KEY UPDATE",
+            "SELECT id FROM forge_projects WHERE owner=$1 AND name=$2 AND ready FOR NO KEY UPDATE",
         )
         .bind(&self.owner)
         .bind(&self.name)

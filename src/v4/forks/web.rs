@@ -193,7 +193,7 @@ impl Filters {
                    WHERE sub.parent_id=p.id) AS forks,forge_project_open_issues_count(p.id,$1) AS issues,
                   source.last_activity_at AS updated
              FROM forge_visible_projects($1) p JOIN project_forks f ON f.project_id=p.id
-             JOIN projects source ON source.id=p.id JOIN accounts creator ON creator.username=f.creator
+             JOIN forge_projects source ON source.id=p.id JOIN accounts creator ON creator.username=f.creator
              JOIN namespaces n ON n.id=p.namespace_id
              WHERE f.parent_id=$2 AND ($3='' OR strpos(lower(p.owner||'/'||p.name),lower($3))>0
                 OR strpos(lower(p.display_name),lower($3))>0 OR strpos(lower(n.name),lower($3))>0)

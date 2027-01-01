@@ -335,7 +335,7 @@ async fn check_namespace_version(
         return Ok(());
     };
     let root: Option<i64> = sqlx::query_scalar(
-        "SELECT root.id FROM projects p JOIN namespaces n ON n.id=p.namespace_id
+        "SELECT root.id FROM forge_projects p JOIN namespaces n ON n.id=p.namespace_id
          JOIN namespaces root ON root.id=n.traversal_ids[1]
          WHERE p.id=$1 AND root.path=$2",
     )
@@ -353,7 +353,7 @@ async fn check_namespace_version(
         .await
         .map_err(internal)?;
     let duplicate: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM generic_packages x JOIN projects p ON p.id=x.project_id AND p.ready
+        "SELECT EXISTS(SELECT FROM generic_packages x JOIN forge_projects p ON p.id=x.project_id AND p.ready
          JOIN namespaces n ON n.id=p.namespace_id WHERE n.traversal_ids[1]=$1 AND x.project_id<>$2
            AND x.package_type='npm' AND x.name=$3 AND x.version=$4 AND x.status<>'pending_destruction')",
     )
@@ -425,7 +425,7 @@ async fn project_metadata(
     let selected: Option<(i64, bool)> = sqlx::query_as(
         "SELECT p.namespace_id,EXISTS(SELECT FROM generic_packages x WHERE x.project_id=p.id
             AND x.package_type='npm' AND x.name=$4 AND x.status IN ('default','hidden','deprecated'))
-         FROM projects p WHERE p.ready AND (p.api_id=$1 OR p.id=forge_project_for_route($2,$3))",
+         FROM forge_projects p WHERE p.ready AND (p.api_id=$1 OR p.id=forge_project_for_route($2,$3))",
     )
     .bind(id.parse::<i64>().ok())
     .bind(owner)
@@ -678,7 +678,7 @@ async fn download(
             SELECT 1 FROM generic_packages p JOIN generic_package_files f ON f.package_id=p.id
             WHERE p.project_id=$1 AND p.package_type='npm' AND p.name=$2 AND f.path=$3
               AND (p.pending_delete_at IS NOT NULL OR f.pending_delete_at IS NOT NULL)
-         ) FROM projects WHERE id=$1",
+         ) FROM forge_projects WHERE id=$1",
     )
     .bind(access.project.id)
     .bind(name)

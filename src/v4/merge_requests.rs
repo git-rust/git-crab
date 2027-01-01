@@ -69,7 +69,7 @@ const FROM: &str = "FROM review_details r JOIN reviews timestamps ON timestamps.
     LEFT JOIN accounts reviewer_user ON reviewer_user.username=reviewer.username
         AND EXISTS(SELECT FROM forge_readable_projects(reviewer.username) visible WHERE visible.id=r.project_id)";
 const COLUMNS: &str = "EXISTS(SELECT FROM review_activity a WHERE a.review_id=r.id AND a.action='opened') AS native_opened,
-    EXISTS(SELECT FROM gitlab_review_approvals a WHERE a.review_id=r.id) AS has_imported_approvals,(SELECT p.api_id FROM review_sources s JOIN projects p ON p.id=s.source_project_id WHERE s.review_id=r.id) AS source_api_id, h.review_id IS NOT NULL AS historical,
+    EXISTS(SELECT FROM gitlab_review_approvals a WHERE a.review_id=r.id) AS has_imported_approvals,(SELECT p.api_id FROM review_sources s JOIN forge_projects p ON p.id=s.source_project_id WHERE s.review_id=r.id) AS source_api_id, h.review_id IS NOT NULL AS historical,
     h.squash_sha AS historical_squash_sha,h.merge_sha AS historical_merge_sha,h.head_sha AS historical_head,h.merged_at AS historical_merged_at,timestamps.retarget_diff_refs,r.remove_source_branch,r.squash,forge_ready_title(r.title)<>r.title AS draft,r.id,r.api_id,r.iid,r.title,r.description,r.author,r.author_id,r.source_branch,r.target_branch,r.created_at,timestamps.updated_at,r.milestone,r.labels,r.assignee_id,r.assignee_name,assignee_user.display_name AS assignee_display_name,
     (SELECT resource_bot FROM accounts WHERE api_id=r.author_id) AS author_bot,
     timestamps.time_estimate,timestamps.description_is_null,
@@ -206,7 +206,7 @@ impl Row {
                 "SELECT NOT archived AND deletion_marked_at IS NULL
                     AND NOT forge_group_archived(namespace_id)
                     AND NOT forge_group_pending_deletion(namespace_id)
-                 FROM projects WHERE id=$1",
+                 FROM forge_projects WHERE id=$1",
             )
             .bind(project.id)
             .fetch_one(&app.db)
@@ -562,7 +562,7 @@ pub(super) async fn locked_review(
     let mut tx = app.db.begin().await.map_err(internal)?;
     super::groups::lock_shared(&mut tx).await?;
     super::lifecycle::writable(&mut tx, repo.id).await?;
-    sqlx::query("SELECT FROM projects WHERE id=$1 AND ready FOR SHARE")
+    sqlx::query("SELECT FROM forge_projects WHERE id=$1 AND ready FOR SHARE")
         .bind(repo.id)
         .fetch_optional(&mut *tx)
         .await
@@ -714,7 +714,7 @@ impl Row {
 }
 
 pub(super) const REVIEW_PIPELINES: &str = concat!(
-    "FROM ci_pipelines c JOIN projects p ON p.id=c.project_id
+    "FROM ci_pipelines c JOIN forge_projects p ON p.id=c.project_id
     WHERE c.project_id=ANY($1) AND (c.merge_request_id=$3 OR (
       c.project_id=coalesce((SELECT s.source_project_id FROM review_sources s WHERE s.review_id=$3),
                            (SELECT r.project_id FROM reviews r WHERE r.id=$3))

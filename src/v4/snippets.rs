@@ -82,12 +82,13 @@ pub(super) fn routes() -> Router<App> {
 }
 
 pub(super) async fn can_create(db: &mut PgConnection, id: Uuid) -> WebResult<bool> {
-    let enabled: bool =
-        sqlx::query_scalar("SELECT snippets_access_level <> 'disabled' FROM projects WHERE id=$1")
-            .bind(id)
-            .fetch_one(&mut *db)
-            .await
-            .map_err(internal)?;
+    let enabled: bool = sqlx::query_scalar(
+        "SELECT snippets_access_level <> 'disabled' FROM forge_projects WHERE id=$1",
+    )
+    .bind(id)
+    .fetch_one(&mut *db)
+    .await
+    .map_err(internal)?;
     Ok(enabled && super::lifecycle::is_writable(db, id).await?)
 }
 
@@ -156,7 +157,7 @@ impl<'a> LookupScope<'a> {
             Self::Project(project) => ProjectScope::load(db, actor, Some(project)).await,
             Self::GlobalApi => {
                 let number: Option<i64> = sqlx::query_scalar(
-                    "SELECT p.api_id FROM projects p JOIN snippets s ON s.project_id=p.id WHERE s.id=$1",
+                    "SELECT p.api_id FROM forge_projects p JOIN snippets s ON s.project_id=p.id WHERE s.id=$1",
                 ).bind(id).fetch_optional(&mut *db).await.map_err(internal)?;
                 match number {
                     Some(number) => ProjectScope::load(db, actor, Some(&number.to_string()))
@@ -715,7 +716,7 @@ async fn page_rows(
     let projects_sql = "WITH visible_projects AS (
         SELECT p.id,p.api_id,p.owner||'/'||p.name AS path,
             coalesce(greatest(p.direct_level,p.group_level),0) AS level
-        FROM forge_visible_projects($1) p JOIN projects settings ON settings.id=p.id
+        FROM forge_visible_projects($1) p JOIN forge_projects settings ON settings.id=p.id
         WHERE settings.snippets_access_level='enabled'
             OR (settings.snippets_access_level='private'
                 AND greatest(p.direct_level,p.group_level)>=10)

@@ -230,7 +230,7 @@ pub(crate) async fn index(
     }
     let writable = repo.permission >= Permission::Write
         && sqlx::query_scalar::<_, bool>(
-            "SELECT NOT archived AND deletion_marked_at IS NULL AND NOT forge_group_pending_deletion(namespace_id) FROM projects WHERE id=$1",
+            "SELECT NOT archived AND deletion_marked_at IS NULL AND NOT forge_group_pending_deletion(namespace_id) FROM forge_projects WHERE id=$1",
         )
         .bind(project.id)
         .fetch_one(&mut *tx)
@@ -408,11 +408,13 @@ pub(super) async fn clear_runner_cache(app: &App, headers: &HeaderMap, id: &str)
     let (mut tx, _) =
         crate::push_access::lease(&app.db, project.id, &repo.actor, repo.permission).await?;
     crate::access::lock_token(&mut tx, &repo.actor, &credential).await?;
-    sqlx::query("UPDATE projects SET jobs_cache_index=coalesce(jobs_cache_index,0)+1 WHERE id=$1")
-        .bind(project.id)
-        .execute(&mut *tx)
-        .await
-        .map_err(internal)?;
+    sqlx::query(
+        "UPDATE forge_projects SET jobs_cache_index=coalesce(jobs_cache_index,0)+1 WHERE id=$1",
+    )
+    .bind(project.id)
+    .execute(&mut *tx)
+    .await
+    .map_err(internal)?;
     tx.commit().await.map_err(internal)?;
     Ok(())
 }

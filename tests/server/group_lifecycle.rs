@@ -454,7 +454,7 @@ fn expiry_rechecks_marking_owner_after_restart() {
              + CASE WHEN deletion_original_path='later' THEN interval '12 hours' ELSE interval '0' END
           WHERE deletion_marked_at IS NOT NULL;
          UPDATE instance_settings SET deletion_adjourned_period=1;
-         INSERT INTO projects(id,name,owner,ready) SELECT gen_random_uuid(),'reserved',full_path,false
+         INSERT INTO public.forge_projects(id,name,owner,ready) SELECT gen_random_uuid(),'reserved',full_path,false
          FROM namespaces WHERE deletion_original_path='expired'"]));
     let (_app, base) = serve(db.forge(), root.path());
     let status = |path: &str| {

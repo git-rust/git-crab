@@ -90,7 +90,7 @@ async fn authorize_write(
     token: &[u8; 32],
 ) -> WebResult<Project> {
     super::groups::lock_shared(conn).await?;
-    sqlx::query("SELECT FROM projects WHERE id=$1 AND ready FOR SHARE")
+    sqlx::query("SELECT FROM forge_projects WHERE id=$1 AND ready FOR SHARE")
         .bind(initial)
         .fetch_optional(&mut *conn)
         .await

@@ -34,7 +34,7 @@ pub(crate) struct Settings {
 
 impl Settings {
     pub(crate) async fn load(db: &mut PgConnection, project: Uuid) -> WebResult<Self> {
-        sqlx::query_as("SELECT squash_option,merge_method FROM projects WHERE id=$1")
+        sqlx::query_as("SELECT squash_option,merge_method FROM forge_projects WHERE id=$1")
             .bind(project)
             .fetch_one(db)
             .await

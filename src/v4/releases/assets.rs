@@ -512,7 +512,7 @@ pub(in crate::v4) async fn delete_link_by_id(
 async fn link_location(app: &App, key: i64) -> WebResult<(i64, String)> {
     sqlx::query_as(
         "SELECT p.api_id, r.tag_name FROM release_links l
-         JOIN project_releases r ON r.id=l.release_id JOIN projects p ON p.id=r.project_id
+         JOIN project_releases r ON r.id=l.release_id JOIN forge_projects p ON p.id=r.project_id
          WHERE l.id=$1",
     )
     .bind(key)

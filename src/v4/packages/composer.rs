@@ -213,7 +213,7 @@ async fn index(
         }
         Some(name)
     };
-    let projects:Vec<i64>=sqlx::query_scalar("SELECT DISTINCT pr.api_id FROM generic_packages p JOIN projects pr ON pr.id=p.project_id
+    let projects:Vec<i64>=sqlx::query_scalar("SELECT DISTINCT pr.api_id FROM generic_packages p JOIN forge_projects pr ON pr.id=p.project_id
         JOIN namespaces n ON n.id=pr.namespace_id WHERE $1=ANY(n.traversal_ids) AND p.package_type='composer'
         AND p.status='default' AND ($2::text IS NULL OR p.name=$2) ORDER BY pr.api_id")
         .bind(namespace).bind(requested).fetch_all(&app.db).await.map_err(internal)?;
@@ -229,7 +229,7 @@ async fn index(
         };
         let rows: Vec<(i64,String,String,String,Value)>=sqlx::query_as("SELECT p.id,p.name,p.version,pr.owner||'/'||pr.name,p.composer_metadata
             FROM generic_packages p
-            JOIN projects pr ON pr.id=p.project_id JOIN namespaces n ON n.id=pr.namespace_id
+            JOIN forge_projects pr ON pr.id=p.project_id JOIN namespaces n ON n.id=pr.namespace_id
             WHERE p.project_id=$1 AND p.package_type='composer' AND p.status='default' AND p.composer_metadata IS NOT NULL
               AND $2=ANY(n.traversal_ids) AND ($3::text IS NULL OR p.name=$3) AND forge_repository_code_readable(p.project_id,$4)
             ORDER BY p.id").bind(grant.project.id).bind(namespace).bind(requested).bind(&grant.actor)

@@ -170,7 +170,7 @@ pub(super) async fn transition(
                 ));
             }
             sqlx::query(
-                "UPDATE projects SET purge_requested=true,deletion_marked_by=$2 WHERE id=$1",
+                "UPDATE forge_projects SET purge_requested=true,deletion_marked_by=$2 WHERE id=$1",
             )
             .bind(initial.id)
             .bind(&actor)
@@ -184,13 +184,13 @@ pub(super) async fn transition(
             }
             let suffix = format!("-deletion_scheduled-{}", initial.api_id);
             let name = with_suffix(&state.name, &suffix);
-            sqlx::query("UPDATE projects SET original_slug=name,original_title=display_name,deletion_marked_at=clock_timestamp(),name=$2,display_name=$3,deletion_marked_by=$4 WHERE id=$1")
+            sqlx::query("UPDATE forge_projects SET original_slug=name,original_title=display_name,deletion_marked_at=clock_timestamp(),name=$2,display_name=$3,deletion_marked_by=$4 WHERE id=$1")
                 .bind(initial.id).bind(name).bind(format!("{}{suffix}",state.title)).bind(&actor).execute(&mut *tx).await.map_err(groups::route_error)?;
         }
         Change::Restore => restore(&mut tx, initial.id, state).await?,
         Change::Archive | Change::Unarchive => {
             let inherited: bool = sqlx::query_scalar(
-                "SELECT forge_group_archived(namespace_id) FROM projects WHERE id=$1",
+                "SELECT forge_group_archived(namespace_id) FROM forge_projects WHERE id=$1",
             )
             .bind(initial.id)
             .fetch_one(&mut *tx)
@@ -205,7 +205,7 @@ pub(super) async fn transition(
             if state.original_slug.is_some() {
                 return Err(bad_request("Restore the scheduled project first"));
             }
-            sqlx::query("UPDATE projects SET archived=$2 WHERE id=$1")
+            sqlx::query("UPDATE forge_projects SET archived=$2 WHERE id=$1")
                 .bind(initial.id)
                 .bind(matches!(change, Change::Archive))
                 .execute(&mut *tx)
@@ -233,7 +233,7 @@ struct StateRow {
 async fn state_for_update(conn: &mut sqlx::PgConnection, id: Uuid) -> WebResult<Option<StateRow>> {
     sqlx::query_as("SELECT name,owner,coalesce(display_name,name) AS title,original_slug,original_title,
         archived,purge_requested,forge_group_pending_deletion(namespace_id) AS parent_pending,deletion_marked_by
-        FROM projects WHERE id=$1 AND ready FOR UPDATE")
+        FROM forge_projects WHERE id=$1 AND ready FOR UPDATE")
         .bind(id).fetch_optional(conn).await.map_err(internal)
 }
 
@@ -254,7 +254,7 @@ async fn restore(conn: &mut sqlx::PgConnection, id: Uuid, state: StateRow) -> We
     };
     let name = with_suffix(&original, &suffix);
     let title = state.original_title.map(|s| format!("{s}{suffix}"));
-    sqlx::query("UPDATE projects SET name=$2,display_name=$3,deletion_marked_at=NULL,deletion_marked_by=NULL,
+    sqlx::query("UPDATE forge_projects SET name=$2,display_name=$3,deletion_marked_at=NULL,deletion_marked_by=NULL,
         original_slug=NULL,original_title=NULL,purge_requested=false WHERE id=$1")
         .bind(id).bind(name).bind(title).execute(conn).await.map_err(groups::route_error)?;
     Ok(())
@@ -267,7 +267,7 @@ fn with_suffix(slug: &str, suffix: &str) -> String {
 
 pub(crate) async fn is_writable(db: &mut sqlx::PgConnection, project: Uuid) -> WebResult<bool> {
     sqlx::query_scalar(
-        "SELECT NOT archived AND deletion_marked_at IS NULL AND NOT forge_group_pending_deletion(namespace_id) FROM projects WHERE id=$1 FOR KEY SHARE",
+        "SELECT NOT archived AND deletion_marked_at IS NULL AND NOT forge_group_pending_deletion(namespace_id) FROM forge_projects WHERE id=$1 FOR KEY SHARE",
     )
     .bind(project)
     .fetch_optional(db)
@@ -359,7 +359,7 @@ async fn http_guard(
         .map_err(|_| missing())?;
     let (owner, name) = id.rsplit_once('/').unwrap_or(("", ""));
     let project: Option<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM projects WHERE ready AND (api_id=$1 OR id=forge_project_for_route($2,$3))",
+        "SELECT id FROM forge_projects WHERE ready AND (api_id=$1 OR id=forge_project_for_route($2,$3))",
     )
     .bind(id.parse::<i64>().ok())
     .bind(owner)
@@ -372,7 +372,7 @@ async fn http_guard(
     };
     let guard = lock(app, project, false).await?;
     let frozen: Option<(bool, String)> = sqlx::query_as(
-        "SELECT archived OR deletion_marked_at IS NOT NULL OR forge_group_pending_deletion(namespace_id),visibility FROM projects WHERE id=$1",
+        "SELECT archived OR deletion_marked_at IS NOT NULL OR forge_group_pending_deletion(namespace_id),visibility FROM forge_projects WHERE id=$1",
     )
     .bind(project)
     .fetch_optional(&app.db)

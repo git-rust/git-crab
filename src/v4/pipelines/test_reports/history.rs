@@ -48,7 +48,7 @@ async fn record_next(db: &PgPool) -> WebResult<bool> {
         "SELECT p.id,p.project_id,NOT p.tag AND coalesce(p.branch=project.default_branch,false)
                   AND p.status IN ('success','failed','canceled','skipped','manual')
          FROM ci_junit_history_queue q JOIN ci_pipelines p ON p.id=q.pipeline_id
-         JOIN projects project ON project.id=p.project_id
+         JOIN forge_projects project ON project.id=p.project_id
          ORDER BY q.pipeline_id LIMIT 1 FOR UPDATE OF p SKIP LOCKED",
     )
     .fetch_optional(&mut *tx)

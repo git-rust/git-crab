@@ -232,7 +232,7 @@ pub(crate) fn verify_target() -> Result<()> {
 
 async fn process(app: &App) -> Result<bool> {
     let job:Option<Job>=sqlx::query_as("SELECT q.*,r.project_id,p.api_id AS project_api_id,r.iid
-        FROM review_rebases q JOIN reviews r ON r.id=q.review_id JOIN projects p ON p.id=r.project_id
+        FROM review_rebases q JOIN reviews r ON r.id=q.review_id JOIN forge_projects p ON p.id=r.project_id
         WHERE q.completed_at IS NULL ORDER BY q.queued_at,q.review_id LIMIT 1")
         .fetch_optional(&app.db).await?;
     let Some(job) = job else {

@@ -150,7 +150,7 @@ impl MirrorSource {
         let source: Option<(i64, i64, i64)> = sqlx::query_as(
             "SELECT p.api_id, source.id, bridge.id FROM ci_jobs bridge
              JOIN ci_pipelines source ON source.id=bridge.pipeline_id
-             JOIN projects p ON p.id=source.project_id
+             JOIN forge_projects p ON p.id=source.project_id
              JOIN ci_pipelines child ON child.id=bridge.downstream_pipeline_id
              WHERE child.id=$1 AND child.project_id=$2 AND child.source='pipeline'
              AND source.project_id<>child.project_id AND bridge.bridge_strategy='mirror'

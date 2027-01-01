@@ -53,6 +53,6 @@ pub(crate) async fn lock_file(
 pub async fn blocked(db: &PgPool, review: Uuid) -> WebResult<bool> {
     sqlx::query_scalar("SELECT p.require_resolved_discussions AND EXISTS(SELECT FROM review_threads t
         WHERE t.review_id=r.id AND t.resolved_at IS NULL AND EXISTS(SELECT FROM review_comments c
-        WHERE c.review_id=t.review_id AND c.thread_id=t.id)) FROM reviews r JOIN projects p ON p.id=r.project_id WHERE r.id=$1")
+        WHERE c.review_id=t.review_id AND c.thread_id=t.id)) FROM reviews r JOIN forge_projects p ON p.id=r.project_id WHERE r.id=$1")
         .bind(review).fetch_one(db).await.map_err(internal)
 }

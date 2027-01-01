@@ -103,7 +103,7 @@ pub(super) async fn index(app: &App, conn: &mut PgConnection, actor: &str) -> We
              WITH ORDINALITY t(id,ord) JOIN namespaces a ON a.id=t.id) || ' / ' || p.display_name AS name,
             pr.created_at
          FROM forge_readable_projects($1) p JOIN namespaces n ON n.id=p.namespace_id
-         JOIN projects pr ON pr.id=p.id WHERE pr.deletion_marked_at IS NULL
+         JOIN forge_projects pr ON pr.id=p.id WHERE pr.deletion_marked_at IS NULL
          ORDER BY p.api_id DESC LIMIT 10"
     ).bind(actor).fetch_all(&mut *conn).await.map_err(internal)?;
     let users: Vec<Item> = sqlx::query_as(

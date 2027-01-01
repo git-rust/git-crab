@@ -388,11 +388,11 @@ pub async fn run(db: &PgPool, options: Options) -> Result<()> {
         .execute(&mut *tx)
         .await?;
     let target = if verify_owner {
-        "SELECT p.id,n.personal_owner FROM projects p
+        "SELECT p.id,n.personal_owner FROM forge_projects p
          LEFT JOIN namespaces n ON n.id=p.namespace_id AND n.kind='user' AND n.full_path=p.owner
          WHERE p.owner=$1 AND p.name=$2 AND p.ready"
     } else {
-        "SELECT id,NULL::text FROM projects WHERE owner=$1 AND name=$2 AND ready"
+        "SELECT id,NULL::text FROM forge_projects WHERE owner=$1 AND name=$2 AND ready"
     };
     let (project, personal_owner): (uuid::Uuid, Option<String>) = sqlx::query_as(target)
         .bind(&options.owner)

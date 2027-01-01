@@ -97,7 +97,7 @@ impl<'a> Writer<'a> {
     async fn open(req: &'a ApiRequest, design: i64, creating: bool) -> WebResult<Self> {
         let (pid, iid, issue_id): (i64, i64, i64) = sqlx::query_as(
             "SELECT p.api_id,i.iid,i.id FROM issue_designs d JOIN issues i ON i.id=d.issue_id
-             JOIN projects p ON p.id=i.project_id WHERE d.id=$1",
+             JOIN forge_projects p ON p.id=i.project_id WHERE d.id=$1",
         )
         .bind(design)
         .fetch_optional(&req.app.db)
@@ -110,7 +110,7 @@ impl<'a> Writer<'a> {
         // Upload and deletion serialize on the same issue row. Check the
         // actual design again under that lock, including the latest action.
         sqlx::query(
-            "SELECT FROM forge_issue_designs($1,$2,$3,NULL) d JOIN projects p ON p.id=$2
+            "SELECT FROM forge_issue_designs($1,$2,$3,NULL) d JOIN forge_projects p ON p.id=$2
              WHERE d.design_id=$4 AND d.iid=$5 AND NOT forge_group_archived(p.namespace_id)",
         )
         .bind(&issue.actor)

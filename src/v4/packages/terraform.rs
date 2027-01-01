@@ -81,7 +81,7 @@ async fn publish(
     }
     let path = format!("{}-{}-{version}.tgz", address.name, address.system);
     // Name ownership is shared by all projects under a root namespace.
-    let root:i64=sqlx::query_scalar("SELECT n.traversal_ids[1] FROM projects p JOIN namespaces n ON n.id=p.namespace_id WHERE p.id=$1")
+    let root:i64=sqlx::query_scalar("SELECT n.traversal_ids[1] FROM forge_projects p JOIN namespaces n ON n.id=p.namespace_id WHERE p.id=$1")
         .bind(access.project.id).fetch_one(&mut *access.tx).await.map_err(internal)?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,$2))")
         .bind(&name)
@@ -89,7 +89,7 @@ async fn publish(
         .execute(&mut *access.tx)
         .await
         .map_err(internal)?;
-    let existing:Option<bool>=sqlx::query_scalar("SELECT p.project_id=$1 FROM generic_packages p JOIN projects pr ON pr.id=p.project_id
+    let existing:Option<bool>=sqlx::query_scalar("SELECT p.project_id=$1 FROM generic_packages p JOIN forge_projects pr ON pr.id=p.project_id
         JOIN namespaces n ON n.id=pr.namespace_id WHERE p.package_type='terraform_module' AND p.name=$2
         AND n.traversal_ids[1]=$3 AND p.status<>'pending_destruction' AND (p.project_id<>$1 OR p.version=$4) LIMIT 1")
         .bind(access.project.id).bind(&name).bind(root).bind(version).fetch_optional(&mut *access.tx).await.map_err(internal)?;
@@ -227,7 +227,7 @@ impl Registry {
         sqlx::query_as("SELECT root.kind='group' AS is_group, found.* FROM namespaces root
             LEFT JOIN LATERAL (
                 SELECT pr.id AS project, pr.api_id,pr.owner||'/'||pr.name AS source
-                FROM generic_packages p JOIN projects pr ON pr.id=p.project_id JOIN namespaces n ON n.id=pr.namespace_id
+                FROM generic_packages p JOIN forge_projects pr ON pr.id=p.project_id JOIN namespaces n ON n.id=pr.namespace_id
                 WHERE n.traversal_ids[1]=root.id AND p.package_type='terraform_module' AND p.name=$2 AND p.status='default'
                 ORDER BY p.id DESC LIMIT 1
             ) found ON true WHERE root.parent_id IS NULL AND root.full_path=$1")

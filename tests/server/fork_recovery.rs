@@ -268,7 +268,7 @@ fn fork_recovery_rechecks_access_and_replays_published_copy() {
         assert_eq!(
             sql(
                 &postgres,
-                "SELECT count(*) FROM projects WHERE name LIKE 'during-%'"
+                "SELECT count(*) FROM public.forge_projects WHERE name LIKE 'during-%'"
             ),
             "0"
         );
@@ -283,7 +283,7 @@ fn fork_recovery_rechecks_access_and_replays_published_copy() {
     // the fork stays invisible until the same recipe is replayed.
     sql(
         &postgres,
-        "CREATE FUNCTION hold_fork_publication() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.ready AND NEW.name='recovered' THEN PERFORM pg_advisory_xact_lock(25486218); END IF; RETURN NEW; END $$; CREATE TRIGGER hold_fork BEFORE UPDATE OF ready ON projects FOR EACH ROW EXECUTE FUNCTION hold_fork_publication()",
+        "CREATE FUNCTION hold_fork_publication() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.ready AND NEW.path='recovered' THEN PERFORM pg_advisory_xact_lock(25486218); END IF; RETURN NEW; END $$; CREATE TRIGGER hold_fork BEFORE UPDATE OF ready ON public.projects FOR EACH ROW EXECUTE FUNCTION hold_fork_publication()",
     );
     let (mut blocker, blocker_stdin, mut blocker_stdout) = advisory_gate(&postgres, "25486218");
     wait_ready(&mut blocker_stdout);
@@ -304,7 +304,7 @@ fn fork_recovery_rechecks_access_and_replays_published_copy() {
     });
     let row = sql(
         &postgres,
-        "SELECT id,api_id FROM projects WHERE name='recovered' AND NOT ready",
+        "SELECT id,api_id FROM public.forge_projects WHERE name='recovered' AND NOT ready",
     );
     let (project_uuid, public_id) = row.split_once('|').expect("the unpublished fork row");
     assert!(
@@ -338,7 +338,7 @@ fn fork_recovery_rechecks_access_and_replays_published_copy() {
     call.join().unwrap();
     sql(
         &postgres,
-        "DROP TRIGGER hold_fork ON projects; DROP FUNCTION hold_fork_publication()",
+        "DROP TRIGGER hold_fork ON public.projects; DROP FUNCTION hold_fork_publication()",
     );
     drop(app);
     // A crash during copying may also leave an isolated pre-reservation
@@ -462,7 +462,7 @@ fn fork_recovery_rechecks_access_and_replays_published_copy() {
     assert_eq!(
         sql(
             &postgres,
-            "SELECT count(*) FROM projects WHERE name='recovered' AND ready"
+            "SELECT count(*) FROM public.forge_projects WHERE name='recovered' AND ready"
         ),
         "1"
     );

@@ -219,7 +219,7 @@ async fn apply(
     }
     if unassign {
         for table in ["issue_assignees", "review_assignees"] {
-            sqlx::query(&format!("DELETE FROM {table} a USING projects p,namespaces n
+            sqlx::query(&format!("DELETE FROM {table} a USING forge_projects p,namespaces n
                 WHERE a.project_id=p.id AND p.namespace_id=n.id AND coalesce(a.member_name,a.owner_name)=$1
                 AND (p.id=$2 OR ($2 IS NULL AND $3=ANY(n.traversal_ids)))"))
                 .bind(&username).bind(source.project).bind(source.namespace).execute(&mut *tx).await.map_err(internal)?;

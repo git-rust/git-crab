@@ -604,7 +604,7 @@ fn private_guest_graphql_project_metadata_follows_membership() {
         "-v",
         "ON_ERROR_STOP=1",
         "-c",
-        "UPDATE projects SET public_jobs=NULL,builds_access_level=NULL WHERE owner='owner' AND name='private-graphql'",
+        "UPDATE public.forge_projects SET public_jobs=NULL,builds_access_level=NULL WHERE owner='owner' AND name='private-graphql'",
     ]));
     guest_only(false);
     set_ci(true, "enabled");

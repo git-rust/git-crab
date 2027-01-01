@@ -27,7 +27,7 @@ impl Scope {
         };
         let project = find_from_connection(&mut *db, actor, route, VISIBLE_PROJECTS).await?;
         let access: Level =
-            sqlx::query_scalar("SELECT snippets_access_level FROM projects WHERE id=$1")
+            sqlx::query_scalar("SELECT snippets_access_level FROM forge_projects WHERE id=$1")
                 .bind(project.id)
                 .fetch_optional(db)
                 .await

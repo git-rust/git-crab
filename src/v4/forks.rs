@@ -109,7 +109,7 @@ pub(crate) async fn clean_staging(db: &sqlx::PgPool, storage: &FsPath) -> anyhow
         {
             // A process may die after parking a complete copy but before its SQL insert commits.
             !sqlx::query_scalar::<_, bool>(
-                "SELECT EXISTS(SELECT FROM projects p JOIN project_forks f
+                "SELECT EXISTS(SELECT FROM forge_projects p JOIN project_forks f
                 ON f.project_id=p.id WHERE p.id=$1 AND NOT p.ready)",
             )
             .bind(id)
@@ -191,7 +191,7 @@ impl Request {
         let row: Option<Reservation> = sqlx::query_as(
             "SELECT p.id,p.ready,coalesce(f.parent_id=$3 AND f.creator=$4 AND f.selected_branch IS NOT DISTINCT FROM $5
               AND coalesce(p.display_name,p.name)=$6 AND p.description=$7,false) AS matches
-             FROM projects p LEFT JOIN project_forks f ON f.project_id=p.id WHERE p.owner=$1 AND p.name=$2 FOR UPDATE OF p")
+             FROM forge_projects p LEFT JOIN project_forks f ON f.project_id=p.id WHERE p.owner=$1 AND p.name=$2 FOR UPDATE OF p")
             .bind(owner).bind(&self.path).bind(self.parent).bind(&self.actor).bind(&self.branch)
             .bind(&self.name).bind(&self.description).fetch_optional(conn).await.map_err(internal)?;
         if row.as_ref().is_some_and(|r| !r.matches || r.ready) {
@@ -274,17 +274,18 @@ impl Request {
             Some(r) => r.id,
             None => {
                 crate::v4::admin_accounts::require_project_creation(&mut tx, &owner, None).await?;
-                let inherited =
-                    sqlx::query_scalar("SELECT shared_runners_enabled FROM projects WHERE id=$1")
-                        .bind(self.parent)
-                        .fetch_one(&mut *tx)
-                        .await
-                        .map_err(internal)?;
+                let inherited = sqlx::query_scalar(
+                    "SELECT shared_runners_enabled FROM forge_projects WHERE id=$1",
+                )
+                .bind(self.parent)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(internal)?;
                 let shared =
                     groups::shared_runners::for_new_project(&mut tx, &owner, Some(inherited))
                         .await?;
                 let id = Uuid::new_v4();
-                sqlx::query("INSERT INTO projects(id,owner,name,display_name,description,default_branch,shared_runners_enabled) VALUES($1,$2,$3,$4,$5,$6,$7)")
+                sqlx::query("INSERT INTO forge_projects(id,owner,name,display_name,description,default_branch,shared_runners_enabled) VALUES($1,$2,$3,$4,$5,$6,$7)")
                     .bind(id).bind(&owner).bind(&self.path).bind(&self.name).bind(&self.description).bind(&self.head).bind(shared)
                     .execute(&mut *tx).await.map_err(groups::route_error)?;
                 sqlx::query("INSERT INTO project_forks(project_id,parent_id,creator,selected_branch) VALUES($1,$2,$3,$4)")
@@ -322,7 +323,7 @@ impl Request {
             .and_then(|dir| dir.sync_all())
             .map_err(internal)?;
         let number =
-            sqlx::query_scalar("UPDATE projects SET ready=true WHERE id=$1 RETURNING api_id")
+            sqlx::query_scalar("UPDATE forge_projects SET ready=true WHERE id=$1 RETURNING api_id")
                 .bind(id)
                 .fetch_one(&mut *tx)
                 .await
@@ -412,7 +413,7 @@ pub(super) async fn detail(app: &App, actor: &str, project: &Project) -> WebResu
     let mut value = super::project_summary::full(app, actor, project).await?;
     let parent: Option<(i64, String, String, String, bool)> = sqlx::query_as(
         "SELECT p.api_id,p.owner,p.name,coalesce(p.display_name,p.name),f.copied_repository
-         FROM project_forks f JOIN projects p ON p.id=f.parent_id AND p.ready
+         FROM project_forks f JOIN forge_projects p ON p.id=f.parent_id AND p.ready
          LEFT JOIN project_access a ON a.id=p.id AND a.actor=$2
          WHERE f.project_id=$1 AND (p.visibility='public' OR a.id IS NOT NULL)",
     )
@@ -441,7 +442,7 @@ pub(super) async fn comparison_member(
     number: i64,
 ) -> WebResult<Uuid> {
     sqlx::query_scalar(
-        "SELECT target.id FROM projects target JOIN projects src ON src.id=$2
+        "SELECT target.id FROM forge_projects target JOIN forge_projects src ON src.id=$2
          WHERE target.api_id=$3 AND target.id<>src.id
            AND forge_repository_code_readable(src.id,$1)
            AND forge_repository_code_readable(target.id,$1)
@@ -632,7 +633,7 @@ pub(super) async fn unlink(
     let mut tx = app.db.begin().await.map_err(internal)?;
     groups::lock(&mut tx).await?;
     owned_namespace(&mut tx, project.id, &actor).await?;
-    let detached:Vec<Uuid> = sqlx::query_scalar("DELETE FROM project_forks f USING projects p WHERE p.id=f.project_id AND p.ready AND (f.project_id=$1 OR f.parent_id=$1) RETURNING f.project_id")
+    let detached:Vec<Uuid> = sqlx::query_scalar("DELETE FROM project_forks f USING forge_projects p WHERE p.id=f.project_id AND p.ready AND (f.project_id=$1 OR f.parent_id=$1) RETURNING f.project_id")
         .bind(project.id).fetch_all(&mut *tx).await.map_err(internal)?;
     if !detached.is_empty() {
         sqlx::query("WITH RECURSIVE affected(id) AS (SELECT unnest($1::uuid[]) UNION

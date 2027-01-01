@@ -243,7 +243,7 @@ pub async fn backup(db: &PgPool, dsn: &str, repos: &Path, destination: &Path) ->
     separate_paths(repos, destination)?;
     let _lock = lock_storage(repos)?;
     let mut registered: Vec<(Uuid, bool)> =
-        sqlx::query_as("SELECT id,ready FROM projects ORDER BY id")
+        sqlx::query_as("SELECT storage_id,ready FROM public.projects ORDER BY storage_id")
             .fetch_all(db)
             .await?;
     let (current, legacy): (bool, bool) = sqlx::query_as(

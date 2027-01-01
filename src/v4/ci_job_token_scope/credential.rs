@@ -79,7 +79,7 @@ impl JobCredential {
         groups::lock_shared(db).await?;
         let destination = ctx.project.id;
         let projects = sqlx::query_scalar::<_, Uuid>(
-            "SELECT id FROM projects WHERE id=ANY($1) AND ready AND deletion_marked_at IS NULL AND NOT forge_group_pending_deletion(namespace_id)
+            "SELECT id FROM forge_projects WHERE id=ANY($1) AND ready AND deletion_marked_at IS NULL AND NOT forge_group_pending_deletion(namespace_id)
              ORDER BY id FOR SHARE",
         )
         .bind(&[self.project, destination][..])
@@ -114,7 +114,7 @@ impl JobCredential {
                 "SELECT coalesce(repository_access_level,'enabled')='enabled'
                     AND coalesce(builds_access_level,'enabled')='enabled'
                     AND (visibility='public' OR forge_can_read_internal($2))
-                 FROM projects WHERE id=$1",
+                 FROM forge_projects WHERE id=$1",
             )
             .bind(destination)
             .bind(&self.actor)

@@ -7,7 +7,7 @@ pub(in crate::v4) async fn enqueue(db: &mut PgConnection, job: i64) -> WebResult
     sqlx::query("INSERT INTO pages_deployments(project_id,job_id,pipeline_id,actor,root_directory,archive,archive_size)
         SELECT c.project_id,j.id,c.id,coalesce(j.retry_actor,c.actor),nullif(j.pages_publish,''),a.data,coalesce(octet_length(a.data),0)
         FROM ci_jobs j JOIN ci_pipelines c ON c.id=j.pipeline_id
-        JOIN projects p ON p.id=c.project_id
+        JOIN forge_projects p ON p.id=c.project_id
         LEFT JOIN ci_job_artifacts a ON a.job_id=j.id AND a.file_type='archive'
         WHERE j.id=$1 AND j.pages_publish IS NOT NULL AND p.pages_access_level<>'disabled'
         AND NOT p.archived AND p.deletion_marked_at IS NULL ON CONFLICT (job_id) DO NOTHING")
@@ -54,7 +54,7 @@ async fn publish(app: &App) -> anyhow::Result<()> {
             WHERE a.id=p.id AND a.actor=d.actor AND NOT u.blocked AND greatest(a.direct_level,a.group_level)>=30)
         AND NOT EXISTS(SELECT FROM pages_deployments active WHERE active.project_id=d.project_id
             AND active.status='active' AND active.pipeline_id>d.pipeline_id) AS allowed
-        FROM pages_deployments d JOIN projects p ON p.id=d.project_id
+        FROM pages_deployments d JOIN forge_projects p ON p.id=d.project_id
         WHERE d.status='pending' ORDER BY d.id LIMIT 1 FOR UPDATE OF p,d SKIP LOCKED")
         .fetch_optional(&mut *tx).await? else{return Ok(())};
     let files = if let Some(archive) = row.archive.filter(|_| row.allowed) {

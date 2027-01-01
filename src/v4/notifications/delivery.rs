@@ -103,7 +103,7 @@ async fn next(app: &App) -> WebResult<bool> {
                 WHEN d.event IN ('reopen_issue','reopen_merge_request') THEN 'Reopened'
                 ELSE coalesce(n.body,c.body,t.description) END AS body,addr.address,
            CASE WHEN d.username=d.author THEN 'own_activity' WHEN d.mentioned THEN 'mentioned' ELSE 'subscribed' END AS reason
-         FROM notification_deliveries d JOIN projects p ON p.id=d.project_id
+         FROM notification_deliveries d JOIN forge_projects p ON p.id=d.project_id
          JOIN accounts a ON a.username=d.username AND NOT a.blocked
          JOIN personal_targets t ON t.project_id=d.project_id AND
              ((t.kind='Issue' AND t.iid=d.issue_iid) OR (t.kind='MergeRequest' AND t.iid=d.review_iid))
@@ -227,7 +227,7 @@ pub(super) async fn confirm(
     let visible: Option<(String, String)> = if let Some(viewer) = &viewer {
         sqlx::query_as(
             "SELECT p.owner||'/'||p.name, t.title
-             FROM projects p JOIN personal_targets t ON t.project_id=p.id
+             FROM forge_projects p JOIN personal_targets t ON t.project_id=p.id
              WHERE p.id=$2 AND ((t.kind='Issue' AND t.iid=$3) OR (t.kind='MergeRequest' AND t.iid=$4))
                AND forge_thread_visible($1,p.id,$3,$4,$5)",
         )

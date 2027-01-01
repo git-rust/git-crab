@@ -161,7 +161,7 @@ struct NewLink {
 async fn lock_endpoints(tx: &mut Transaction<'_, Postgres>, ids: &[i64]) -> WebResult<()> {
     // Use one order for A->B and B->A, including links between projects.
     sqlx::query(
-        "SELECT p.id FROM projects p WHERE p.id IN (SELECT project_id FROM issues WHERE id=ANY($1))
+        "SELECT p.id FROM forge_projects p WHERE p.id IN (SELECT project_id FROM issues WHERE id=ANY($1))
         ORDER BY p.id FOR SHARE",
     )
     .bind(ids)

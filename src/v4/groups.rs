@@ -612,7 +612,7 @@ async fn detail(
     // Skip the visibility query for each empty collection. These indexed
     // existence checks share the read snapshot and never authorize a row.
     let (has_direct, has_shared): (bool, bool) = sqlx::query_as(
-        "SELECT EXISTS(SELECT 1 FROM projects WHERE namespace_id=$1 AND ready),
+        "SELECT EXISTS(SELECT 1 FROM forge_projects WHERE namespace_id=$1 AND ready),
                 EXISTS(SELECT 1 FROM project_group_links
                        WHERE group_id=$1 AND forge_membership_active(expires_at))",
     )
@@ -1379,7 +1379,7 @@ pub(super) async fn change_membership(
         .await
         .map_err(internal)?;
         sqlx::query(
-            "DELETE FROM members m USING projects p, namespaces n
+            "DELETE FROM members m USING forge_projects p, namespaces n
              WHERE m.project_id=p.id AND p.namespace_id=n.id AND m.username=$2
              AND $1=ANY(n.traversal_ids)",
         )

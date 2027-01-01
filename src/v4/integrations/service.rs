@@ -263,7 +263,7 @@ async fn has_open_review(app: &App, payload: &Value) -> Result<bool> {
         .as_i64()
         .context("missing project ID")?;
     let candidates: Vec<(Uuid, Uuid)> = sqlx::query_as(
-        "SELECT r.project_id,r.id FROM reviews r JOIN projects p ON p.id=r.project_id
+        "SELECT r.project_id,r.id FROM reviews r JOIN forge_projects p ON p.id=r.project_id
          WHERE p.api_id=$1 AND r.source_branch=$2 AND r.imported_state IS NULL
          AND NOT EXISTS(SELECT FROM review_sources s WHERE s.review_id=r.id)",
     )

@@ -418,7 +418,7 @@ impl Filters {
              FROM forge_readable_projects(");
         query.push_bind(&request.actor).push(") access
              JOIN review_details r ON r.project_id=access.id JOIN reviews t ON t.id=r.id
-             JOIN projects p ON p.id=access.id
+             JOIN forge_projects p ON p.id=access.id
              LEFT JOIN review_reviewers v ON v.project_id=r.project_id AND v.review_iid=r.iid
                AND EXISTS(SELECT FROM forge_readable_projects(v.username) visible WHERE visible.id=r.project_id)
              LEFT JOIN review_approvals a ON a.review_id=r.id AND a.username=v.username

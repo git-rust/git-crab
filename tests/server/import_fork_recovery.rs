@@ -494,7 +494,7 @@ fn import_fork_recovery_resumes_pending_reviews_after_cli_kill_and_restore() {
         }
         let uuid = sql(
             pg,
-            &format!("SELECT id FROM projects WHERE api_id={target_id}"),
+            &format!("SELECT id FROM public.forge_projects WHERE api_id={target_id}"),
         );
         let object = storage
             .join(format!("{uuid}.git"))

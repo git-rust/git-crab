@@ -40,7 +40,7 @@ impl Identity {
         } else {
             ensure!(receipt.is_none(), "source project ID is already reserved");
             let occupied: bool =
-                sqlx::query_scalar("SELECT EXISTS(SELECT FROM projects WHERE api_id=$1)")
+                sqlx::query_scalar("SELECT EXISTS(SELECT FROM projects WHERE id=$1)")
                     .bind(self.id)
                     .fetch_one(db)
                     .await?;
@@ -74,7 +74,7 @@ impl Identity {
         } else {
             let target = Uuid::new_v4();
             sqlx::query(
-                "INSERT INTO projects (id,owner,name,default_branch,import_digest,api_id,shared_runners_enabled)
+                "INSERT INTO projects (storage_id,owner,path,default_branch,import_digest,id,shared_runners_enabled)
                  OVERRIDING SYSTEM VALUE VALUES ($1,$2,$3,$4,$5,$6,
                     (SELECT shared_runners_enabled FROM namespaces WHERE full_path=$2))",
             )
@@ -96,7 +96,7 @@ impl Identity {
             .execute(&mut *tx)
             .await?;
             let (last, called): (i64, bool) =
-                sqlx::query_as("SELECT last_value,is_called FROM projects_api_id_seq")
+                sqlx::query_as("SELECT last_value,is_called FROM projects_id_seq")
                     .fetch_one(&mut *tx)
                     .await?;
             let next = last
@@ -105,7 +105,7 @@ impl Identity {
             if next <= self.id {
                 let restart = self.id + 1;
                 sqlx::query(&format!(
-                    "ALTER SEQUENCE projects_api_id_seq RESTART WITH {restart}"
+                    "ALTER SEQUENCE projects_id_seq RESTART WITH {restart}"
                 ))
                 .execute(&mut *tx)
                 .await?;

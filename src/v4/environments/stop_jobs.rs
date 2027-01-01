@@ -92,7 +92,7 @@ pub(in crate::v4) async fn expire(app: &App) -> WebResult<()> {
                AND (e.auto_stop_setting='always'
                     OR EXISTS(SELECT FROM ci_environment_stop_jobs j WHERE j.environment_id=e.id))
                AND NOT EXISTS(SELECT FROM ci_environment_stop_requests r WHERE r.environment_id=e.id)
-         ) due JOIN projects p ON p.id=due.project_id
+         ) due JOIN forge_projects p ON p.id=due.project_id
          WHERE p.ready AND NOT p.archived AND p.deletion_marked_at IS NULL AND NOT forge_group_pending_deletion(p.namespace_id)
          ORDER BY due.at NULLS FIRST,due.id LIMIT 100",
     )

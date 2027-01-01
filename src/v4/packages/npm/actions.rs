@@ -113,11 +113,12 @@ pub(in crate::v4::packages) async fn audit(
     let forwarding = if matches!(scope, Scope::Project) {
         match super::super::auth::npm_project(&app, &headers, &id, Permission::Read).await {
             Ok(mut access) => {
-                let namespace = sqlx::query_scalar("SELECT namespace_id FROM projects WHERE id=$1")
-                    .bind(access.project.id)
-                    .fetch_one(&mut *access.tx)
-                    .await
-                    .map_err(internal)?;
+                let namespace =
+                    sqlx::query_scalar("SELECT namespace_id FROM forge_projects WHERE id=$1")
+                        .bind(access.project.id)
+                        .fetch_one(&mut *access.tx)
+                        .await
+                        .map_err(internal)?;
                 let enabled =
                     super::super::settings::npm_forwarding(&app, &mut *access.tx, Some(namespace))
                         .await?;

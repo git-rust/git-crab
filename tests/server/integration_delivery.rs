@@ -87,7 +87,7 @@ fn campfire_hides_credentials_and_revokes_queued_pushes() {
         ]))
     };
     sql("BEGIN;
-         SELECT enqueue_integration_event(id,'push','{\"ref\":\"main\"}','{\"private\":true}') FROM projects;
+         SELECT enqueue_integration_event(id,'push','{\"ref\":\"main\"}','{\"private\":true}') FROM public.forge_projects;
          UPDATE integration_deliveries SET available_at=now()+interval '1 day';
          COMMIT;");
     assert_eq!(

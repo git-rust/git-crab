@@ -256,7 +256,7 @@ impl View {
         let source = self.source(app).await?;
         let can_comment = if may_start_review(self) && refs.is_some() {
             sqlx::query_scalar(
-                "SELECT NOT archived AND deletion_marked_at IS NULL AND NOT forge_group_pending_deletion(namespace_id) FROM projects WHERE id=$1",
+                "SELECT NOT archived AND deletion_marked_at IS NULL AND NOT forge_group_pending_deletion(namespace_id) FROM forge_projects WHERE id=$1",
             )
             .bind(self.project.id)
             .fetch_one(&app.db)

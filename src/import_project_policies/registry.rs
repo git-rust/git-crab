@@ -83,7 +83,7 @@ pub(super) async fn apply(
     records: Vec<Repository>,
 ) -> Result<Value> {
     let active: bool =
-        sqlx::query_scalar("SELECT deletion_marked_at IS NULL FROM projects WHERE id=$1")
+        sqlx::query_scalar("SELECT deletion_marked_at IS NULL FROM forge_projects WHERE id=$1")
             .bind(project)
             .fetch_one(&mut *db)
             .await?;

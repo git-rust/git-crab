@@ -29,7 +29,7 @@ impl Target {
         let (board, path, group): (i64, String, bool) = sqlx::query_as(
             "SELECT b.id, coalesce(p.owner||'/'||p.name,g.full_path), b.group_id IS NOT NULL
              FROM project_boards b
-             LEFT JOIN projects p ON p.id=b.project_id
+             LEFT JOIN forge_projects p ON p.id=b.project_id
              LEFT JOIN namespaces g ON g.id=b.group_id
              WHERE b.id=coalesce($1,(SELECT board_id FROM project_board_lists WHERE id=$2))",
         )

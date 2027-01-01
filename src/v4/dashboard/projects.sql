@@ -10,7 +10,7 @@ WITH visible AS MATERIALIZED (
         (SELECT count(*) FROM project_stars WHERE project_id=p.id) AS star_count
     FROM forge_readable_projects($1) p
     JOIN namespaces n ON n.id=p.namespace_id
-    JOIN projects pr ON pr.id=p.id
+    JOIN forge_projects pr ON pr.id=p.id
 ), contributions AS (
     /* CONTRIBUTIONS */
 ), flags AS MATERIALIZED (

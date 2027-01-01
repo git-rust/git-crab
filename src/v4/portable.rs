@@ -85,7 +85,7 @@ async fn import_status(
     // Repository imports reserve a row before copying objects. Only a
     // successfully materialized repository is visible to the project API.
     let (created, description, imported): (DateTime<Utc>, Option<String>, bool) = sqlx::query_as(
-        "SELECT created_at,description,import_digest IS NOT NULL FROM projects WHERE id=$1 AND ready",
+        "SELECT created_at,description,import_digest IS NOT NULL FROM forge_projects WHERE id=$1 AND ready",
     ).bind(project.id).fetch_one(&mut *tx).await.map_err(internal)?;
     let mut result = identity(&project, created, description);
     result["import_status"] = json!(if imported { "finished" } else { "none" });
@@ -108,7 +108,7 @@ pub(super) async fn status(
         actor,
     } = authorize(&app, &headers, &id).await?;
     let (state, created, description): (String, DateTime<Utc>, Option<String>) = sqlx::query_as(
-        "SELECT coalesce(e.state,'none'),p.created_at,p.description FROM projects p
+        "SELECT coalesce(e.state,'none'),p.created_at,p.description FROM forge_projects p
          LEFT JOIN project_exports e ON e.project_id=p.id AND e.actor=$2
              AND (e.completed_at IS NULL OR e.completed_at>now()-interval '24 hours')
          WHERE p.id=$1",

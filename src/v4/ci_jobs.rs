@@ -85,7 +85,7 @@ const JOB_SELECT: &str = "SELECT c.sha,c.imported_history,coalesce(j.retry_actor
             jsonb_build_object('id',downstream.id,'iid',downstream.iid,'project_id',target.api_id,'sha',downstream.sha,'ref',coalesce(downstream.merge_request_ref,downstream.branch),
              'status',downstream.status,'source',downstream.source,'created_at',downstream.created_at,'updated_at',downstream.updated_at,
              'web_url',$1||target.owner||'/'||target.name||'/-/pipelines/'||downstream.id) END) ELSE '{}'::jsonb END entity
-        FROM ci_jobs j JOIN ci_pipelines c ON c.id=j.pipeline_id JOIN projects p ON p.id=c.project_id JOIN accounts u ON u.username=coalesce(j.retry_actor,c.actor)
+        FROM ci_jobs j JOIN ci_pipelines c ON c.id=j.pipeline_id JOIN forge_projects p ON p.id=c.project_id JOIN accounts u ON u.username=coalesce(j.retry_actor,c.actor)
         LEFT JOIN ci_job_artifacts a ON a.job_id=j.id AND a.file_type='archive'
         LEFT JOIN ci_job_artifacts junit ON junit.job_id=j.id AND junit.file_type='junit'
         LEFT JOIN ci_job_dotenv_reports d ON d.job_id=j.id
@@ -94,7 +94,7 @@ const JOB_SELECT: &str = "SELECT c.sha,c.imported_history,coalesce(j.retry_actor
         LEFT JOIN ci_job_artifacts annotations ON annotations.job_id=j.id AND annotations.file_type='annotations'
         LEFT JOIN ci_project_runners r ON r.id=j.runner_id LEFT JOIN ci_runner_managers m ON m.runner_id=r.id AND m.system_id=j.manager_system_id
         LEFT JOIN ci_pipelines downstream ON downstream.id=j.downstream_pipeline_id
-        LEFT JOIN projects target ON target.id=downstream.project_id";
+        LEFT JOIN forge_projects target ON target.id=downstream.project_id";
 
 async fn entities(
     app: &App,

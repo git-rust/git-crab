@@ -586,9 +586,9 @@ async fn group_membership_dates_preserve_local_access_and_compare_receipts_on_re
          INSERT INTO namespaces(kind,path,name) VALUES ('group','old-team','old-team');
          INSERT INTO gitlab_member_imports(namespace_id,source_container,source_member,source_user,username,access_level)
             SELECT id,5,1,1,'kept',20 FROM namespaces WHERE full_path='old-team';
-         INSERT INTO projects(id,name,owner,ready) VALUES(gen_random_uuid(),'fixture','owner',true);
+         INSERT INTO public.forge_projects(id,name,owner,ready) VALUES(gen_random_uuid(),'fixture','owner',true);
          INSERT INTO gitlab_member_imports(project_id,source_container,source_member,source_user,username,access_level)
-            SELECT id,6,1,1,'kept',20 FROM projects;",
+            SELECT id,6,1,1,'kept',20 FROM public.forge_projects;",
     ).execute(&mut conn).await.unwrap();
 
     let tree = root.path().join("groups");
@@ -711,14 +711,14 @@ async fn project_membership_dates_survive_upgrade_and_require_the_same_source_on
         "INSERT INTO accounts(username,token_digest,projects_limit,can_create_group)
             SELECT name,sha256(name::bytea),10,true
             FROM (VALUES ('owner'),('legacy'),('renewed'),('fresh')) AS u(name);
-         INSERT INTO projects(id,name,owner,ready) VALUES(gen_random_uuid(),'fixture','owner',true);
+         INSERT INTO public.forge_projects(id,name,owner,ready) VALUES(gen_random_uuid(),'fixture','owner',true);
          INSERT INTO members(project_id,username,role,created_at)
-            SELECT id,'legacy','writer','2021-01-01T00:00:00Z' FROM projects;
+            SELECT id,'legacy','writer','2021-01-01T00:00:00Z' FROM public.forge_projects;
          INSERT INTO gitlab_member_imports(project_id,source_container,source_member,source_user,username,access_level)
-            SELECT id,20,1,1,'legacy',20 FROM projects;
+            SELECT id,20,1,1,'legacy',20 FROM public.forge_projects;
          INSERT INTO members(project_id,username,role,created_at,created_by_id,expires_at)
             SELECT p.id,'renewed','writer','2001-01-01T00:00:00Z',a.api_id,'2002-01-01'
-            FROM projects p CROSS JOIN accounts a WHERE a.username='owner';",
+            FROM public.forge_projects p CROSS JOIN accounts a WHERE a.username='owner';",
     )
     .execute(&mut conn)
     .await

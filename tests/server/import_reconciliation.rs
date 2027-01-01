@@ -696,7 +696,7 @@ fn strict_audit_notices_every_edited_or_added_detail() {
     sql(
         &export.db,
         "INSERT INTO project_labels(project_id,name,color)
-         SELECT id,'local','#123456' FROM projects",
+         SELECT id,'local','#123456' FROM public.forge_projects",
     );
     let cases = [
         (
@@ -1269,7 +1269,8 @@ fn strict_audit_checks_the_source_project_of_a_fork_merge_request() {
         assert_eq!(problems[0]["action"], json!("changed"));
     };
     assert!(audit().status.success());
-    let project = |name: &str| format!("(SELECT id FROM projects WHERE name='{name}')");
+    let project =
+        |name: &str| format!("(SELECT id FROM public.forge_projects WHERE name='{name}')");
     let source = |name: &str| {
         let project = project(name);
         sql(

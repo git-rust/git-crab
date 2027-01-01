@@ -713,7 +713,7 @@ impl View {
             "SELECT p.archived, NOT p.archived AND p.deletion_marked_at IS NULL
                 AND NOT forge_group_pending_deletion(p.namespace_id),
                 coalesce(a.display_name,a.username)
-             FROM projects p JOIN accounts a ON a.api_id=$2 WHERE p.id=$1",
+             FROM forge_projects p JOIN accounts a ON a.api_id=$2 WHERE p.id=$1",
         )
         .bind(self.project.id)
         .bind(self.row.author_id)

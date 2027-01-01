@@ -205,7 +205,7 @@ fn attr(key: &str, value: &Value) -> String {
 async fn archived(db: &mut sqlx::PgConnection, id: Uuid) -> WebResult<bool> {
     sqlx::query_scalar(
         "SELECT archived OR deletion_marked_at IS NOT NULL OR forge_group_pending_deletion(namespace_id)
-        OR forge_group_archived(namespace_id) FROM projects WHERE id=$1",
+        OR forge_group_archived(namespace_id) FROM forge_projects WHERE id=$1",
     )
     .bind(id)
     .fetch_one(db)

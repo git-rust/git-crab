@@ -84,7 +84,7 @@ pub(super) async fn sample(conn: &mut PgConnection, repos: &Path) -> Result<Valu
         }
     }
     let ids: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM projects WHERE ready UNION SELECT repo_id FROM snippets",
+        "SELECT id FROM forge_projects WHERE ready UNION SELECT repo_id FROM snippets",
     )
     .fetch_all(&mut *conn)
     .await?;

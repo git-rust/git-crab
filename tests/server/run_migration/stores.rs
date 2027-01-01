@@ -437,8 +437,8 @@ fn rejects_target_drift_before_the_next_stage() {
             "UPDATE ci_pipeline_schedules SET active=false",
         ),
         (
-            "UPDATE projects SET packages_enabled=false WHERE api_id=42",
-            "UPDATE projects SET packages_enabled=true WHERE api_id=42",
+            "UPDATE public.forge_projects SET packages_enabled=false WHERE api_id=42",
+            "UPDATE public.forge_projects SET packages_enabled=true WHERE api_id=42",
         ),
         (
             "UPDATE generic_package_files SET data='changed!'",
@@ -446,7 +446,7 @@ fn rejects_target_drift_before_the_next_stage() {
         ),
         (
             "DELETE FROM project_redirects WHERE full_path='team/core/lib'",
-            "INSERT INTO project_redirects SELECT 'team/core/lib',id FROM projects WHERE api_id=43",
+            "INSERT INTO project_redirects SELECT 'team/core/lib',id FROM public.forge_projects WHERE api_id=43",
         ),
     ]
     .into_iter()
@@ -489,8 +489,8 @@ fn checks_pending_inputs_and_never_uses_verification_to_import() {
         "no migration",
     );
     assert_eq!(sql(&target.db, "SELECT count(*) FROM migration_runs"), "0");
-    sql(&target.db, "INSERT INTO projects(id,owner,name,default_branch) VALUES(gen_random_uuid(),'bob','other','main');
-        INSERT INTO project_redirects SELECT 'crew/core/lib',id FROM projects WHERE name='other'");
+    sql(&target.db, "INSERT INTO public.forge_projects(id,owner,name,default_branch) VALUES(gen_random_uuid(),'bob','other','main');
+        INSERT INTO project_redirects SELECT 'crew/core/lib',id FROM public.forge_projects WHERE name='other'");
     target.refuses(
         &mut target.command("alias.json"),
         "would replace a project redirect",
@@ -502,7 +502,10 @@ fn checks_pending_inputs_and_never_uses_verification_to_import() {
         ),
         "1"
     );
-    sql(&target.db, "DELETE FROM projects WHERE name='other'");
+    sql(
+        &target.db,
+        "DELETE FROM public.forge_projects WHERE name='other'",
+    );
     let staged = source.snapshot.join("projects/42/generic-files/11.bin");
     fs::remove_file(&staged).unwrap();
     target.refuses(
@@ -520,7 +523,10 @@ fn checks_pending_inputs_and_never_uses_verification_to_import() {
         &mut target.command("bad.json"),
         "changed since the manifest was approved",
     );
-    assert_eq!(sql(&target.db, "SELECT count(*) FROM projects"), "0");
+    assert_eq!(
+        sql(&target.db, "SELECT count(*) FROM public.forge_projects"),
+        "0"
+    );
     assert_eq!(
         sql(&target.db, "SELECT count(*) FROM migration_checkpoints"),
         "0"

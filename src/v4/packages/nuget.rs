@@ -59,7 +59,7 @@ async fn discovery(app: &App, project: i64, headers: &HeaderMap) -> WebResult<St
         }
     }
     if !sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS(SELECT FROM projects WHERE api_id=$1 AND ready)",
+        "SELECT EXISTS(SELECT FROM forge_projects WHERE api_id=$1 AND ready)",
     )
     .bind(project)
     .fetch_one(&app.db)

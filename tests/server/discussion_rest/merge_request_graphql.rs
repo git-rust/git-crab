@@ -153,10 +153,10 @@ async fn baseline_preserves_rest_ids_and_unique_graphql_note_ids() -> anyhow::Re
     let mut conn = super::review_history_before_defaults(&db).await?;
     // A saved REST comment can share an issue's note ID but needs a distinct GraphQL ID.
     sqlx::raw_sql(
-        "INSERT INTO issues(project_id,iid,author,title) SELECT id,1,'owner','Issue' FROM projects;
+        "INSERT INTO issues(project_id,iid,author,title) SELECT id,1,'owner','Issue' FROM public.forge_projects;
          INSERT INTO issue_notes(issue_id,author,body) SELECT id,'owner','Original' FROM issues;
          INSERT INTO reviews(id,project_id,iid,author,title,source_branch,target_branch)
-            SELECT gen_random_uuid(),id,1,'owner','Review','topic','main' FROM projects;
+            SELECT gen_random_uuid(),id,1,'owner','Review','topic','main' FROM public.forge_projects;
          INSERT INTO review_comments(review_id,author,body)
             SELECT id,'owner','Comment' FROM reviews;
          INSERT INTO review_comments(id,review_id,author,body,legacy_graphql_id)
@@ -345,7 +345,7 @@ fn create_note_inherits_the_diff_position_of_a_resolved_discussion() {
              FOR EACH ROW EXECUTE FUNCTION hold_note_event();
              INSERT INTO project_webhooks(project_id,url,pipeline_events,
                                           enable_ssl_verification,extra_events)
-             SELECT id,'http://127.0.0.1:1/hooks',false,true,ARRAY['note'] FROM projects
+             SELECT id,'http://127.0.0.1:1/hooks',false,true,ARRAY['note'] FROM public.forge_projects
              WHERE name='thread-fixture'",
         );
         denied(peer, REPLY, input.clone());

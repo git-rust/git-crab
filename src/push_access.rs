@@ -223,7 +223,7 @@ pub(crate) async fn lock_membership(
         .await
         .map_err(internal)?;
     // KEY SHARE coexists with metadata imports. Transfers explicitly take FOR UPDATE.
-    sqlx::query("SELECT id FROM projects WHERE id=$1 AND ready FOR KEY SHARE")
+    sqlx::query("SELECT id FROM forge_projects WHERE id=$1 AND ready FOR KEY SHARE")
         .bind(project)
         .fetch_optional(&mut *tx)
         .await

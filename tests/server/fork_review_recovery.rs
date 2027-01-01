@@ -288,7 +288,7 @@ fn fork_review_recovery_survives_rotation_revocation_and_restore() {
     assert!(park.is_dir());
     let target_uuid = sql(
         &postgres,
-        &format!("SELECT id FROM projects WHERE api_id={target_api}"),
+        &format!("SELECT id FROM public.forge_projects WHERE api_id={target_api}"),
     );
     let target_repo = live.join("repos").join(format!("{target_uuid}.git"));
     let refs = String::from_utf8(checked(
@@ -307,7 +307,7 @@ fn fork_review_recovery_survives_rotation_revocation_and_restore() {
     // below snapshots that settled state.
     let fork_uuid = sql(
         &postgres,
-        &format!("SELECT id FROM projects WHERE api_id={fork_id}"),
+        &format!("SELECT id FROM public.forge_projects WHERE api_id={fork_id}"),
     );
     let receipt_dir = live
         .join("repos")

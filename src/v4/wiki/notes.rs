@@ -210,7 +210,7 @@ fn select() -> String {
         "SELECT n.*,a.api_id AS author_id,coalesce(a.display_name,n.author) AS author_name,
     p.api_id AS project,r.api_id AS resolver_id,
     {THREADED} AS threaded FROM wiki_notes n
-    JOIN accounts a ON a.username=n.author JOIN projects p ON p.id=n.project_id
+    JOIN accounts a ON a.username=n.author JOIN forge_projects p ON p.id=n.project_id
     LEFT JOIN accounts r ON r.username=n.resolved_by
     WHERE n.page_id=$1 AND (NOT n.internal OR $2)"
     )

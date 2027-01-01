@@ -235,7 +235,7 @@ async fn inherited_variables(
             .await
             .map_err(internal)?;
     let inherited: Vec<GroupVariable> = sqlx::query_as(&format!(
-        "SELECT v.* FROM projects p JOIN namespaces n ON n.id=p.namespace_id
+        "SELECT v.* FROM forge_projects p JOIN namespaces n ON n.id=p.namespace_id
          CROSS JOIN LATERAL unnest(n.traversal_ids) WITH ORDINALITY a(id, ordinal)
          JOIN ci_group_variables v ON v.group_id=a.id
          WHERE p.id=$1 AND n.kind='group' AND {ENVIRONMENT_FILTER}

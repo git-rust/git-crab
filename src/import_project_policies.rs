@@ -205,7 +205,7 @@ pub(crate) async fn audit(
         .unwrap_or_default();
     let current: Fields = sqlx::query_as(
         "SELECT package_registry_level,pipeline_variable_role,packages_enabled,
-        forge_lfs_enabled(id) AS lfs_enabled,container_registry_access_level FROM projects WHERE id=$1",
+        forge_lfs_enabled(id) AS lfs_enabled,container_registry_access_level FROM forge_projects WHERE id=$1",
     )
     .bind(project)
     .fetch_one(conn)
@@ -323,7 +323,7 @@ pub(crate) async fn run(db: &PgPool, options: ProjectPolicyOptions) -> Result<()
         || wanted.pipeline_variable_role.is_some()
         || container_level.is_some()
     {
-        sqlx::query("UPDATE projects SET package_registry_level=coalesce($2,package_registry_level),packages_enabled=coalesce($3,packages_enabled),
+        sqlx::query("UPDATE forge_projects SET package_registry_level=coalesce($2,package_registry_level),packages_enabled=coalesce($3,packages_enabled),
         pipeline_variable_role=coalesce($4,pipeline_variable_role),container_registry_access_level=coalesce($5,container_registry_access_level),lfs_enabled=coalesce($6,lfs_enabled) WHERE id=$1")
             .bind(project).bind(level).bind(enabled).bind(role).bind(container_level).bind(lfs).execute(&mut *tx).await?;
     }

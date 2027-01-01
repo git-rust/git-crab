@@ -42,7 +42,7 @@ pub(crate) async fn page(
     ci_visibility::existing_reader(&app.db, &project).await?;
     let can_destroy = if repo.permission >= Permission::Maintain {
         sqlx::query_scalar(
-            "SELECT NOT archived AND deletion_marked_at IS NULL AND NOT forge_group_pending_deletion(namespace_id) FROM projects WHERE id=$1",
+            "SELECT NOT archived AND deletion_marked_at IS NULL AND NOT forge_group_pending_deletion(namespace_id) FROM forge_projects WHERE id=$1",
         )
         .bind(project.id)
         .fetch_one(&app.db)

@@ -60,7 +60,7 @@ pub(crate) async fn repair(db: &PgPool, repo: &Repo, directory: &File) -> WebRes
     }
     // The row lock waits for any settings transaction whose outcome was unknown to GitCrab.
     let branch: String =
-        sqlx::query_scalar("SELECT default_branch FROM projects WHERE id=$1 FOR UPDATE")
+        sqlx::query_scalar("SELECT default_branch FROM forge_projects WHERE id=$1 FOR UPDATE")
             .bind(repo.id)
             .fetch_one(db)
             .await
@@ -101,7 +101,7 @@ pub(crate) async fn commit(
 }
 
 pub(crate) async fn recover(app: &App) -> anyhow::Result<()> {
-    let projects: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM projects WHERE ready")
+    let projects: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM forge_projects WHERE ready")
         .fetch_all(&app.db)
         .await?;
     for id in projects {

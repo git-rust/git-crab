@@ -48,7 +48,7 @@ pub(crate) async fn run(db: &PgPool, options: Options) -> Result<()> {
         _ => anyhow::bail!("unsupported CE wiki access level"),
     };
     let id: Uuid =
-        sqlx::query_scalar("SELECT id FROM projects WHERE owner=$1 AND name=$2 AND ready")
+        sqlx::query_scalar("SELECT id FROM forge_projects WHERE owner=$1 AND name=$2 AND ready")
             .bind(&options.owner)
             .bind(&options.name)
             .fetch_optional(db)
@@ -87,7 +87,7 @@ pub(crate) async fn run(db: &PgPool, options: Options) -> Result<()> {
         .await
         .map_err(error)?;
     let mut tx = db.begin().await?;
-    let target_level:Level=sqlx::query_scalar("SELECT wiki_access_level FROM projects WHERE id=$1 AND owner=$2 AND name=$3 AND ready FOR UPDATE")
+    let target_level:Level=sqlx::query_scalar("SELECT wiki_access_level FROM forge_projects WHERE id=$1 AND owner=$2 AND name=$3 AND ready FOR UPDATE")
         .bind(id).bind(&options.owner).bind(&options.name).fetch_optional(&mut *tx).await?.context("target project moved")?;
     let existing:Option<(i64,String,Level)>=sqlx::query_as("SELECT source_project,source_sha,source_level FROM gitlab_wiki_imports WHERE target_project=$1")
         .bind(id).fetch_optional(&mut *tx).await?;
@@ -139,7 +139,7 @@ pub(crate) async fn run(db: &PgPool, options: Options) -> Result<()> {
         head.status.success() && std::str::from_utf8(&head.stdout)?.trim() == tip,
         "source branch changed during import"
     );
-    sqlx::query("UPDATE projects SET wiki_access_level=$2 WHERE id=$1")
+    sqlx::query("UPDATE forge_projects SET wiki_access_level=$2 WHERE id=$1")
         .bind(id)
         .bind(level)
         .execute(&mut *tx)

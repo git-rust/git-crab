@@ -68,7 +68,7 @@ pub(crate) async fn require_project_creation(
     };
     let allowed: bool = sqlx::query_scalar(
         "SELECT forge_personal_project_allowed($1)
-        OR EXISTS(SELECT FROM projects WHERE owner=$1 AND name=$2)",
+        OR EXISTS(SELECT FROM forge_projects WHERE owner=$1 AND name=$2)",
     )
     .bind(owner)
     .bind(retry)

@@ -31,7 +31,7 @@ schedules.update_all(next_run_at: Time.iso8601({json.dumps(STORED_RUN)}))
         result = smoke.run(
             'psql', '-XqAt', env['DATABASE_URL'], '-c',
             f"UPDATE ci_pipeline_schedules AS s SET next_run_at='{STORED_RUN}' "
-            f"FROM projects AS p WHERE s.project_id=p.id AND p.api_id={project_id} "
+            f"FROM forge_projects AS p WHERE s.project_id=p.id AND p.api_id={project_id} "
             f"AND p.name='{name}' AND p.visibility='private' "
             f"AND s.id IN ({','.join(map(str, numbers))}) RETURNING s.id",
             env=env,

@@ -129,7 +129,7 @@ async fn perform(
 ) -> Result<(Option<pipeline_needs::CiJob>, Vec<String>)> {
     let origin: Option<(uuid::Uuid, i64, String, String)> = sqlx::query_as(
         "SELECT p.id,p.api_id, '/'||p.owner||'/'||p.name, c.source FROM ci_jobs j
-         JOIN ci_pipelines c ON c.id=j.pipeline_id JOIN projects p ON p.id=c.project_id
+         JOIN ci_pipelines c ON c.id=j.pipeline_id JOIN forge_projects p ON p.id=c.project_id
          WHERE j.id=$1 AND (j.bridge_includes IS NOT NULL)=$2",
     )
     .bind(id)

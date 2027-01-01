@@ -131,7 +131,7 @@ pub(in crate::v4) async fn remove_source_by_default(
     app: &App,
     project: &Project,
 ) -> WebResult<bool> {
-    sqlx::query_scalar("SELECT remove_source_branch_after_merge FROM projects WHERE id=$1")
+    sqlx::query_scalar("SELECT remove_source_branch_after_merge FROM forge_projects WHERE id=$1")
         .bind(project.id)
         .fetch_one(&app.db)
         .await

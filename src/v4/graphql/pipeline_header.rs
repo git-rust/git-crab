@@ -294,7 +294,7 @@ pub(super) async fn load(db: &mut PgConnection, id: i64) -> Result<Header> {
             (SELECT sum(extract(epoch FROM upper(period)-lower(period)))::double precision FROM unnest(j.periods) period) duration,
             coalesce(j.stuck,false) stuck, j.has_manual_actions,j.has_scheduled_actions,j.failed_jobs_count,
             (SELECT '/'||p.owner||'/'||p.name||'/-/pipelines/'||up.id FROM ci_jobs parent
-                JOIN ci_pipelines up ON up.id=parent.pipeline_id JOIN projects p ON p.id=up.project_id
+                JOIN ci_pipelines up ON up.id=parent.pipeline_id JOIN forge_projects p ON p.id=up.project_id
                 WHERE parent.downstream_pipeline_id=c.id AND up.project_id=c.project_id) parent_path
         FROM ci_pipelines c JOIN accounts u ON u.username=c.actor
         LEFT JOIN user_statuses s ON s.username=u.username AND (s.clear_status_at IS NULL OR s.clear_status_at>now())

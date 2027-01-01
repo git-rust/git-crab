@@ -49,7 +49,7 @@ pub(super) async fn settings(
         .await
         .map_err(graphql_error)?;
     let (skip_branch_pipelines_for_mrs, group_runners_enabled): (bool, bool) = sqlx::query_as(
-        "SELECT skip_branch_pipelines_for_mrs,group_runners_enabled FROM projects WHERE id=$1",
+        "SELECT skip_branch_pipelines_for_mrs,group_runners_enabled FROM forge_projects WHERE id=$1",
     )
     .bind(project.id)
     .fetch_one(&request.app.db)

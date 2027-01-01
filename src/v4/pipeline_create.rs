@@ -187,7 +187,7 @@ pub(super) async fn submit(
         // The credential, account and project access are held by the same transaction.
         let matches = repo.actor == expected.username
             && sqlx::query_scalar::<_, bool>(
-                "SELECT EXISTS(SELECT 1 FROM accounts a, projects p
+                "SELECT EXISTS(SELECT 1 FROM accounts a, forge_projects p
                  WHERE a.username=$1 AND a.api_id=$2 AND p.id=$3 AND p.api_id=$4
                    AND p.owner || '/' || p.name=$5)",
             )
@@ -296,7 +296,7 @@ pub(super) async fn creation_policy<'a>(
         return Err(super::issues::forbidden());
     }
     sqlx::query_scalar(
-        "SELECT pipeline_variable_role FROM projects WHERE id=$1 AND NOT archived AND deletion_marked_at IS NULL AND NOT forge_group_pending_deletion(namespace_id) FOR SHARE",
+        "SELECT pipeline_variable_role FROM forge_projects WHERE id=$1 AND NOT archived AND deletion_marked_at IS NULL AND NOT forge_group_pending_deletion(namespace_id) FOR SHARE",
     )
     .bind(project)
     .fetch_optional(db)

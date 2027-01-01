@@ -41,7 +41,7 @@ impl Project {
             "SELECT p.id,p.api_id,p.owner || '/' || p.name AS path,
                 coalesce(p.display_name,p.name) AS display_name,p.description,p.default_branch,
                 n.name AS namespace_name,p.visibility
-             FROM projects p JOIN namespaces n ON n.id=p.namespace_id WHERE p.id=$1",
+             FROM forge_projects p JOIN namespaces n ON n.id=p.namespace_id WHERE p.id=$1",
         )
         .bind(id)
         .fetch_one(db)

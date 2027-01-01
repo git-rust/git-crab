@@ -244,7 +244,7 @@ pub(super) async fn receive(
     let context:Conversation=sqlx::query_as(
         "SELECT p.api_id AS project_number,d.username,d.issue_iid,d.review_iid,
            coalesce(n.internal,false) AS internal,coalesce(n.discussion_id,c.thread_id) AS discussion
-         FROM notification_deliveries d JOIN projects p ON p.id=d.project_id JOIN accounts a ON a.username=d.username
+         FROM notification_deliveries d JOIN forge_projects p ON p.id=d.project_id JOIN accounts a ON a.username=d.username
          LEFT JOIN issue_discussion_notes n ON n.id=d.issue_note_id
          LEFT JOIN review_comments c ON c.id=d.review_note_id
          WHERE d.reply_digest=$1 AND NOT a.blocked AND d.sent_at>now()-interval '2 years'

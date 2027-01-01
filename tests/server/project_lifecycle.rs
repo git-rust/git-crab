@@ -142,7 +142,7 @@ fn purge_preserves_reclaimed_routes_and_rechecks_ownership_after_restart() -> an
     assert_eq!(permissions["registryAvailable"], false);
     let detail = api(&base, &path, &owner, "GET", None, 200);
     assert_eq!(detail["container_registry_access_level"], "enabled");
-    let repo = sql("SELECT id FROM projects WHERE name='original'");
+    let repo = sql("SELECT id FROM public.forge_projects WHERE name='original'");
     let storage = root.join("repos").join(format!("{repo}.git"));
     api(
         &base,
@@ -222,12 +222,12 @@ fn purge_preserves_reclaimed_routes_and_rechecks_ownership_after_restart() -> an
         delete(path, None, 202);
     }
     drop(app);
-    sql("UPDATE projects SET deletion_marked_at=now()-interval '31 days',
+    sql("UPDATE public.forge_projects SET deletion_marked_at=now()-interval '31 days',
         deletion_marked_by=CASE WHEN original_slug='revoked' THEN 'developer' ELSE deletion_marked_by END
         WHERE original_slug IN ('expired','revoked')");
     let (_app, base) = serve(db.forge(), root);
     wait_for(18, "expired retention and loss of deletion rights", || {
-        (sql("SELECT count(*) FROM projects WHERE original_slug IN ('expired','revoked')") == "0")
+        (sql("SELECT count(*) FROM public.forge_projects WHERE original_slug IN ('expired','revoked')") == "0")
             .then_some(())
     });
     api(&base, &expired, &owner, "GET", None, 404);

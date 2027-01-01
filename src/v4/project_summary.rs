@@ -288,7 +288,7 @@ pub(super) async fn page(
         p.ci_forward_deployment_enabled,p.ci_forward_deployment_rollback_allowed,
         p.keep_latest_artifact AND (SELECT keep_latest_artifact FROM ci_artifact_settings WHERE singleton) AS keep_latest_artifact,
         coalesce(reg.settings || jsonb_build_object('next_run_at',reg.next_run_at), receipt.container_expiration_policy) AS container_expiration_policy
-        FROM projects p JOIN namespaces n ON n.id=p.namespace_id
+        FROM forge_projects p JOIN namespaces n ON n.id=p.namespace_id
         LEFT JOIN LATERAL (
             SELECT gm.access_level,coalesce(pref.level,'global') AS level
             FROM group_members gm LEFT JOIN account_scoped_notification_settings pref

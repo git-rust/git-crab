@@ -138,7 +138,7 @@ async fn trigger(
     let (owner, name) = id.rsplit_once('/').unwrap_or(("", ""));
     let mut tx = app.db.begin().await.map_err(internal)?;
     groups::lock_shared(&mut tx).await?;
-    let project:Uuid=sqlx::query_scalar("SELECT id FROM projects WHERE ready AND NOT archived
+    let project:Uuid=sqlx::query_scalar("SELECT id FROM forge_projects WHERE ready AND NOT archived
         AND deletion_marked_at IS NULL AND (api_id=$1 OR id=forge_project_for_route($2,$3)) FOR KEY SHARE")
         .bind(id.parse::<i64>().ok()).bind(owner).bind(name)
         .fetch_optional(&mut *tx).await.map_err(internal)?.ok_or_else(hidden)?;

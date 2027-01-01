@@ -96,7 +96,7 @@ impl Job {
                 p.archived OR p.deletion_marked_at IS NOT NULL OR forge_group_pending_deletion(p.namespace_id) AS archived,c.imported_history,p.pipeline_variable_role,
                 ci_job_has_outdated_deployment(j.id) AS outdated_deployment
              FROM ci_jobs j JOIN ci_pipelines c ON c.id=j.pipeline_id
-             JOIN projects p ON p.id=c.project_id
+             JOIN forge_projects p ON p.id=c.project_id
              WHERE j.id=$1 AND c.project_id=$2 AND j.bridge_includes IS NULL",
         )
         .bind(id)

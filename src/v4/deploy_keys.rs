@@ -104,7 +104,7 @@ async fn writable(
     }
     access::lock_token(&mut tx, &actor, &digest).await?;
     let frozen: bool = sqlx::query_scalar(
-        "SELECT archived OR deletion_marked_at IS NOT NULL OR forge_group_pending_deletion(namespace_id) FROM projects WHERE id=$1 FOR SHARE",
+        "SELECT archived OR deletion_marked_at IS NOT NULL OR forge_group_pending_deletion(namespace_id) FROM forge_projects WHERE id=$1 FOR SHARE",
     )
     .bind(project.id)
     .fetch_one(&mut *tx)

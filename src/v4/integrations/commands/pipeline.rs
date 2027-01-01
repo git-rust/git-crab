@@ -198,11 +198,12 @@ async fn run(
     name: &str,
     vars: [(&str, &str); 3],
 ) -> WebResult<Option<Scheduled>> {
-    let branch: String = sqlx::query_scalar("SELECT default_branch FROM projects WHERE id=$1")
-        .bind(repo.id)
-        .fetch_one(&mut *db)
-        .await
-        .map_err(internal)?;
+    let branch: String =
+        sqlx::query_scalar("SELECT default_branch FROM forge_projects WHERE id=$1")
+            .bind(repo.id)
+            .fetch_one(&mut *db)
+            .await
+            .map_err(internal)?;
     if !pipeline_create::ref_allowed(repo, &branch, false, level).await? {
         return Err(crate::v4::issues::forbidden());
     }

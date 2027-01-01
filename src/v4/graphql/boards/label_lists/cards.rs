@@ -383,7 +383,7 @@ impl CardMilestone {
     async fn stats(&self, ctx: &Context<'_>) -> Result<MilestoneStats> {
         let req = ctx.data::<ApiRequest>()?;
         sqlx::query_as("SELECT count(*) AS total_issues_count, count(*) FILTER (WHERE i.is_closed) AS closed_issues_count
-            FROM projects p CROSS JOIN LATERAL forge_readable_issues($1,p.id) i WHERE i.milestone_id=$2 AND forge_issues_available(p.id,$1)")
+            FROM forge_projects p CROSS JOIN LATERAL forge_readable_issues($1,p.id) i WHERE i.milestone_id=$2 AND forge_issues_available(p.id,$1)")
             .bind(&req.actor).bind(self.number).fetch_one(&req.app.db).await.map_err(internal).map_err(graphql_error)
     }
 }
@@ -835,7 +835,7 @@ pub(in crate::v4::graphql) async fn issues(
                     .push(" OFFSET ")
                     .push_bind(start)
                     .push(format!(") SELECT {FIELDS},NULL::bigint AS position
-                        FROM selected i JOIN projects p ON p.id=i.project_id {ACCOUNT_JOINS}
+                        FROM selected i JOIN forge_projects p ON p.id=i.project_id {ACCOUNT_JOINS}
                         ORDER BY {order},i.id DESC"));
                 rows = query.build_query_as::<StoredCard>()
                     .fetch_all(&mut *tx).await.map_err(db_error)?;

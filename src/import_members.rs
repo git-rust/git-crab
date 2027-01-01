@@ -382,7 +382,7 @@ pub async fn apply(
                 let role = project_role(level).context("unsupported project level")?;
                 sqlx::query("INSERT INTO members(project_id,username,role,expires_at,created_at)
                     SELECT $1,$2,$3,$4,coalesce($5,statement_timestamp())
-                    WHERE NOT EXISTS(SELECT FROM projects p JOIN namespaces n ON n.id=p.namespace_id WHERE p.id=$1 AND n.personal_owner=$2)
+                    WHERE NOT EXISTS(SELECT FROM forge_projects p JOIN namespaces n ON n.id=p.namespace_id WHERE p.id=$1 AND n.personal_owner=$2)
                     ON CONFLICT(project_id,username) DO UPDATE SET role=excluded.role,expires_at=excluded.expires_at,
                         created_at=excluded.created_at,created_by_id=NULL
                     WHERE NOT forge_membership_active(members.expires_at)")
@@ -490,7 +490,7 @@ pub(crate) async fn reconcile(
     }
     let (today, owner): (NaiveDate, Option<String>) = sqlx::query_as(
         "SELECT (statement_timestamp() AT TIME ZONE 'UTC')::date,
-                (SELECT n.personal_owner FROM projects p JOIN namespaces n ON n.id=p.namespace_id
+                (SELECT n.personal_owner FROM forge_projects p JOIN namespaces n ON n.id=p.namespace_id
                  WHERE p.id=$1)",
     )
     .bind(target)

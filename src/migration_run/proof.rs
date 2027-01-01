@@ -9,7 +9,7 @@ use uuid::Uuid;
 impl Run<'_> {
     pub(super) async fn private_target(&self, p: &Project) -> Result<Uuid> {
         sqlx::query_scalar(
-            "SELECT id FROM projects WHERE api_id=$1 AND owner||'/'||name=$2
+            "SELECT id FROM forge_projects WHERE api_id=$1 AND owner||'/'||name=$2
              AND ready AND visibility='private' AND deletion_marked_at IS NULL",
         )
         .bind(p.source_project)
@@ -65,7 +65,7 @@ impl Run<'_> {
             );
             let occupied: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT FROM namespace_routes WHERE full_path=$1)
-                    OR EXISTS(SELECT FROM project_redirects r JOIN projects p ON p.id=r.project_id
+                    OR EXISTS(SELECT FROM project_redirects r JOIN forge_projects p ON p.id=r.project_id
                         WHERE r.full_path=$1 AND (p.api_id<>$2 OR p.owner||'/'||p.name<>$3))",
             )
             .bind(&p.path)
@@ -166,7 +166,7 @@ impl Run<'_> {
             Data::Wiki => {
                 let tip: String = sqlx::query_scalar(
                     "SELECT w.source_sha FROM gitlab_wiki_imports w
-                     JOIN projects p ON p.id=w.target_project WHERE p.id=$1 AND w.source_project=$2
+                     JOIN forge_projects p ON p.id=w.target_project WHERE p.id=$1 AND w.source_project=$2
                      AND w.source_level=p.wiki_access_level AND w.source_sha=(
                         SELECT sha FROM wiki_commits WHERE project_id=$1 ORDER BY seq DESC LIMIT 1)",
                 )

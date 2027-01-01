@@ -52,7 +52,7 @@ pub(super) async fn change(
     // CE clears independent descendant archive flags when changing the parent.
     sqlx::query("UPDATE namespaces SET archived=(id=$1 AND $2) WHERE $1=ANY(traversal_ids) AND archived IS DISTINCT FROM (id=$1 AND $2)")
             .bind(group.id).bind(archive).execute(&mut *tx).await.map_err(internal)?;
-    sqlx::query("UPDATE projects p SET archived=$2 FROM namespaces n WHERE n.id=p.namespace_id AND $1=ANY(n.traversal_ids) AND p.archived<>$2")
+    sqlx::query("UPDATE forge_projects p SET archived=$2 FROM namespaces n WHERE n.id=p.namespace_id AND $1=ANY(n.traversal_ids) AND p.archived<>$2")
             .bind(group.id).bind(archive).execute(&mut *tx).await.map_err(internal)?;
     let group = owner(&mut tx, &actor, &id).await?;
     tx.commit().await.map_err(internal)?;

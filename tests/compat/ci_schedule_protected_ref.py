@@ -95,7 +95,7 @@ RunPipelineScheduleWorker.new.perform(entry.id, entry.owner_id, {{'scheduling' =
                 updated = smoke.run(
                     'psql', '-XqAt', '-v', 'ON_ERROR_STOP=1', env['DATABASE_URL'], '-c',
                     "UPDATE ci_pipeline_schedules AS s SET next_run_at=now()-interval '2 seconds' "
-                    f"FROM projects p WHERE s.project_id=p.id AND p.api_id={project_id} AND s.id={number} "
+                    f"FROM forge_projects p WHERE s.project_id=p.id AND p.api_id={project_id} AND s.id={number} "
                     f"AND p.name='{label}' AND p.visibility='private' AND s.owner='{peer_name}' AND s.active "
                     'RETURNING s.id', env=env,
                 ).stdout.strip()

@@ -41,7 +41,7 @@ async fn default_board(db: &mut PgConnection, scope: Scope, actor: &str) -> WebR
             sqlx::query("SELECT id FROM namespaces WHERE id=$1 FOR NO KEY UPDATE").bind(id)
         }
         Scope::Project(id) => {
-            sqlx::query("SELECT id FROM projects WHERE id=$1 FOR NO KEY UPDATE").bind(id)
+            sqlx::query("SELECT id FROM forge_projects WHERE id=$1 FOR NO KEY UPDATE").bind(id)
         }
     };
     lock.fetch_optional(&mut *db)
@@ -97,7 +97,7 @@ pub(crate) async fn page(
         let writable: bool = sqlx::query_scalar(
             "SELECT NOT archived AND deletion_marked_at IS NULL
              AND NOT forge_group_pending_deletion(namespace_id)
-             AND NOT forge_group_archived(namespace_id) FROM projects WHERE id=$1",
+             AND NOT forge_group_archived(namespace_id) FROM forge_projects WHERE id=$1",
         )
         .bind(p.id)
         .fetch_one(&mut *tx)

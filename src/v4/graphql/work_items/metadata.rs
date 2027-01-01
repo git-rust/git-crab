@@ -51,7 +51,7 @@ impl NamespacePermissions {
         let (writable, available): (bool, bool) = sqlx::query_as(
             "SELECT NOT p.archived AND p.deletion_marked_at IS NULL AND NOT forge_group_pending_deletion(p.namespace_id)
              AND NOT forge_group_archived(p.namespace_id),forge_issues_available(p.id,$2)
-             FROM projects p WHERE p.id=$1",
+             FROM forge_projects p WHERE p.id=$1",
         )
         .bind(project.id)
         .bind(actor)

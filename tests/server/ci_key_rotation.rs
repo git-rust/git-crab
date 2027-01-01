@@ -297,7 +297,10 @@ fn rotates_pending_ci_values_and_imported_binary_files_across_projects() {
     let old_key = fs::read(&active).unwrap();
     let project: Uuid = rotation_sql(
         &postgres,
-        &format!("SELECT id FROM projects WHERE api_id={}", project_ids[0]),
+        &format!(
+            "SELECT id FROM public.forge_projects WHERE api_id={}",
+            project_ids[0]
+        ),
     )
     .parse()
     .unwrap();

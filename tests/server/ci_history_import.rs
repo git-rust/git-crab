@@ -471,7 +471,7 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     let grants = "CREATE ROLE ci_history_reader LOGIN;
         ALTER ROLE ci_history_reader SET default_transaction_read_only TO on;
         GRANT USAGE ON SCHEMA public TO ci_history_reader;
-        GRANT SELECT ON _sqlx_migrations,projects,gitlab_repository_import_projects,
+        GRANT SELECT ON _sqlx_migrations,public.projects,public.forge_projects,gitlab_repository_import_projects,
             gitlab_account_imports,gitlab_ci_pipeline_imports,gitlab_ci_schedule_imports,
             ci_pipelines,ci_pipeline_counters,ci_jobs,ci_external_statuses,ci_pipeline_schedules,
             ci_pipeline_variables,ci_variable_key_state,push_events TO ci_history_reader";
@@ -479,10 +479,12 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     let mut reader = db.dsn.clone();
     reader.set_username("ci_history_reader").unwrap();
     let access = "SELECT current_user,current_setting('transaction_read_only'),
-        has_table_privilege('ci_jobs','INSERT'),has_sequence_privilege('ci_jobs_id_seq','USAGE,UPDATE')";
+        has_table_privilege('ci_jobs','INSERT'),has_sequence_privilege('ci_jobs_id_seq','USAGE,UPDATE'),
+        has_table_privilege('public.projects','INSERT,UPDATE,DELETE'),
+        has_table_privilege('public.forge_projects','INSERT,UPDATE,DELETE')";
     assert_eq!(
         checked(Command::new("psql").args(["-XAt", "-d", reader.as_str(), "-c", access])),
-        b"ci_history_reader|on|f|f\n"
+        b"ci_history_reader|on|f|f|f|f\n"
     );
     let preview = |command: &mut Command, passed: bool| {
         let output = command
@@ -1712,7 +1714,7 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
     };
     let path = repos.join(format!(
         "{}.git",
-        sql(&db, "SELECT id FROM projects WHERE api_id=93")
+        sql(&db, "SELECT id FROM public.forge_projects WHERE api_id=93")
     ));
     let original = String::from_utf8(checked(
         git()
@@ -1989,7 +1991,7 @@ fn preserves_imported_ci_history_and_artifact_permissions() {
             (SELECT is_called FROM system_webhook_deliveries_id_seq),
             (SELECT last_value FROM ci_pipelines_id_seq WHERE is_called),
             (SELECT last_value FROM ci_jobs_id_seq WHERE is_called)
-            FROM ci_pipelines p JOIN projects r ON r.id=p.project_id
+            FROM ci_pipelines p JOIN public.forge_projects r ON r.id=p.project_id
             LEFT JOIN ci_jobs j ON j.pipeline_id=p.id WHERE r.api_id=93";
         assert_eq!(
             sql(db, statement),

@@ -149,7 +149,7 @@ const FIELDS: &str = "p.id,p.name,p.version,p.status,p.created_at,p.last_downloa
     coalesce((SELECT jsonb_agg(jsonb_build_object('id',t.id,'name',t.tag,'package_id',t.package_id,
                'project_id',pr.api_id,'created_at',t.created_at,'updated_at',t.updated_at) ORDER BY t.id)
               FROM npm_package_tags t WHERE t.package_id=p.id), '[]'::jsonb) AS tags";
-const TABLES: &str = "FROM generic_packages p LEFT JOIN accounts a ON a.username=p.creator JOIN projects pr ON pr.id=p.project_id";
+const TABLES: &str = "FROM generic_packages p LEFT JOIN accounts a ON a.username=p.creator JOIN forge_projects pr ON pr.id=p.project_id";
 const PROJECT: &str = "WHERE p.project_id=$1";
 const DISPLAYABLE: &str = "p.status IN ('default','error','deprecated')";
 const FILTER: &str =
@@ -176,7 +176,7 @@ async fn pipelines(
     let query = format!(
         "SELECT DISTINCT target.project_id,c.id,({fields})-'name',c.actor,a.api_id
          FROM unnest($2::uuid[],$3::bigint[]) AS target(project_id,pipeline_id)
-         JOIN ci_pipelines c ON c.id=target.pipeline_id JOIN projects p ON p.id=c.project_id
+         JOIN ci_pipelines c ON c.id=target.pipeline_id JOIN forge_projects p ON p.id=c.project_id
          JOIN accounts a ON a.username=c.actor WHERE c.project_id=target.project_id
          OR ($5 AND p.ready AND (
              SELECT count(*) FROM project_access reader

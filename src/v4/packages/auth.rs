@@ -52,7 +52,7 @@ enum Address<'a> {
 
 const PROJECT: &str =
     "SELECT p.id,p.api_id,p.visibility,p.packages_enabled,p.package_registry_level,a.role
-    FROM projects p LEFT JOIN project_membership a ON a.id=p.id AND a.actor=$1 WHERE p.ready";
+    FROM forge_projects p LEFT JOIN project_membership a ON a.id=p.id AND a.actor=$1 WHERE p.ready";
 pub(super) const NPM_CATALOG_MISS: &str = "No installable npm package in this namespace";
 pub(super) const NPM_GROUP_HIDDEN: &str = "npm group is unavailable";
 
@@ -551,7 +551,7 @@ async fn last_published_project(
     sqlx::query_as(&format!(
         "{PROJECT} AND p.id=(
             SELECT pkg.project_id FROM generic_packages pkg
-            JOIN projects candidate ON candidate.id=pkg.project_id AND candidate.ready
+            JOIN forge_projects candidate ON candidate.id=pkg.project_id AND candidate.ready
             JOIN namespaces pn ON pn.id=candidate.namespace_id
             WHERE $2=ANY(pn.traversal_ids) AND pkg.package_type='npm' AND pkg.status IN ('default','hidden','deprecated')
               AND pkg.name=$3 AND ($4::bigint IS NULL OR candidate.api_id=$4)
@@ -576,7 +576,7 @@ pub(super) async fn npm_catalog_projects<'c>(
 ) -> WebResult<Vec<i64>> {
     sqlx::query_scalar(
         "SELECT DISTINCT candidate.api_id FROM generic_packages pkg
-         JOIN projects candidate ON candidate.id=pkg.project_id AND candidate.ready
+         JOIN forge_projects candidate ON candidate.id=pkg.project_id AND candidate.ready
          JOIN namespaces n ON n.id=candidate.namespace_id
          WHERE $1=ANY(n.traversal_ids) AND pkg.package_type='npm' AND pkg.status IN ('default','hidden','deprecated')
            AND pkg.name=$2 AND EXISTS(SELECT FROM generic_package_files WHERE package_id=pkg.id AND pending_delete_at IS NULL)

@@ -134,11 +134,109 @@ async fn rejects_a_gap_and_checks_later_migrations_before_applying_anything() ->
     refuses_without_changes(&db, &MigrateError::Dirty(403).to_string())
 }
 
+#[tokio::test]
+#[ignore = "requires local PostgreSQL executables"]
+async fn project_storage_and_issue_authors_keep_numeric_ids_on_reopen() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let db = Postgres::start(root.path());
+    checked(db.forge().args(["create-user", "alice"]));
+    assert_eq!(
+        sql(
+            &db,
+            "SELECT table_name,column_name,udt_name FROM information_schema.columns
+             WHERE table_schema='public' AND ((table_name='projects' AND column_name IN ('id','storage_id','name','path'))
+                OR (table_name='issues' AND column_name='author_id'))
+             ORDER BY table_name,column_name",
+        ),
+        "issues|author_id|int8\nprojects|id|int8\nprojects|name|varchar\nprojects|path|varchar\nprojects|storage_id|uuid"
+    );
+    assert_eq!(
+        sql(
+            &db,
+            "SELECT pg_get_constraintdef(oid) FROM pg_constraint
+             WHERE conrelid='public.projects'::regclass AND contype='p'",
+        ),
+        "PRIMARY KEY (id)"
+    );
+    assert_eq!(
+        sql(
+            &db,
+            "SELECT column_default LIKE 'nextval(%' FROM information_schema.columns
+             WHERE table_schema='public' AND table_name='projects' AND column_name='id'",
+        ),
+        "t"
+    );
+    assert_eq!(
+        sql(
+            &db,
+            "SELECT pg_catalog.pg_get_serial_sequence('public.projects','id')",
+        ),
+        "public.projects_id_seq"
+    );
+    sql(
+        &db,
+        "SELECT setval(pg_get_serial_sequence('public.projects','id')::regclass,2147483649,false)",
+    );
+    let storage = sql(
+        &db,
+        "INSERT INTO public.forge_projects(id,owner,name,display_name,ready)
+         VALUES(gen_random_uuid(),'alice','demo','Demo title',true) RETURNING id",
+    );
+    sql(
+        &db,
+        "INSERT INTO public.issues(project_id,iid,title,author)
+         SELECT storage_id,1,'First','alice' FROM public.projects WHERE id=2147483649",
+    );
+    let check = || {
+        assert_eq!(
+            sql(
+                &db,
+                "SELECT storage_id,path,name FROM public.projects WHERE id=2147483649"
+            ),
+            format!("{storage}|demo|Demo title")
+        );
+        assert_eq!(
+            sql(
+                &db,
+                "SELECT id,name,display_name FROM public.forge_projects WHERE api_id=2147483649"
+            ),
+            format!("{storage}|demo|Demo title")
+        );
+        assert_eq!(
+            sql(
+                &db,
+                "SELECT i.author,i.author_id=a.api_id FROM public.issues i
+                      JOIN public.projects p ON i.project_id=p.storage_id
+                      JOIN public.accounts a ON a.username=i.author
+                      WHERE p.id=2147483649 AND i.iid=1"
+            ),
+            "alice|t"
+        );
+    };
+    check();
+    checked(db.forge().args(["create-user", "bob"]));
+    check();
+    let mut connection = PgConnection::connect(db.dsn.as_str()).await?;
+    let result = sqlx::query(
+        "UPDATE public.issues SET author='alice',
+         author_id=(SELECT api_id FROM public.accounts WHERE username='bob') WHERE iid=1",
+    )
+    .execute(&mut connection)
+    .await;
+    let Err(sqlx::Error::Database(error)) = result else {
+        anyhow::bail!("expected a conflicting issue author to fail");
+    };
+    assert_eq!(error.code().as_deref(), Some("23503"));
+    connection.close().await?;
+    check();
+    Ok(())
+}
+
 fn check_new_project(db: &Postgres) {
     assert_eq!(
         sql(
             db,
-            "INSERT INTO projects(id,name,owner,ready) VALUES(gen_random_uuid(),'new','alice',true)
+            "INSERT INTO forge_projects(id,name,owner,ready) VALUES(gen_random_uuid(),'new','alice',true)
              RETURNING remove_source_branch_after_merge,skip_branch_pipelines_for_mrs,group_runners_enabled",
         ),
         "t|f|t"
@@ -158,7 +256,7 @@ async fn repeated_startup_preserves_project_and_instance_settings() -> anyhow::R
         &db,
         "UPDATE ci_artifact_settings SET keep_latest_artifact=false;
          UPDATE instance_settings SET signup_enabled=false;
-         INSERT INTO projects(id,name,owner,ready,remove_source_branch_after_merge)
+         INSERT INTO forge_projects(id,name,owner,ready,remove_source_branch_after_merge)
          VALUES(gen_random_uuid(),'existing','owner',true,false)",
     );
     checked(db.forge().args(["create-user", "alice"]));
@@ -166,7 +264,7 @@ async fn repeated_startup_preserves_project_and_instance_settings() -> anyhow::R
         sql(
             &db,
             "SELECT remove_source_branch_after_merge,skip_branch_pipelines_for_mrs,group_runners_enabled
-             FROM projects WHERE name='existing' AND owner='owner' AND ready",
+             FROM forge_projects WHERE name='existing' AND owner='owner' AND ready",
         ),
         "f|f|t"
     );

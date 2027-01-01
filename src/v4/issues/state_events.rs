@@ -177,7 +177,7 @@ mod tests {
         .await?;
         let project_id = Uuid::new_v4();
         let number: i64 = sqlx::query_scalar(
-            "INSERT INTO projects(id,owner,name,ready) VALUES($1,'state-tests','demo',true)
+            "INSERT INTO forge_projects(id,owner,name,ready) VALUES($1,'state-tests','demo',true)
              RETURNING api_id",
         )
         .bind(project_id)
@@ -376,7 +376,7 @@ mod tests {
         assert_eq!(closed["state"], "closed");
         let reopened = edited(change(&inherited, 2, "reopen").await).await?;
         assert_eq!(reopened["state"], "opened");
-        sqlx::query("UPDATE projects SET visibility='public' WHERE id=$1")
+        sqlx::query("UPDATE forge_projects SET visibility='public' WHERE id=$1")
             .bind(project_id)
             .execute(&db)
             .await?;

@@ -228,7 +228,7 @@ pub async fn run(db: &PgPool, options: ProtectedBranchOptions) -> Result<()> {
         .execute(&mut *tx)
         .await?;
     let project: Uuid = sqlx::query_scalar(
-        "SELECT id FROM projects WHERE owner=$1 AND name=$2 AND ready
+        "SELECT id FROM forge_projects WHERE owner=$1 AND name=$2 AND ready
           AND NOT archived AND deletion_marked_at IS NULL",
     )
     .bind(&options.target.owner)

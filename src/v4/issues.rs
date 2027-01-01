@@ -125,12 +125,14 @@ impl Context {
         // Keep the project public until this transaction commits.
         super::groups::lock_shared(db).await?;
         super::lifecycle::writable(db, self.project.id).await?;
-        sqlx::query("SELECT FROM projects WHERE id=$1 AND ready AND visibility='public' FOR SHARE")
-            .bind(self.project.id)
-            .fetch_optional(db)
-            .await
-            .map_err(internal)?
-            .ok_or_else(missing)?;
+        sqlx::query(
+            "SELECT FROM forge_projects WHERE id=$1 AND ready AND visibility='public' FOR SHARE",
+        )
+        .bind(self.project.id)
+        .fetch_optional(db)
+        .await
+        .map_err(internal)?
+        .ok_or_else(missing)?;
         Ok(())
     }
 
@@ -268,7 +270,7 @@ impl Issue {
                 WHERE r.project_id=i.project_id
                   AND forge_merge_requests_available(r.project_id,$2)
                   AND ($2<>'' OR EXISTS (
-                      SELECT FROM projects p WHERE p.id=r.project_id AND p.ready
+                      SELECT FROM forge_projects p WHERE p.id=r.project_id AND p.ready
                         AND p.visibility='public' AND p.merge_requests_access_level='enabled'
                   ))) AS merge_requests_count
              FROM unnest($1::bigint[]) WITH ORDINALITY AS page(id, pos)

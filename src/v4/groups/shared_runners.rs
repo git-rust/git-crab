@@ -61,7 +61,7 @@ impl Setting {
                 .await
                 .map_err(internal)?;
             sqlx::query(
-                "UPDATE projects p SET shared_runners_enabled=$2
+                "UPDATE forge_projects p SET shared_runners_enabled=$2
                  FROM namespaces n WHERE n.id=p.namespace_id AND n.traversal_ids @> ARRAY[$1::bigint]
                    AND p.shared_runners_enabled<>$2",
             )
@@ -169,7 +169,7 @@ pub(crate) async fn validate_project_enable(
 ) -> WebResult<()> {
     let allowed: bool = sqlx::query_scalar(
         "SELECT n.shared_runners_enabled OR n.allow_descendants_override_disabled_shared_runners
-         FROM projects p JOIN namespaces n ON n.id=p.namespace_id WHERE p.id=$1",
+         FROM forge_projects p JOIN namespaces n ON n.id=p.namespace_id WHERE p.id=$1",
     )
     .bind(project)
     .fetch_one(conn)
