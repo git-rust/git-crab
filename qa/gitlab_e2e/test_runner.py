@@ -257,6 +257,70 @@ with open(args[args.index("--out") + 1], "w") as out:
                          [[ids, 20261, URL], [[C], 20261, URL]])
         self.assertEqual(waits.call_args_list[0].args[1], waits.call_args_list[1].args[1])
 
+    def ordinary_timeout(self, ids, events, *, expired=False, problems=None):
+        calls = []
+        now = 0.0
+
+        def wait(process, deadline, trace):
+            nonlocal now
+            args = process.args
+            selected = args[args.index("--") + 1:args.index("--seed")]
+            calls.append((selected, deadline))
+            self.assertEqual(process.wait(timeout=5), 0)
+            if len(calls) == 1:
+                now = deadline if expired else 300.0
+                raise subprocess.TimeoutExpired(args, now)
+            self.assertEqual(len(calls), 2)
+            # The resumed invocation succeeds for exactly the requested examples.
+            results = [["suite", 20261, len(selected), False]]
+            for key in selected:
+                results.extend(completed(key))
+            results.append(["summary", len(selected), 0, 0])
+            trace.seek(0)
+            trace.truncate()
+            trace.writelines(json.dumps(event).encode() + b"\n" for event in results)
+            return 0, None
+
+        clock = SimpleNamespace(monotonic=lambda: now, time=lambda: now)
+        with (patch.object(runner, "time", clock), patch.object(runner, "_wait", wait),
+              patch.object(os, "killpg", side_effect=ProcessLookupError)):
+            rows = self.invoke(ids, events, scenario="Test::Instance::All", profile="ordinary",
+                               timeout=3600, problems=problems)
+        return rows, calls
+
+    def test_ordinary_timeout_resumes_only_missing_ids_after_context_setup_errors(self):
+        ids = [f"./qa/specs/features/api/foo_spec.rb[1:{n}]" for n in range(1, 14)]
+        events = [["suite", 20261, 13, False], *completed(ids[0])]
+        for key in ids[1:3]:
+            events.extend([["excluded", key, 0], ["finish", key, "failed", 0.125, "exception"]])
+        events.append(["start", ids[3], 0])
+        rows, calls = self.ordinary_timeout(ids, events)
+        self.assertEqual(calls, [(ids, 3600), (ids[4:], 3600)])
+        self.assertEqual([row["id"] for row in rows], ids)
+        self.assertEqual([(r["status"], r["started"], r["stage"], r["reason"]) for r in rows], [
+            ("passed", True, "example", ""),
+            ("setup_error", False, "setup", "setup_failed"),
+            ("setup_error", False, "setup", "setup_failed"),
+            ("timeout", True, "runner", "timeout"),
+            *([("passed", True, "example", "")] * 9),
+        ])
+        self.assertEqual(rows[3]["duration"], 300)
+
+    def test_ordinary_timeout_requires_confirmed_selection_and_time_to_resume(self):
+        start = ["start", B, 0]
+        for label, count, events, options in (
+            ("browser", 3, [*completed(A, "failed", "browser_session"), start], {}),
+            ("excluded_browser", 3, [["excluded", A, 0], ["finish", A, "failed", 0.1, "browser_session"], start], {}),
+            ("shard", 3, [start], {"problems": ["rspec_outside_examples"]}),
+            ("selection", 2, [start], {}),
+            ("multiple_active", 3, [["start", A, 0], start], {}),
+            ("summary", 3, [start, ["summary", 0, 0, 1]], {}),
+            ("deadline", 3, [start], {"expired": True}),
+        ):
+            with self.subTest(label=label):
+                _, calls = self.ordinary_timeout([A, B, C], [["suite", 20261, count, False], *events], **options)
+                self.assertEqual(calls, [([A, B, C], 3600)])
+
     def test_fragmented_finish_clears_only_the_example_limit(self):
         now = 0
 

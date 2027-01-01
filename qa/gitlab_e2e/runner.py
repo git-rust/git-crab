@@ -91,10 +91,8 @@ def run(root: Path, url: str, env: dict, cases: list[dict], *, seed: int, timeou
     deadline = time.monotonic() + timeout
     pending = rows
     while pending:
-        _invoke(root, command, child, pending, seed, deadline, ordinary, problems)
-        if (not ordinary or problems or time.monotonic() >= deadline
-                or any(row["status"] == "setup_error" for row in pending.values())
-                or not any(row["started"] and row["status"] == "timeout" for row in pending.values())):
+        can_resume = _invoke(root, command, child, pending, seed, deadline, ordinary, problems)
+        if not ordinary or not can_resume or problems or time.monotonic() >= deadline:
             break
         pending = {key: row for key, row in pending.items()
                    if not row["started"] and row["status"] == "not_run" and row["reason"] == "missing_result"}
@@ -127,13 +125,15 @@ def _invoke(root, command, child, rows, seed, deadline, ordinary, problems):
                 _problem(rows, "setup_error", *(issue or fallback))
             else:
                 details = {}
-                _reconcile(rows, stream, seed, code, problems=problems, details=details)
+                can_resume = _reconcile(rows, stream, seed, code, problems=problems, details=details)
                 if details:
                     _log_exceptions(root / "source", details)
+                return can_resume
     except OSError:
         _problem(rows, "setup_error", "runner", "runner_failed")
     except (ValueError, KeyError, TypeError, OverflowError):
         _problem(rows, "setup_error", "collect", "invalid_result")
+    return False
 
 
 def _pinned_files(source):
@@ -219,7 +219,7 @@ def _reconcile(rows, stream, seed, code, *, problems=None, details=None):
         stream = stream[:stream.rfind(b"\n") + 1]
     if not stream:
         _problem(rows, "timeout", "runner", "timeout")
-        return
+        return False
     events = (json.loads(line) for line in stream.splitlines())
     header = next(events, None)
     if (not isinstance(header, list) or len(header) != 4 or header[0] != "suite"
@@ -304,7 +304,7 @@ def _reconcile(rows, stream, seed, code, *, problems=None, details=None):
             problems.append("rspec_outside_examples")
         if code is None:
             problems.append("teardown_timeout")
-        return
+        return False
 
     if code is None:
         if not active:
@@ -313,6 +313,10 @@ def _reconcile(rows, stream, seed, code, *, problems=None, details=None):
         for key, timestamp in active.items():
             rows[key].update(status="timeout", stage="runner", reason="timeout",
                              duration=min(86400.0, max(0.0, time.time() - timestamp)))
+        # A finished excluded example can have its own setup failure without ending the suite.
+        return (count == len(rows) and summary is None and len(active) == 1
+                and any(rows[key]["started"] for key in active)
+                and all(rows[key]["stage"] in ("example", "setup") for key in finished))
     elif outside_errors:
         if finished:
             _problem(rows, "setup_error", "teardown", "cleanup_failed")
@@ -321,3 +325,4 @@ def _reconcile(rows, stream, seed, code, *, problems=None, details=None):
             _problem(rows, "setup_error", stage, setup_reason)
     elif active or len(finished) != count or summary != (count, failures, 0) or code != int(failures > 0):
         raise ValueError("incomplete or conflicting RSpec outcome")
+    return False
