@@ -44,7 +44,7 @@ async fn forms(app: &App, p: &Project, path: &str, info: &Value) -> WebResult<St
     permissions["pagesAccessControlEnabled"] = json!(app.pages.is_some());
     permissions["canChangeVisibilityLevel"] = json!(p.role == "owner");
     permissions["membersPagePath"] = json!(format!("/{path}/-/project_members"));
-    permissions["registryAvailable"] = json!(!info["container_registry_access_level"].is_null());
+    permissions["registryAvailable"] = json!(app.registry_signer.is_some());
     let mut current = json!({
         "visibilityLevel": match p.visibility.as_str() {"private"=>0,"internal"=>10,_=>20},
         "lfsEnabled":info["lfs_enabled"],

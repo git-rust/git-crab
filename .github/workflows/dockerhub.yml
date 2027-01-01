@@ -302,6 +302,6 @@ jobs:
       needs.release.outputs.published_attempt == github.run_attempt
     permissions:
       contents: read
-    uses: git-rust/git-crab-compat/.github/workflows/benchmark.yml@ea7ffe79a83e80c2ec2e330b77712c47209e853a
+    uses: git-rust/git-crab-compat/.github/workflows/benchmark.yml@977e765bf83891b181c86f75cae6ceceb7aff509
     with:
       published_attempt: ${{ needs.release.outputs.published_attempt }}

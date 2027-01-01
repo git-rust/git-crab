@@ -87,6 +87,109 @@ fn created_group_includes_the_same_share_list_as_the_detail_response() {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn private_group_fields_keep_branch_separate_from_membership() -> std::io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let pg = Postgres::start(dir.path());
+    let owner = auth_for(&pg, "owner");
+    let reader = auth_for(&pg, "reader");
+    let (_app, base) = serve(pg.forge(), dir.path());
+    let get = |path: &str| api(&base, path, &owner, "GET", None, 200);
+    let user = get("/api/v4/user");
+    for (name, branch) in [("swap-lab", Value::Null), ("configured", json!("trunk"))] {
+        let mut input = json!({"name":name,"path":name,"visibility":"private"});
+        if !branch.is_null() {
+            input["default_branch"] = branch.clone();
+        }
+        let created = api(&base, "/api/v4/groups", &owner, "POST", Some(input), 201);
+        assert!(created["id"].as_i64().is_some_and(|id| id > 0));
+        let path = format!("/api/v4/groups/{name}");
+        let check = |group: &Value, expected: &Value| {
+            assert_eq!(group["id"], created["id"]);
+            assert_eq!(group["full_path"], name);
+            assert_eq!(group["visibility"], "private");
+            assert_eq!(group.get("default_branch"), Some(expected));
+            assert!(group.get("access_level").is_none());
+        };
+        for group in [&created, &get(&path)] {
+            check(group, &branch);
+            for key in ["kind", "pending_deletion", "permanent_deletion_date"] {
+                assert!(group.get(key).is_none(), "unexpected group field {key}");
+            }
+        }
+        let namespace = get(&format!("/api/v4/namespaces/{}", created["id"]));
+        let inherited = "require_two_factor_authentication_from_ancestor";
+        assert!(namespace.get(inherited).is_none());
+        assert_eq!(namespace["kind"], "group");
+        assert_eq!(namespace["pending_deletion"], false);
+        assert_eq!(namespace.get("permanent_deletion_date"), Some(&Value::Null));
+        let members = get(&format!("{path}/members"));
+        assert_eq!(members[0]["id"], user["id"]);
+        assert_eq!(members[0]["access_level"], 50);
+        api(&base, &path, &reader, "GET", None, 404);
+        let put = |actor: &NamedTempFile, body, status, expected: &Value| {
+            let updated = api(&base, &path, actor, "PUT", Some(body), status);
+            if status == 200 {
+                check(&updated, expected);
+            }
+            let detail = get(&path);
+            check(&detail, expected);
+            detail
+        };
+        if !branch.is_null() {
+            let detail = put(&owner, json!({"description":"edited"}), 200, &branch);
+            assert_eq!(detail["description"], "edited");
+            let listed = &get("/api/v4/groups?search=configured")[0];
+            check(listed, &branch);
+            assert!(listed.get("kind").is_none());
+            assert!(listed.get(inherited).is_none());
+            put(&reader, json!({"default_branch":"other"}), 404, &branch);
+            let limit = json!("я".repeat(255));
+            put(&owner, json!({"default_branch":limit}), 200, &limit);
+            put(
+                &owner,
+                json!({"default_branch":"ю".repeat(256)}),
+                400,
+                &limit,
+            );
+            put(&owner, json!({"default_branch":null}), 200, &Value::Null);
+        }
+        put(&owner, json!({"default_branch":"new"}), 200, &json!("new"));
+        put(&owner, json!({"default_branch":""}), 200, &Value::Null);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn group_detail_distinguishes_own_and_inherited_two_factor_requirements() {
+    fixture(|base, owner, parent, child| {
+        let get = |path: &str| api(base, path, owner, "GET", None, 200);
+        let own = "require_two_factor_authentication";
+        let inherited = "require_two_factor_authentication_from_ancestor";
+        let set = |path: &str, required: bool| {
+            let body = json!({(own):required});
+            let updated = api(base, path, owner, "PUT", Some(body), 200);
+            assert_eq!(updated[own], required);
+        };
+        let root = format!("/api/v4/groups/{parent}");
+        set(&root, true);
+        assert_eq!(get(&root)[inherited], false);
+        let body = json!({"name":"Leaf","path":"leaf","parent_id":child,"visibility":"private"});
+        let created = api(base, "/api/v4/groups", owner, "POST", Some(body), 201);
+        let leaf = format!("/api/v4/groups/{}", created["id"]);
+        for group in [created, get(&leaf)] {
+            assert_eq!(group[own], false);
+            assert_eq!(group[inherited], true);
+        }
+        set(&root, false);
+        assert_eq!(get(&leaf)[inherited], false);
+        set(&leaf, true);
+        assert_eq!(get(&leaf)[inherited], false);
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn private_group_detail_tracks_projects_and_honors_with_projects() {
     let dir = tempfile::tempdir().unwrap();
     let pg = Postgres::start(dir.path());
@@ -588,10 +691,12 @@ fn group_invitations_cap_member_grants_and_revoke_them_on_both_sides() {
         );
         api(base, &project_path, other, "GET", None, 200);
         let source_path = format!("/api/v4/groups/{source}");
-        assert_eq!(
-            api(base, &source_path, other, "GET", None, 200)["access_level"],
-            20
-        );
+        let detail = api(base, &source_path, other, "GET", None, 200);
+        assert!(detail.get("access_level").is_none());
+        let member_path = format!("{source_path}/members/all/{}", user["id"]);
+        let member = api(base, &member_path, other, "GET", None, 200);
+        assert_eq!(member["id"], user["id"]);
+        assert_eq!(member["access_level"], 20);
         let delete = format!("{source_path}/share/{target}");
         api(base, &delete, other, "DELETE", None, 403);
         api(base, &delete, owner, "DELETE", None, 204);
@@ -678,6 +783,7 @@ fn new_group_creation_levels_persist_defaults_and_explicit_restrictions() {
     let pg = Postgres::start(dir.path());
     let owner = auth_for(&pg, "owner");
     let (_app, base) = serve(pg.forge(), dir.path());
+    let user = api(&base, "/api/v4/user", &owner, "GET", None, 200);
     for (name, projects, subgroups) in [
         ("defaults", "developer", "maintainer"),
         ("restricted", "maintainer", "owner"),
@@ -688,11 +794,16 @@ fn new_group_creation_levels_persist_defaults_and_explicit_restrictions() {
             input["subgroup_creation_level"] = json!(subgroups);
         }
         let created = api(&base, "/api/v4/groups", &owner, "POST", Some(input), 201);
-        assert_eq!(created["access_level"], 50);
+        assert!(created.get("access_level").is_none());
+        let member_path = format!("/api/v4/groups/{}/members/{}", created["id"], user["id"]);
+        let member = api(&base, &member_path, &owner, "GET", None, 200);
+        assert_eq!(member["id"], user["id"]);
+        assert_eq!(member["access_level"], 50);
         for selector in [created["id"].to_string(), name.to_owned()] {
             let path = format!("/api/v4/groups/{selector}?with_projects=false");
             let detail = api(&base, &path, &owner, "GET", None, 200);
             assert_eq!(detail["id"], created["id"]);
+            assert!(detail.get("access_level").is_none());
             assert_eq!(detail["project_creation_level"], projects);
             assert_eq!(detail["subgroup_creation_level"], subgroups);
         }

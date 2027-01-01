@@ -1428,12 +1428,13 @@ fn skipping_branch_pipelines_for_open_mrs_is_independent_of_source_removal() -> 
             let detail = owner.get(p);
             assert_eq!(detail["remove_source_branch_after_merge"], remove);
             assert_eq!(detail["ci_skip_branch_pipelines_for_mrs"], skip);
+            let reporter_detail = reporter.get(p);
             assert!(
-                reporter
-                    .get(p)
+                reporter_detail
                     .get("ci_skip_branch_pipelines_for_mrs")
                     .is_none()
             );
+            assert!(reporter_detail.get("group_runners_enabled").is_none());
             let query = json!({
                 "query":"query($path: ID!) { project(fullPath: $path) { ciCdSettings { skipBranchPipelinesForMrs } } }",
                 "variables":{"path":path}

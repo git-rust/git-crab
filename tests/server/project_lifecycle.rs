@@ -94,7 +94,7 @@ fn project_catalog_setting_persists_on_authenticated_detail_reads() {
 
 #[test]
 #[ignore = "requires local PostgreSQL, Git and curl"]
-fn purge_preserves_reclaimed_routes_and_rechecks_ownership_after_restart() {
+fn purge_preserves_reclaimed_routes_and_rechecks_ownership_after_restart() -> anyhow::Result<()> {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let db = Postgres::start(root);
@@ -133,6 +133,15 @@ fn purge_preserves_reclaimed_routes_and_rechecks_ownership_after_restart() {
     assert_eq!(status, 200);
     assert!(page.contains(r#"data-page="projects:edit""#));
     assert!(page.contains(r#"id="js-project-general-settings""#));
+    let template = r#"<template class="js-project-permissions-form-data" type="application/json">"#;
+    let (data, _) = page
+        .split_once(template)
+        .and_then(|(_, body)| body.split_once("</template>"))
+        .ok_or_else(|| anyhow::anyhow!("missing project permissions template"))?;
+    let permissions: serde_json::Value = serde_json::from_str(data)?;
+    assert_eq!(permissions["registryAvailable"], false);
+    let detail = api(&base, &path, &owner, "GET", None, 200);
+    assert_eq!(detail["container_registry_access_level"], "enabled");
     let repo = sql("SELECT id FROM projects WHERE name='original'");
     let storage = root.join("repos").join(format!("{repo}.git"));
     api(
@@ -227,6 +236,7 @@ fn purge_preserves_reclaimed_routes_and_rechecks_ownership_after_restart() {
     assert!(kept["marked_for_deletion_on"].is_null());
     assert!(api(&base, &recent, &owner, "GET", None, 200)["marked_for_deletion_on"].is_string());
     api(&base, &replacement, &owner, "GET", None, 200);
+    Ok(())
 }
 
 #[test]

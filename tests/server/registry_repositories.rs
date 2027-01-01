@@ -130,6 +130,13 @@ fn registry_repositories_follow_push_grants_and_project_visibility() {
     call(&list, &[], 404);
     call(&list, &["--header", &outsider], 404);
     assert_eq!(call(&public_list, &[], 200), json!([]));
+    let detail = call(
+        &format!("/projects/{}", public["id"]),
+        &["--header", &outsider],
+        200,
+    );
+    assert_eq!(detail["container_registry_access_level"], "enabled");
+    assert_eq!(detail["container_registry_enabled"], true);
 
     let imported = post(
         "/projects",
@@ -518,6 +525,89 @@ fn registry_repository_sidecar_preserves_ids_and_sequence() {
     assert_report(import("demo", true), 1, 0);
     assert_report(import("demo", false), 1, 0);
     assert_eq!(new_repository("after-reservation"), "500");
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables and curl"]
+fn project_registry_fields_follow_viewer_access_without_a_signer() -> std::io::Result<()> {
+    use super::deploy_keys::{api, auth_for};
+
+    let root = tempfile::tempdir()?;
+    let postgres = Postgres::start(root.path());
+    let owner = auth_for(&postgres, "owner");
+    let reporter = auth_for(&postgres, "reporter");
+    let guest = auth_for(&postgres, "guest");
+    let outsider = auth_for(&postgres, "outsider");
+    let mut command = postgres.forge();
+    command
+        .env_remove("FORGE_REGISTRY_KEY_FILE")
+        .env_remove("FORGE_REGISTRY_CERT_FILE")
+        .env_remove("FORGE_REGISTRY_ISSUER")
+        .env_remove("FORGE_REGISTRY_PUBLIC_URL")
+        .env_remove("FORGE_REGISTRY_API_URL");
+    let (_app, base) = serve(command, root.path());
+    for (level, visibility, enabled) in [
+        ("enabled", "private", true),
+        ("disabled", "public", false),
+        ("private", "public", true),
+    ] {
+        let check = |project: &Value, available: bool| {
+            assert_eq!(project["container_registry_access_level"], level);
+            assert_eq!(project["container_registry_enabled"], available);
+            assert!(project.get("container_expiration_policy").is_none());
+        };
+        let project = api(
+            &base,
+            "/api/v4/projects",
+            &owner,
+            "POST",
+            Some(json!({
+                "name": format!("registry-{level}"),
+                "visibility": visibility,
+                "container_registry_access_level": level,
+            })),
+            201,
+        );
+        check(&project, enabled);
+        let check_brief = |row: &Value| {
+            assert_eq!(row["id"], project["id"]);
+            assert!(row.get("container_registry_access_level").is_none());
+            assert!(row.get("container_registry_enabled").is_none());
+        };
+        let path = format!("/api/v4/projects/{}", project["id"]);
+        for (username, access) in [("reporter", 20), ("guest", 10)] {
+            api(
+                &base,
+                &format!("{path}/members"),
+                &owner,
+                "POST",
+                Some(json!({"username": username, "access_level": access})),
+                201,
+            );
+        }
+        let get = |user| api(&base, &path, user, "GET", None, 200);
+        check(&get(&owner), enabled);
+        check(&get(&reporter), enabled);
+        if visibility == "private" {
+            api(&base, &path, &outsider, "GET", None, 404);
+        } else {
+            check(&get(&outsider), false);
+            check(&get(&guest), false);
+            let (status, body) = request(&base, &path, &[]);
+            assert_eq!(status, 200);
+            check_brief(&serde_json::from_str(&body)?);
+        }
+        let simple = api(
+            &base,
+            &format!("/api/v4/projects?search=registry-{level}&simple=true"),
+            &owner,
+            "GET",
+            None,
+            200,
+        );
+        check_brief(&simple[0]);
+    }
+    Ok(())
 }
 
 #[test]
