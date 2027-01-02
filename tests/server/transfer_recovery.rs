@@ -83,6 +83,11 @@ fn interrupted_transfer_rolls_back_and_retries_after_restart() {
     let project: Value = serde_json::from_str(&body).unwrap();
     let project_path = format!("/api/v4/projects/{}", project["id"]);
     assert!(project["id"].is_i64());
+    let issue = super::Api::new(&base, &owner).post(
+        &format!("{project_path}/issues"),
+        json!({"title":"Track the transfer"}),
+    );
+    let iid = issue["iid"].as_i64().expect("numeric issue IID");
     let project_namespace = |path: &str| {
         sql(
             &postgres,
@@ -90,6 +95,7 @@ fn interrupted_transfer_rolls_back_and_retries_after_restart() {
                 "SELECT n.id FROM public.projects p
                  JOIN public.namespaces n ON n.id=p.project_namespace_id
                  JOIN public.namespaces parent ON parent.id=p.namespace_id AND parent.id=n.parent_id
+                 JOIN public.issues i ON i.project_id=p.id AND i.namespace_id=n.id AND i.iid={iid}
                  WHERE p.id={} AND n.id<>parent.id AND n.full_path='{path}/code'
                    AND parent.full_path='{path}' AND n.traversal_ids=ARRAY[parent.id,n.id]",
                 project["id"]
@@ -203,7 +209,7 @@ fn interrupted_transfer_rolls_back_and_retries_after_restart() {
         sql(&postgres, "SELECT count(*) FROM project_redirects"),
         "0"
     );
-    let (_restart_app, base) = serve(postgres.forge(), root);
+    let (restart_app, base) = serve(postgres.forge(), root);
     let (status, body) = request(&base, &project_path, &["--header", &owner.private]);
     assert_eq!(status, 200, "{body}");
     let shown: Value = serde_json::from_str(&body).unwrap();
@@ -255,6 +261,12 @@ fn interrupted_transfer_rolls_back_and_retries_after_restart() {
         ),
         "1"
     );
+    drop(restart_app);
+    let (_app, base) = serve(postgres.forge(), root);
+    assert_eq!(project_namespace("dest"), namespace_id);
+    let shown = super::Api::new(&base, &reader).get(&format!("{project_path}/issues/{iid}"));
+    assert_eq!(shown["id"], issue["id"]);
+    assert_eq!(shown["project_id"], project["id"]);
 }
 
 #[test]
