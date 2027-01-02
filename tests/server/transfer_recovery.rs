@@ -87,7 +87,8 @@ fn interrupted_transfer_rolls_back_and_retries_after_restart() {
         &format!("{project_path}/issues"),
         json!({"title":"Track the transfer"}),
     );
-    let iid = issue["iid"].as_i64().expect("numeric issue IID");
+    assert!(issue["iid"].is_i64());
+    let iid = &issue["iid"];
     let project_namespace = |path: &str| {
         sql(
             &postgres,
