@@ -73,6 +73,118 @@ fn fixture(check: impl FnOnce(&Project<'_>, &str)) {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn branch_from_unborn_default_seeds_one_readme_commit() -> anyhow::Result<()> {
+    use super::{Api, GitAccount, request};
+
+    let root = tempfile::tempdir()?;
+    let db = Postgres::start(root.path());
+    let (_app, base) = serve(db.forge(), root.path());
+    let owner = GitAccount::create(&db, root.path(), &base, "owner");
+    let reporter = GitAccount::create(&db, root.path(), &base, "reporter");
+    let api = Api::new(&base, &owner);
+    let group = api.post(
+        "/api/v4/groups",
+        json!({"name":"Team","path":"team","visibility":"public"}),
+    );
+    let project = |name: &str, readme: bool| {
+        api.post(
+            "/api/v4/projects",
+            json!({
+                "name":name, "namespace_id":group["id"], "visibility":"public",
+                "initialize_with_readme":readme, "default_branch":"main"
+            }),
+        );
+        format!("/api/v4/projects/team%2F{name}")
+    };
+    let create = |scope: &str, actor: &GitAccount| {
+        request(
+            &base,
+            &format!("{scope}/repository/branches"),
+            &[
+                "--header",
+                &actor.private,
+                "--data",
+                "branch=brand-new-branch&ref=main",
+            ],
+        )
+    };
+    let initialized = project("initialized", true);
+    let existing = api.get(&format!("{initialized}/repository/branches/main"));
+    assert_eq!(create(&initialized, &owner).0, 201);
+    let copy = api.get(&format!(
+        "{initialized}/repository/branches/brand-new-branch"
+    ));
+    assert_eq!(copy["commit"]["id"], existing["commit"]["id"]);
+
+    let scope = project("empty", false);
+    let branches = format!("{scope}/repository/branches");
+    let main = format!("{branches}/main");
+    let target = format!("{branches}/brand-new-branch");
+    let user = Api::new(&base, &reporter).get("/api/v4/user");
+    api.post(
+        &format!("{scope}/members"),
+        json!({"user_id":user["id"], "access_level":20}),
+    );
+    assert_eq!(create(&scope, &reporter).0, 403);
+    api.expect("GET", &main, None, 404);
+    api.expect("GET", &target, None, 404);
+
+    api.expect(
+        "POST",
+        &branches,
+        Some(json!({"branch":"brand-new-branch","ref":"missing"})),
+        400,
+    );
+    assert_eq!(api.get(&branches), json!([]));
+    let rules = format!("{scope}/protected_branches");
+    api.post(
+        &rules,
+        json!({"name":"brand-new-branch","push_access_level":0,"merge_access_level":0}),
+    );
+    assert_eq!(create(&scope, &owner).0, 400);
+    api.expect("GET", &main, None, 404);
+    api.expect("GET", &target, None, 404);
+    api.expect("DELETE", &format!("{rules}/brand-new-branch"), None, 204);
+
+    // Both names are valid alone, but Git cannot store both in one ref transaction.
+    api.expect(
+        "POST",
+        &branches,
+        Some(json!({"branch":"main/child","ref":"main"})),
+        400,
+    );
+    assert_eq!(api.get(&branches), json!([]));
+
+    let (status, body) = create(&scope, &owner);
+    assert_eq!(status, 201);
+    let created: Value = serde_json::from_str(&body)?;
+    assert_eq!(created["name"], "brand-new-branch");
+    let commit = &created["commit"];
+    assert_eq!(commit["parent_ids"], json!([]));
+    assert_eq!(commit["message"], "Add README.md");
+    assert_eq!(commit["author_name"], "owner");
+    assert_eq!(commit["committer_name"], commit["author_name"]);
+    let tree = api.get(&format!("{scope}/repository/tree?ref=main"));
+    assert_eq!(tree.as_array().map(Vec::len), Some(1));
+    assert_eq!(tree[0]["path"], "README.md");
+    let file = api.get(&format!("{scope}/repository/files/README.md?ref=main"));
+    assert_eq!(file["size"], 0);
+    let check_refs = || {
+        assert_eq!(api.get(&branches).as_array().map(Vec::len), Some(2));
+        for (path, default) in [(&main, true), (&target, false)] {
+            let branch = api.get(path);
+            assert_eq!(branch["default"], default);
+            assert_eq!(branch["commit"]["id"], commit["id"]);
+        }
+    };
+    check_refs();
+    assert_eq!(create(&scope, &owner).0, 400);
+    check_refs();
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn languages_use_default_branch_and_exclude_plain_text() {
     fixture(|p, _| {
         assert_eq!(p.get("/languages"), json!({}));

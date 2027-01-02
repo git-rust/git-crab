@@ -9,6 +9,34 @@ import tempfile
 from playwright.sync_api import expect, sync_playwright
 
 import smoke
+from work_item_session import password as set_password, sign_in
+
+
+def check_empty_dashboards(browser, base, env):
+    for name in ("operator", "newcomer"):
+        smoke.run(smoke.BINARY, "create-user", name, env=env)
+        if name == "operator":
+            smoke.run(smoke.BINARY, "grant-instance-admin", name, env=env)
+        with browser.new_context(locale="en-US") as context:
+            page = context.new_page()
+            sign_in(page, base, name, set_password(env, name))
+            expect(page.get_by_test_id("flash-container")).to_have_count(1)
+            html = page.request.get(base + "/").text()
+            assert html.count('id="js-global-alerts"') == 1
+            if name == "newcomer":
+                expect(page.get_by_test_id("homepage-greeting-header")).to_be_visible()
+                expect(page.get_by_test_id("greeting-message")).to_be_visible()
+                checked = 0
+                for image in page.locator("img:visible").all():
+                    src = image.evaluate("img => img.src")
+                    if src.startswith(base + "/"):
+                        assert page.request.get(src, max_redirects=0).status == 200
+                        expect(image).to_have_js_property("complete", True)
+                        assert image.evaluate("img => img.naturalWidth") > 0
+                        checked += 1
+                assert checked > 0
+                page.goto(base + "/dashboard/projects")
+            expect(page.get_by_test_id("welcome-title-content")).to_be_visible()
 
 
 def application(root, env):
@@ -122,6 +150,7 @@ def application(root, env):
                 expect(anonymous.get_by_text("alice / confidential")).to_have_count(0)
                 anonymous.goto(base+"/dashboard/projects/personal")
                 expect(anonymous).to_have_url(base+"/users/sign_in")
+                check_empty_dashboards(browser, base, env)
                 browser.close()
     print("PASS: Chromium home/activity, canonical project tabs, search, personal/inactive/starred/contributed membership, private ACL, anonymous explore, create blank project and clone")
 

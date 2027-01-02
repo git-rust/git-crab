@@ -138,6 +138,7 @@ def exercise(root, env):
             owner.get_by_role("heading",name="Tools",exact=True).wait_for()
             subgroup_url=owner.url
             owner.get_by_test_id("new-project-button").click()
+            owner.locator('[data-testid="panel-link"][data-qa-panel-name="blank_project"]').click()
             owner.get_by_test_id("project-name").fill("Runner")
             owner.get_by_test_id("project-path").focus()
             expect(owner.get_by_test_id("project-path")).to_have_value("runner")

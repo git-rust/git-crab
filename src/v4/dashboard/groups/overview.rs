@@ -157,7 +157,7 @@ pub(super) async fn page(
         String::new()
     };
     let subgroup_path = format!("/groups/new?parent_id={}#create-group-pane", g.id);
-    let project_path = format!("/projects/new?namespace_id={}#blank_project", g.id);
+    let project_path = format!("/projects/new?namespace_id={}", g.id);
     let (create, subgroups, actions) = if actor.is_empty() {
         (false, false, String::new())
     } else {
