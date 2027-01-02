@@ -261,7 +261,7 @@ fn verify_fixture(key: &[u8], aad: &[u8], original: &[u8], ciphertext: &mut [u8]
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
-fn rotates_pending_ci_values_and_imported_binary_files_across_projects() {
+fn rotates_pending_ci_values_and_imported_binary_files_across_projects() -> anyhow::Result<()> {
     use data_encoding::HEXLOWER;
     use sha2::{Digest, Sha256};
     use uuid::Uuid;
@@ -328,8 +328,7 @@ fn rotates_pending_ci_values_and_imported_binary_files_across_projects() {
         &postgres,
         "INSERT INTO namespaces(kind,path,name) VALUES('group','rotation-team','Team') RETURNING id",
     )
-    .parse()
-    .expect("numeric group ID");
+    .parse()?;
     let integration = |owner: Uuid, group: i64, id: i64| {
         [
             b"forge.integration.properties.v1\0".as_slice(),
@@ -538,4 +537,5 @@ fn rotates_pending_ci_values_and_imported_binary_files_across_projects() {
         assert_eq!(status, 200);
         assert!(fs::read(file.path()).unwrap() == secure_bytes(source, 11));
     }
+    Ok(())
 }
