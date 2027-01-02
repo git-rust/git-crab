@@ -479,24 +479,34 @@ fn purge_removes_target_after_fork_review_is_detached() -> anyhow::Result<()> {
     let author = GitAccount::create(&db, root, &base, "author");
     let owner = Api::new(&base, &owner);
     let author = Api::new(&base, &author);
-    let target = owner.post(
-        "/api/v4/projects",
-        json!({"name":"target","initialize_with_readme":true,"default_branch":"main"}),
-    );
-    let target_path = format!("/api/v4/projects/{}", target["id"]);
+    let project = |name: &str| {
+        let project = owner.post(
+            "/api/v4/projects",
+            json!({"name":name,"initialize_with_readme":true,"default_branch":"main"}),
+        );
+        let path = format!("/api/v4/projects/{}", project["id"]);
+        (project, path)
+    };
+    let (target, target_path) = project("target");
+    let (control, control_path) = project("control");
     owner.post(
         &format!("{target_path}/members"),
         json!({"user_id":author.get("/api/v4/user")["id"],"access_level":20}),
     );
     let fork = author.post(&format!("{target_path}/fork"), json!({"path":"copy"}));
     let source_path = format!("/api/v4/projects/{}", fork["id"]);
-    author.post(
-        &format!("{source_path}/repository/commits"),
-        json!({
-            "branch":"proposal","start_branch":"main","commit_message":"Add work",
-            "actions":[{"action":"create","file_path":"work","content":"sample"}]
-        }),
-    );
+    let proposal = |api: Api, path: &str, content: &str| {
+        api.post(
+            &format!("{path}/repository/commits"),
+            json!({
+                "branch":"proposal","start_branch":"main","commit_message":"Add work",
+                "actions":[{"action":"create","file_path":"work","content":content}]
+            }),
+        )
+    };
+    let fork_head = proposal(author, &source_path, "sample");
+    let target_head = proposal(owner, &target_path, "unrelated");
+    assert_ne!(fork_head["id"], target_head["id"]);
     let mr = author.post(
         &format!("{source_path}/merge_requests"),
         json!({
@@ -513,6 +523,21 @@ fn purge_removes_target_after_fork_review_is_detached() -> anyhow::Result<()> {
         ),
         "f|t"
     );
+
+    let control_head = proposal(owner, &control_path, "control");
+    let control_mr = owner.post(
+        &format!("{control_path}/merge_requests"),
+        json!({"title":"Control","source_branch":"proposal","target_branch":"main"}),
+    );
+    let check_control = || {
+        let saved = owner.get(&format!(
+            "{control_path}/merge_requests/{}",
+            control_mr["iid"]
+        ));
+        assert_eq!(saved["id"], control_mr["id"]);
+        assert_eq!(saved["state"], "opened");
+        assert_eq!(saved["sha"], control_head["id"]);
+    };
 
     let purge = |api: Api, path: &str, project: &Value| {
         let id = &project["id"];
@@ -553,7 +578,20 @@ fn purge_removes_target_after_fork_review_is_detached() -> anyhow::Result<()> {
         target["id"].to_string()
     );
 
+    let detached = owner.get(&format!("{target_path}/merge_requests/{}", mr["iid"]));
+    assert_eq!(detached["id"], mr["id"]);
+    assert_eq!(detached["state"], "closed");
+    assert_eq!(detached["sha"], fork_head["id"]);
+    check_control();
+
     purge(owner, &target_path, &target);
     assert_eq!(sql(&db, "SELECT count(*) FROM review_sources"), "0");
+    assert_eq!(
+        sql(&db, "SELECT api_id FROM reviews"),
+        control_mr["id"].to_string()
+    );
+    check_control();
+    purge(owner, &control_path, &control);
+    assert_eq!(sql(&db, "SELECT count(*) FROM reviews"), "0");
     Ok(())
 }
