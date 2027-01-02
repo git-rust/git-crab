@@ -435,7 +435,7 @@ async fn application_settings_upgrade_preserves_403_data_and_history() -> anyhow
     let baseline = || {
         sql(
             &db,
-            "SELECT to_jsonb(a),to_jsonb(p),to_jsonb(s),
+            "SELECT to_jsonb(a),to_jsonb(p)-'project_namespace_id',to_jsonb(s),
                     (SELECT jsonb_agg(m ORDER BY version) FROM public._sqlx_migrations m WHERE version<=403)
              FROM public.accounts a JOIN public.projects p ON a.username=p.owner
              CROSS JOIN public.instance_settings s WHERE a.username='alice' AND NOT s.signup_enabled",
@@ -443,6 +443,7 @@ async fn application_settings_upgrade_preserves_403_data_and_history() -> anyhow
     };
     let before = baseline();
     assert!(!before.is_empty());
+    let mut installed = None;
     for user in ["bob", "carol"] {
         checked(db.forge().args(["create-user", user]));
         assert!(
@@ -457,6 +458,18 @@ async fn application_settings_upgrade_preserves_403_data_and_history() -> anyhow
             ),
             "{401,402,403,404}"
         );
+        let project = sql(
+            &db,
+            "SELECT to_jsonb(p) FROM projects p
+             JOIN namespaces n ON n.id=p.project_namespace_id AND n.parent_id=p.namespace_id
+             WHERE p.owner='alice' AND p.path='demo' AND n.full_path='alice/demo'",
+        );
+        assert!(!project.is_empty());
+        if let Some(first) = &installed {
+            assert_eq!(first, &project);
+        } else {
+            installed = Some(project);
+        }
         check_application_settings(&db);
     }
     Ok(())
@@ -1063,6 +1076,65 @@ async fn namespace_details_upgrade_from_411_preserves_values_and_history() -> an
              SELECT version FROM _sqlx_migrations WHERE version=412 AND success",
         ),
         "3|0\n412"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires local PostgreSQL executables"]
+async fn project_namespaces_upgrade_from_412_preserves_identity_and_history() -> anyhow::Result<()>
+{
+    let root = tempfile::tempdir()?;
+    let db = Postgres::start(root.path());
+    apply_through(&db, 412).await?;
+    sql(
+        &db,
+        "ALTER SEQUENCE namespaces_id_seq RESTART WITH 5000000001;
+         INSERT INTO accounts(username,token_digest) VALUES('alice',sha256('alice'::bytea));
+         INSERT INTO namespaces(kind,path,name) VALUES ('group','top','Top');
+         INSERT INTO namespaces(kind,path,name,parent_id)
+             SELECT 'group','sub','Sub',id FROM namespaces WHERE full_path='top';
+         INSERT INTO projects(owner,path,name,ready) VALUES
+             ('alice','demo','Personal',true),('top/sub','demo','Nested',true)",
+    );
+    let history = || {
+        sql(
+            &db,
+            "SELECT to_jsonb(m) FROM _sqlx_migrations m WHERE version<=412 ORDER BY version",
+        )
+    };
+    let original = history();
+    assert_eq!(original.lines().count(), 12);
+    let projects = sql(&db, "SELECT to_jsonb(p) FROM projects p ORDER BY id");
+    assert_eq!(projects.lines().count(), 2);
+
+    apply_through(&db, 413).await?;
+    assert_eq!(history(), original);
+    assert_eq!(
+        sql(
+            &db,
+            "SELECT to_jsonb(p)-'project_namespace_id' FROM projects p ORDER BY id"
+        ),
+        projects
+    );
+    assert_eq!(
+        sql(
+            &db,
+            "SELECT n.full_path,n.name FROM projects p
+             JOIN namespaces n ON n.id=p.project_namespace_id
+             JOIN namespaces a ON a.id=p.namespace_id AND n.parent_id=a.id
+             JOIN namespace_routes r ON r.project_id=p.storage_id AND r.full_path=n.full_path
+             WHERE n.id<>a.id AND n.path=p.path AND n.traversal_ids=a.traversal_ids||n.id
+             ORDER BY n.full_path;
+             SELECT version FROM _sqlx_migrations WHERE version=413 AND success",
+        ),
+        "alice/demo|Personal\ntop/sub/demo|Nested\n413"
+    );
+    let installed = database(&db);
+    apply_through(&db, 413).await?;
+    assert!(
+        database(&db) == installed,
+        "retry changed project IDs, data or history"
     );
     Ok(())
 }

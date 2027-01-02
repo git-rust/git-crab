@@ -143,17 +143,23 @@ impl Namespace {
         package_settings::read(ctx, scope).await
     }
 
-    async fn id(&self) -> ID {
-        ID(match self {
+    async fn id(&self, ctx: &Context<'_>) -> Result<ID> {
+        Ok(ID(match self {
             Self::Project(project) => {
-                format!(
-                    "gid://gitlab/Namespaces::ProjectNamespace/{}",
-                    project.api_id
+                let request = ctx.data::<ApiRequest>()?;
+                let id: i64 = sqlx::query_scalar(
+                    "SELECT project_namespace_id FROM projects WHERE storage_id=$1",
                 )
+                .bind(project.id)
+                .fetch_one(&request.app.db)
+                .await
+                .map_err(internal)
+                .map_err(graphql_error)?;
+                format!("gid://gitlab/Namespaces::ProjectNamespace/{id}")
             }
             Self::Group(group) => format!("gid://gitlab/Group/{}", group.id),
             Self::Personal(user) => format!("gid://gitlab/Namespaces::UserNamespace/{}", user.id),
-        })
+        }))
     }
 
     async fn sidebar(&self, ctx: &Context<'_>) -> Result<NamespaceSidebar> {

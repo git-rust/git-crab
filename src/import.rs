@@ -69,7 +69,7 @@ impl RepositoryOptions {
 async fn check_owner(db: &mut sqlx::PgConnection, owner: &str) -> Result<()> {
     crate::import_accounts::lock(db).await?;
     let personal: Option<String> =
-        sqlx::query_scalar("SELECT personal_owner FROM namespaces WHERE full_path=$1 FOR SHARE")
+        sqlx::query_scalar("SELECT personal_owner FROM namespaces WHERE full_path=$1 AND kind IN ('user','group') FOR SHARE")
             .bind(owner)
             .fetch_optional(&mut *db)
             .await?
@@ -491,7 +491,7 @@ async fn execute(db: &PgPool, options: RepositoryOptions) -> Result<Vec<u8>> {
     if dry_run || verify {
         // A snapshot preview needs no account data. Check owner eligibility
         // under lock on every write, including reservation and publication.
-        sqlx::query("SELECT 1 FROM namespaces WHERE full_path=$1")
+        sqlx::query("SELECT 1 FROM namespaces WHERE full_path=$1 AND kind IN ('user','group')")
             .bind(owner)
             .fetch_optional(db)
             .await?

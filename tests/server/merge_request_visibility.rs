@@ -257,7 +257,7 @@ fn anonymous_merge_request_detail_hides_the_private_project() {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
-fn project_merge_request_visibility_controls_direct_and_related_reads() {
+fn project_merge_request_visibility_controls_direct_and_related_reads() -> serde_json::Result<()> {
     let scratch = tempfile::tempdir().unwrap();
     let root = scratch.path();
     let postgres = Postgres::start(root);
@@ -311,7 +311,26 @@ fn project_merge_request_visibility_controls_direct_and_related_reads() {
     );
     assert_eq!(project["merge_requests_access_level"], "enabled");
     assert_eq!(project["merge_method"], "merge");
-    let scope = format!("/api/v4/projects/{}", project["id"]);
+    let project_id: i64 = serde_json::from_value(project["id"].clone())?;
+    let sql = format!(
+        "SELECT json_build_array(namespace_id, project_namespace_id)
+         FROM public.projects WHERE id={project_id}"
+    );
+    let mut psql = Command::new("psql");
+    psql.args([
+        "-XAtqw",
+        "-v",
+        "ON_ERROR_STOP=1",
+        "-d",
+        postgres.dsn.as_str(),
+    ]);
+    let (owner_id, namespace_id): (i64, i64) =
+        serde_json::from_slice(&checked(psql.args(["-c", &sql])))?;
+    assert_eq!(project["namespace"]["id"], owner_id);
+    assert_ne!(namespace_id, owner_id);
+    assert_ne!(namespace_id, project_id);
+    let namespace_gid = format!("gid://gitlab/Namespaces::ProjectNamespace/{namespace_id}");
+    let scope = format!("/api/v4/projects/{project_id}");
     let full_path = project["path_with_namespace"].as_str().unwrap();
     let project_overview = json!({
         "operationName":"getProjectByPath",
@@ -527,13 +546,7 @@ fn project_merge_request_visibility_controls_direct_and_related_reads() {
         (None, 1, Some(1)),
     ] {
         let namespace = sidebar_namespace(&base, actor, full_path);
-        assert_eq!(
-            namespace["id"],
-            format!(
-                "gid://gitlab/Namespaces::ProjectNamespace/{}",
-                project["id"]
-            )
-        );
+        assert_eq!(namespace["id"], namespace_gid);
         assert_eq!(
             namespace["sidebar"],
             json!({
@@ -909,8 +922,8 @@ fn project_merge_request_visibility_controls_direct_and_related_reads() {
     for actor in [None, outsider] {
         assert!(sidebar_namespace(&base, actor, full_path).is_null());
     }
-    assert_eq!(
-        sidebar_namespace(&base, reporter, full_path)["sidebar"]["openWorkItemsCount"],
-        3
-    );
+    let restored = sidebar_namespace(&base, reporter, full_path);
+    assert_eq!(restored["id"], namespace_gid);
+    assert_eq!(restored["sidebar"]["openWorkItemsCount"], 3);
+    Ok(())
 }

@@ -527,6 +527,76 @@ fn private_group_detail_tracks_projects_and_honors_with_projects() {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn project_namespaces_stay_out_of_namespace_and_subgroup_results() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let pg = Postgres::start(dir.path());
+    let owner = auth_for(&pg, "owner");
+    let outsider = auth_for(&pg, "outsider");
+    let (_app, base) = serve(pg.forge(), dir.path());
+    let parent = group(&base, &owner, "team", None);
+    let child = group(&base, &owner, "labs", Some(parent));
+    let personal = api(&base, "/api/v4/namespaces/owner", &owner, "GET", None, 200);
+    let personal: i64 = serde_json::from_value(personal["id"].clone())?;
+
+    for namespace in [personal, child] {
+        let input = json!({"name":"example","namespace_id":namespace,"visibility":"private"});
+        let project = api(&base, "/api/v4/projects", &owner, "POST", Some(input), 201);
+        assert_eq!(project["namespace"]["id"], namespace);
+        let id: i64 = serde_json::from_value(project["id"].clone())?;
+        let sql = format!(
+            "SELECT p.project_namespace_id FROM public.projects p
+             JOIN public.namespaces n ON n.id=p.project_namespace_id
+             WHERE p.id={id} AND n.parent_id={namespace}"
+        );
+        let mut psql = std::process::Command::new("psql");
+        psql.args(["-XAtqw", "-v", "ON_ERROR_STOP=1", "-d", pg.dsn.as_str()]);
+        let hidden: i64 = serde_json::from_slice(&super::checked(psql.args(["-c", &sql])))?;
+        assert_ne!(hidden, namespace);
+        for resource in ["namespaces", "groups"] {
+            let path = format!("/api/v4/{resource}/{hidden}");
+            api(&base, &path, &owner, "GET", None, 404);
+        }
+        let path = format!("/api/v4/projects/{id}");
+        api(&base, &path, &outsider, "GET", None, 404);
+    }
+
+    let list = |path: &str, expected: &[i64]| -> anyhow::Result<()> {
+        let (status, headers, body) = request_with_headers(
+            &base,
+            path,
+            &["-H", &format!("@{}", owner.path().display())],
+            &dir.path().join("headers"),
+        );
+        assert_eq!(status, 200, "{path}");
+        let rows: Vec<Value> = serde_json::from_str(&body)?;
+        assert_eq!(rows.len(), expected.len(), "{path}");
+        for &id in expected {
+            assert!(
+                rows.iter().any(|row| row["id"] == id),
+                "{path} missing {id}"
+            );
+        }
+        let total = expected.len().to_string();
+        assert_eq!(
+            super::header_value(&headers, "X-Total"),
+            Some(total.as_str()),
+            "{path}"
+        );
+        Ok(())
+    };
+    list("/api/v4/namespaces", &[personal, parent, child])?;
+    list("/api/v4/groups", &[parent, child])?;
+    list(&format!("/api/v4/groups/{parent}/subgroups"), &[child])?;
+    list(&format!("/api/v4/groups/{child}/subgroups"), &[])?;
+    list(
+        &format!("/api/v4/groups/{parent}/descendant_groups"),
+        &[child],
+    )?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn ancestor_search_is_opt_in_for_both_results_and_totals() {
     fixture(|base, owner, parent, child| {
         let search = |query: &str, flags: &str, expected: &[i64]| {

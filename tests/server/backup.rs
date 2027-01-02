@@ -441,6 +441,16 @@ fn restores_a_published_backup_to_a_fresh_database_and_repository_store() {
     let used = root.join("used");
     denied(&mut restore(&postgres, &used), "empty database");
     assert!(!used.exists());
+    let project_namespace_and_next_id = |db: &Postgres| {
+        sql(db, &format!(
+            "SELECT p.namespace_id,p.project_namespace_id,to_jsonb(d),nextval('namespaces_id_seq')
+             FROM projects p JOIN namespaces n ON n.id=p.project_namespace_id AND n.parent_id=p.namespace_id
+             JOIN namespace_details d ON d.namespace_id=n.id
+             WHERE p.id={project_id} AND n.kind='project' AND n.full_path='alice/demo'"
+        ))
+    };
+    let expected_namespace = project_namespace_and_next_id(&postgres);
+    assert!(!expected_namespace.is_empty());
     drop(postgres);
 
     let fresh = root.join("fresh");
@@ -455,6 +465,7 @@ fn restores_a_published_backup_to_a_fresh_database_and_repository_store() {
     fs::write(&dump, original).unwrap();
     checked(&mut restore(&fresh_db, &restored_repos));
     check_settings(&fresh_db);
+    assert_eq!(project_namespace_and_next_id(&fresh_db), expected_namespace);
 
     let (_app, restored) =
         serve_with_args(fresh_db.forge(), &fresh, &["--ssh-listen", "127.0.0.1:0"]);

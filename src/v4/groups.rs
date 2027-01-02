@@ -260,8 +260,8 @@ const SELECT:&str="SELECT n.id,n.path,n.name,n.full_path,n.kind,n.visibility,for
     (n.deletion_marked_at AT TIME ZONE 'UTC')::date+forge_deletion_days() AS permanent_deletion_date,
     (SELECT string_agg(p.name,' / ' ORDER BY k.ordinality) FROM unnest(n.traversal_ids) WITH ORDINALITY k(id,ordinality)
     JOIN namespaces p ON p.id=k.id) AS full_name";
-const FROM: &str =
-    "FROM namespaces n JOIN namespace_access a ON a.namespace_id=n.id WHERE a.actor=$1";
+const FROM: &str = "FROM namespaces n JOIN namespace_access a ON a.namespace_id=n.id
+    WHERE a.actor=$1 AND n.kind<>'project'";
 const READABLE: &str =
     "FROM namespaces n LEFT JOIN namespace_access a ON a.namespace_id=n.id AND a.actor=$1
     WHERE (a.access_level IS NOT NULL OR (n.kind='group' AND (n.visibility='public' OR (n.visibility='internal' AND forge_can_read_internal($1)))))";
@@ -320,11 +320,12 @@ async fn namespace_exists(
     // candidate than the number of reserved strings guarantees a free one.
     let suggestion: Option<String> = sqlx::query_scalar(
         "WITH occupied AS (
-            SELECT path,parent_id FROM namespaces WHERE full_path=lower($1)
+            SELECT path,parent_id FROM namespaces WHERE full_path=lower($1) AND kind<>'project'
          ), reserved AS (
             SELECT DISTINCT lower(value) AS value FROM namespaces n
             JOIN occupied o ON n.parent_id IS NOT DISTINCT FROM o.parent_id
             CROSS JOIN LATERAL (VALUES (n.path), (n.name)) AS names(value)
+            WHERE n.kind<>'project'
          ), candidates AS (
             SELECT i, left(o.path,64-length(i::text)) || i::text AS candidate
             FROM occupied o CROSS JOIN generate_series(1,(SELECT count(*)+1 FROM reserved)) i
@@ -487,8 +488,8 @@ async fn listing(
     let scope = match collection {
         Collection::Groups => "AND n.kind='group' AND $2::bigint IS NULL",
         Collection::Namespaces => "AND $2::bigint IS NULL",
-        Collection::Children => "AND n.parent_id=$2",
-        Collection::Descendants => "AND n.id<>$2 AND $2=ANY(n.traversal_ids)",
+        Collection::Children => "AND n.kind='group' AND n.parent_id=$2",
+        Collection::Descendants => "AND n.kind='group' AND n.id<>$2 AND $2=ANY(n.traversal_ids)",
     };
     let path = if groups || q.full_path_search {
         "n.full_path"
