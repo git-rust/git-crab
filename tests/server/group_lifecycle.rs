@@ -195,10 +195,28 @@ fn shared_runner_retry_after_grandparent_disable() {
     );
 }
 
+fn namespace_settings(db: &Postgres, group: &Value) -> serde_json::Result<Value> {
+    let query = format!(
+        "SELECT coalesce((SELECT json_build_array(archived,default_branch_name,
+                allow_mfa_for_subgroups,setup_for_company,jobs_to_be_done)
+             FROM public.namespace_settings WHERE namespace_id={}), 'null'::json)",
+        group["id"]
+    );
+    let row = checked(Command::new("psql").args([
+        "-XAtq",
+        "-v",
+        "ON_ERROR_STOP=1",
+        db.dsn.as_str(),
+        "-c",
+        &query,
+    ]));
+    serde_json::from_slice::<Value>(&row)
+}
+
 #[test]
 #[ignore = "requires local PostgreSQL executables and curl"]
-fn group_lifecycle_moves_routes_and_permissions_together() {
-    let root = tempfile::tempdir().unwrap();
+fn group_lifecycle_moves_routes_and_permissions_together() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
     let db = Postgres::start(root.path());
     let owner = auth_for(&db, "owner");
     let peer = auth_for(&db, "peer");
@@ -238,7 +256,14 @@ fn group_lifecycle_moves_routes_and_permissions_together() {
     let parent = group("source");
     let child = create(
         "/groups",
-        json!({"name":"Child","path":"child","parent_id":parent["id"]}),
+        json!({
+            "name":"Child","path":"child","parent_id":parent["id"],
+            "default_branch":"trunk","setup_for_company":true,"jobs_to_be_done":"ci"
+        }),
+    );
+    assert_eq!(
+        namespace_settings(&db, &child)?,
+        json!([false, "trunk", true, null, null])
     );
     let dest = group("target");
     let nested = create(
@@ -320,8 +345,20 @@ fn group_lifecycle_moves_routes_and_permissions_together() {
         );
         assert!(packages["data"]["updateNamespacePackageSettings"].is_null());
     };
+    let edited = call(&sub, "PUT", Some(json!({"default_branch":"stable"})), 200);
+    assert_eq!(edited["default_branch"], "stable");
+    let stored = json!([false, "stable", true, null, null]);
+    assert_eq!(namespace_settings(&db, &child)?, stored);
+    call(&format!("{sub}/archive"), "POST", None, 200);
+    assert_eq!(
+        namespace_settings(&db, &child)?,
+        json!([true, "stable", true, null, null])
+    );
+    call(&format!("{sub}/unarchive"), "POST", None, 200);
+    assert_eq!(namespace_settings(&db, &child)?, stored);
     call(&format!("{source}/archive"), "POST", None, 200);
     check_inactive();
+    assert_eq!(namespace_settings(&db, &child)?, stored);
     assert_eq!(get(&sub)["archived"], true);
     assert_eq!(get(&project)["archived"], true);
     call(&format!("{sub}/unarchive"), "POST", None, 422);
@@ -385,6 +422,7 @@ fn group_lifecycle_moves_routes_and_permissions_together() {
     peer_call(&project, "GET", 404);
     peer_call("/projects/renamed%2Fchild%2Funit", "GET", 404);
     call(&sub, "DELETE", None, 202);
+    assert_eq!(namespace_settings(&db, &child)?, stored);
     let path = get(&sub)["full_path"].as_str().unwrap().replace('/', "%2F");
     call(
         &format!("{sub}?permanently_remove=true&full_path=target%2Fchild"),
@@ -401,9 +439,58 @@ fn group_lifecycle_moves_routes_and_permissions_together() {
     wait_for(15, "permanent subgroup deletion", || {
         (status(&sub) == 404).then_some(())
     });
+    assert_eq!(namespace_settings(&db, &child)?, Value::Null);
     assert_eq!(status(&project), 404);
     assert_eq!(status("/projects/renamed%2Fchild%2Funit"), 404);
     assert_eq!(get("/groups/source")["id"], capture["id"]);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables and curl"]
+fn web_group_creation_persists_company_and_purpose() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let db = Postgres::start(root.path());
+    let (_app, base) = serve(db.forge(), root.path());
+    let owner = GitAccount::create(&db, root.path(), &base, "owner");
+    let api = Api::new(&base, &owner);
+    let submit = |path: &str, purpose: &str, company: bool| {
+        let body = url::form_urlencoded::Serializer::new(String::new())
+            .extend_pairs([
+                ("group[name]", path),
+                ("group[path]", path),
+                ("group[visibility_level]", "0"),
+                (
+                    "group[setup_for_company]",
+                    if company { "true" } else { "false" },
+                ),
+                ("group[jobs_to_be_done]", purpose),
+            ])
+            .finish();
+        request(&base, "/groups", &["-H", &owner.basic, "--data", &body]).0
+    };
+    let purposes = [
+        ("basics", Some(0)),
+        ("move_repository", Some(1)),
+        ("code_storage", Some(2)),
+        ("exploring", Some(3)),
+        ("ci", Some(4)),
+        ("other", Some(5)),
+        ("", None),
+    ];
+    for (index, (purpose, code)) in purposes.into_iter().enumerate() {
+        let path = format!("purpose-{index}");
+        let company = code.is_some();
+        assert_eq!(submit(&path, purpose, company), 303);
+        let row = api.get(&format!("/api/v4/groups/{path}"));
+        assert_eq!(
+            namespace_settings(&db, &row)?,
+            json!([false, null, true, company, code])
+        );
+    }
+    assert_eq!(submit("invalid-purpose", "unknown", true), 400);
+    api.expect("GET", "/api/v4/groups/invalid-purpose", None, 404);
+    Ok(())
 }
 
 #[test]

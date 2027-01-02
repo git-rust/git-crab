@@ -76,7 +76,7 @@ To build the gateway separately, run `cargo build --locked --manifest-path tools
 
 ## Integration and browser tests
 
-Add the PostgreSQL server and client tools to `PATH`, including `initdb`, `postgres`, `pg_isready`, `pg_dump` and `pg_restore`. The tests create a temporary PostgreSQL instance.
+Add the PostgreSQL server and client tools to `PATH`, including `initdb`, `postgres`, `pg_isready`, `pg_dump` and `pg_restore`. The tests create a temporary PostgreSQL instance. Use a server distribution that includes `pg_trgm`. `./scripts/doctor server` checks the tools on `PATH` but does not check for PostgreSQL extensions.
 
 Run the same local integration tests as Quality, including the interrupted import and restore rehearsal.
 

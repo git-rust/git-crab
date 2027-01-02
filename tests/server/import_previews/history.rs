@@ -840,6 +840,109 @@ async fn feature_gates_upgrade_from_408_preserves_values_and_history() -> anyhow
 
 #[tokio::test]
 #[ignore = "requires local PostgreSQL executables"]
+async fn namespace_settings_upgrade_from_409_preserves_values_and_history() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let db = Postgres::start(root.path());
+    apply_through(&db, 409).await?;
+    sql(
+        &db,
+        "INSERT INTO accounts(username,token_digest) VALUES('alice',sha256('alice'::bytea));
+         INSERT INTO namespaces(id,kind,path,name,jobs_to_be_done,setup_for_company,archived,
+             allow_mfa_for_subgroups,default_branch_name,created_at,updated_at) OVERRIDING SYSTEM VALUE
+         SELECT 5000000000+n,'group','team'||n,'Team '||n,job,n%2=0,n%3=0,n<>4,repeat('x',255),
+                '2021-08-03 02:11:12.123456+05'::timestamptz+n*interval '1 second',
+                '2022-10-12 13:14:15.654321-04'::timestamptz+n*interval '1 hour'
+         FROM unnest(ARRAY['basics','move_repository','code_storage','exploring','ci','other'])
+              WITH ORDINALITY AS j(job,n);
+         INSERT INTO namespaces(kind,path,name,parent_id,allow_mfa_for_subgroups)
+         VALUES('group','child','Child',5000000002,false)",
+    );
+    let before = sql(
+        &db,
+        "SELECT jsonb_build_array(id,created_at,updated_at,archived,default_branch_name,
+                allow_mfa_for_subgroups,setup_for_company,CASE WHEN jobs_to_be_done IS NOT NULL THEN id-5000000001 END)
+         FROM namespaces ORDER BY id",
+    );
+    assert_eq!(before.lines().count(), 8);
+    let history = || {
+        sql(
+            &db,
+            "SELECT to_jsonb(m) FROM _sqlx_migrations m WHERE version<=409 ORDER BY version",
+        )
+    };
+    let original = history();
+    assert_eq!(original.lines().count(), 9);
+    for _ in 0..2 {
+        apply_through(&db, 410).await?;
+        assert_eq!(history(), original);
+        assert_eq!(
+            sql(
+                &db,
+                "SELECT jsonb_build_array(namespace_id,created_at,updated_at,archived,default_branch_name,
+                        allow_mfa_for_subgroups,setup_for_company,jobs_to_be_done)
+                 FROM namespace_settings ORDER BY namespace_id",
+            ),
+            before
+        );
+    }
+    assert_eq!(
+        sql(
+            &db,
+            "INSERT INTO compliance_management_frameworks(namespace_id,name,description,color)
+             SELECT id,'Default','Example','#000' FROM namespaces WHERE id IN (5000000001,5000000003);
+             UPDATE namespace_settings s SET default_compliance_framework_id=f.id
+             FROM compliance_management_frameworks f WHERE f.namespace_id=s.namespace_id;
+             SELECT count(default_compliance_framework_id) FROM namespace_settings;
+             DELETE FROM compliance_management_frameworks WHERE namespace_id=5000000001;
+             SELECT default_compliance_framework_id IS NULL FROM namespace_settings WHERE namespace_id=5000000001;
+             DELETE FROM namespaces WHERE id=5000000003;
+             SELECT count(*),count(*) FILTER (WHERE namespace_id=5000000003) FROM namespace_settings;
+             SELECT count(*) FROM compliance_management_frameworks",
+        ),
+        "2\nt\n7|0\n0"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires local PostgreSQL executables"]
+async fn namespace_settings_rejects_invalid_409_rows_atomically() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let db = Postgres::start(root.path());
+    apply_through(&db, 409).await?;
+    for (values, state) in [
+        ("'CI',now(),now()", "22023"),
+        ("NULL,NULL,now()", "23502"),
+        ("NULL,now(),NULL", "23502"),
+    ] {
+        sql(
+            &db,
+            &format!(
+                "INSERT INTO namespaces(kind,path,name,jobs_to_be_done,created_at,updated_at)
+                 VALUES('group','invalid','Invalid',{values})"
+            ),
+        );
+        let before = database(&db);
+        let Err(error) = apply_through(&db, 410).await else {
+            anyhow::bail!("migration 410 accepted invalid namespace settings");
+        };
+        let Some(MigrateError::ExecuteMigration(sqlx::Error::Database(cause), 410)) =
+            error.downcast_ref::<MigrateError>()
+        else {
+            return Err(error);
+        };
+        assert_eq!(cause.code().as_deref(), Some(state));
+        assert!(
+            database(&db) == before,
+            "failed upgrade changed the database"
+        );
+        sql(&db, "DELETE FROM namespaces WHERE path='invalid'");
+    }
+    apply_through(&db, 410).await
+}
+
+#[tokio::test]
+#[ignore = "requires local PostgreSQL executables"]
 async fn installs_current_schema_on_an_empty_database() -> anyhow::Result<()> {
     let root = tempfile::tempdir()?;
     let db = Postgres::start(root.path());

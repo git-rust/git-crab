@@ -690,8 +690,14 @@ struct NewGroup {
     path: String,
     parent_id: Option<i64>,
     visibility: Option<String>,
-    setup_for_company: Option<bool>,
-    jobs_to_be_done: Option<String>,
+    #[serde(rename = "setup_for_company")]
+    _setup_for_company: Option<serde::de::IgnoredAny>,
+    #[serde(rename = "jobs_to_be_done")]
+    _jobs_to_be_done: Option<serde::de::IgnoredAny>,
+    #[serde(skip)]
+    web_company: Option<bool>,
+    #[serde(skip)]
+    web_purpose: Option<String>,
     #[serde(flatten)]
     levels: CreationLevels,
 }
@@ -790,8 +796,14 @@ pub(super) async fn create_from_form(
             .map(|s| s.parse())
             .transpose()
             .map_err(|_| bad_request("Invalid group ID"))?,
-        setup_for_company: form.company,
-        jobs_to_be_done: form.purpose.filter(|s| !s.is_empty()),
+        web_company: form.company,
+        web_purpose: match form.purpose.as_deref() {
+            None | Some("") => None,
+            Some("basics" | "move_repository" | "code_storage" | "exploring" | "ci" | "other") => {
+                form.purpose
+            }
+            _ => return Err(bad_request("Invalid group purpose")),
+        },
         ..Default::default()
     };
     let (_, Json(group)) = create(app, headers, super::input::Input(input)).await?;
@@ -876,7 +888,7 @@ async fn create(
     .bind(input.parent_id)
     .bind(input.levels.project_creation_level)
     .bind(input.levels.subgroup_creation_level)
-    .bind(visibility).bind(input.setup_for_company).bind(input.jobs_to_be_done)
+    .bind(visibility).bind(input.web_company).bind(input.web_purpose)
     .bind(input.require_two_factor_authentication).bind(input.two_factor_grace_period)
     .bind(input.description).bind(input.lfs_enabled)
     .bind(runners_enabled).bind(allow_override).bind(input.request_access_enabled)

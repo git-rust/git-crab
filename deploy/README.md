@@ -1,6 +1,8 @@
 # Deploy GitCrab on a Linux host
 
-Use a dedicated test host and new volumes. A [fresh installation](../docs/operations.md#database-requirements) applies migrations 401–409 to an empty `public` schema in a new database. Use separate repository storage. Keep the old installation and its verified backups intact.
+Use a dedicated test host and new volumes. A [fresh installation](../docs/operations.md#database-requirements) applies migrations 401–410 to an empty `public` schema in a new database. Use separate repository storage. Keep the old installation and its verified backups intact.
+
+Migration 410 creates `pg_trgm` in `public` if absent. For a custom PostgreSQL server, check that `pg_available_extensions` lists `pg_trgm` before installation, upgrade or restore. If the migration role lacks `CREATE` on the database, ask a database administrator to run `CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public;` in the target database first. This command leaves an existing extension in its original schema.
 
 Use a [published image](../docs/releasing.md#rehearse-and-publish) for a tested commit on `main`. The host accepts one full commit ID on standard input. It checks the revision against a fresh clone, pulls the corresponding Docker Hub tag and checks its revision label. It pins the image digest in the release directory. Protect `main` and review changes to the Dockerfile, Compose configuration and deployment code. A change to those files can affect the entire host.
 
@@ -64,7 +66,8 @@ predates 401, use a separate host for the new installation.
 The deployment command uses `-p gitcrab` to reuse `gitcrab_database`,
 `gitcrab_repositories` and the optional `gitcrab_caddy_data` volume.
 
-Schedule an offline maintenance window before applying any of migrations 405–408.
+Schedule an offline maintenance window before applying any of migrations 405–408 or 410.
+Migration 410 takes a `SHARE` lock on `namespaces`, blocking writes until commit.
 Stop traffic and let active transactions finish. Migration 405 rewrites
 `badges`, `deploy_tokens`, `pages_deployments` and `snippets`. Migration 406
 updates `project_group_links` and migration 407 rewrites `integrations`.
