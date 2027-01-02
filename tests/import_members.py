@@ -191,7 +191,7 @@ def exercise(root, fixtures, previous):
             assert run_export(False).returncode and code.members.get(project_writer.id).expires_at==future
             # Advance the recorded date and the source row together to model a retry after midnight.
             sql(f"UPDATE gitlab_member_imports SET expires_at='{past}' WHERE source_member=301; "
-                f"UPDATE members SET expires_at='{past}' WHERE project_id=(SELECT id FROM projects WHERE api_id={code.id}) AND username='writer'")
+                f"UPDATE members SET expires_at='{past}' WHERE project_id=(SELECT storage_id FROM projects WHERE id={code.id}) AND username='writer'")
             write_export([supplied[0]|{"expires_at":past},*supplied[1:]])
             assert b"1 previously imported" in run_export().stdout
             assert smoke.git(env,"ls-remote",code.http_url_to_repo,credentials=git_auth("writer"),check=False).returncode

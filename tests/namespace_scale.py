@@ -26,17 +26,20 @@ def exercise(root, env):
             child = post("/groups", {"name":"Child", "path":"child", "parent_id":parent["id"]})
             project = post("/projects", {"name":"real", "namespace_id":child["id"], "initialize_with_readme":True})
             post("/groups/"+str(parent["id"])+"/members", {"username":"reader", "access_level":20})
-            # Only this family's metadata is synthetic. The visible project has a real Git repository.
+            # Page 500 in descending ID order contains the oldest 20 synthetic projects.
             sql = """
                 INSERT INTO namespaces(kind,path,name) SELECT 'group','org'||i,'Organization '||i FROM generate_series(1,200) i;
                 INSERT INTO group_members SELECT id,'owner',50 FROM namespaces WHERE path LIKE 'org%';
                 INSERT INTO namespaces(kind,path,name,parent_id)
                   SELECT 'group','sub'||i,'Subgroup '||i,n.id FROM namespaces n CROSS JOIN generate_series(1,5) i WHERE n.path LIKE 'org%';
-                INSERT INTO projects(id,owner,name,ready)
+                INSERT INTO projects(storage_id,owner,path,ready)
                   SELECT gen_random_uuid(),n.full_path,'project'||i,true FROM namespaces n CROSS JOIN generate_series(1,10) i WHERE n.path LIKE 'sub%';
                 ANALYZE namespaces; ANALYZE group_members; ANALYZE projects;
+                SELECT storage_id FROM projects WHERE owner LIKE 'org%' ORDER BY id LIMIT 20;
             """
-            smoke.run("psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", db, "-c", sql, env=env)
+            ids = smoke.run("psql", "-XAtq", "-v", "ON_ERROR_STOP=1", db, "-c", sql, env=env).stdout
+            for storage_id in ids.decode().splitlines():
+                smoke.git(env, "init", "--bare", "--initial-branch=main", root/"repos"/f"{storage_id}.git")
             fixtures = [
                 ("owner catalog", "/projects?owned=true&per_page=20&page=500", owner, 10001, 20),
                 ("reader catalog", "/projects", reader, 1, 1),

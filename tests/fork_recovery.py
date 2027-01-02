@@ -72,7 +72,7 @@ def exercise(root):
                         gate.unlink()
                     status,_=copying.result()
                     assert status==expected,(mode,status)
-                assert sql("SELECT count(*) FROM projects WHERE name LIKE 'during-%'")==b"0"
+                assert sql("SELECT count(*) FROM projects WHERE path LIKE 'during-%'")==b"0"
                 if mode=="source":
                     p.members.create({"user_id":reader.user.id,"access_level":20})
                 elif mode=="namespace":
@@ -81,7 +81,7 @@ def exercise(root):
                 else:
                     auth["reader"]=smoke.auth("reader",tokens["reader"])
             sql("""CREATE FUNCTION hold_fork_publication() RETURNS trigger LANGUAGE plpgsql AS $$
-                  BEGIN IF NEW.ready AND NEW.name='recovered' THEN PERFORM pg_advisory_xact_lock(25486218);
+                  BEGIN IF NEW.ready AND NEW.path='recovered' THEN PERFORM pg_advisory_xact_lock(25486218);
                   END IF; RETURN NEW; END $$;
                   CREATE TRIGGER hold_fork BEFORE UPDATE OF ready ON projects FOR EACH ROW EXECUTE FUNCTION hold_fork_publication()""")
             with subprocess.Popen(["psql","-XAtq",db],env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True) as blocker:
@@ -94,7 +94,7 @@ def exercise(root):
                     try:
                         until(lambda: sql("SELECT EXISTS(SELECT FROM pg_locks WHERE locktype='advisory' AND objid=25486218 AND NOT granted)")==b"t",
                               "fork did not reach the final PostgreSQL update")
-                        project_id, public_id=sql("SELECT id,api_id FROM projects WHERE name='recovered' AND NOT ready").decode().split("|")
+                        project_id, public_id=sql("SELECT storage_id,id FROM projects WHERE path='recovered' AND NOT ready").decode().split("|")
                         disk=root/"repos"/(project_id+".git")
                         assert disk.joinpath("HEAD").is_file()
                         assert smoke.api(base,"/api/v4/projects/"+public_id,auth["reader"])[0]==404
@@ -135,7 +135,7 @@ def exercise(root):
             assert fork.forked_from_project["id"]==p.id
             assert smoke.git(env,"ls-remote",fork.http_url_to_repo,"HEAD",credentials=auth["reader"]).stdout==original
             assert smoke.git(env,"ls-remote",current.http_url_to_repo,"HEAD",credentials=auth["owner"]).stdout!=original
-            assert sql("SELECT count(*) FROM projects WHERE name='recovered' AND ready")==b"1"
+            assert sql("SELECT count(*) FROM projects WHERE path='recovered' AND ready")==b"1"
     print("PASS: source member, destination policy and token rechecked after Git copy; process killed after rename; fork stays private until same-recipe replay with original SHA and ID")
 
 

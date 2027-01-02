@@ -106,7 +106,7 @@ def exercise(root, env, archive):
             assert len(reports)==2
             copied=gl.projects.get("alice/copied")
             assert copied.default_branch=="trunk" and copied.tags.get("release").commit["id"]==base_sha
-            uuid=smoke.run("psql","-XAtq",db,"-c","SELECT id FROM projects WHERE name='copied'",env=env).stdout.decode().strip()
+            uuid=smoke.run("psql","-XAtq",db,"-c","SELECT storage_id FROM projects WHERE owner='alice' AND path='copied'",env=env).stdout.decode().strip()
             repo=root/"repos"/(uuid+".git")
             assert smoke.git(env,"--git-dir",repo,"cat-file","-e",private,check=False).returncode
             assert b"keep-around" not in smoke.git(env,"--git-dir",repo,"for-each-ref").stdout
