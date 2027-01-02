@@ -24,9 +24,12 @@ const SCOPES: &[&str] = &[
     "read_virtual_registry",
     "write_virtual_registry",
 ];
-const BASE: &str = "SELECT id,name,coalesce(username,'gitlab+deploy-token-'||id) AS username,scopes,
+const BASE: &str =
+    "SELECT id,name,coalesce(username,'gitlab+deploy-token-'||id) AS username,scopes,
     expires_at,(expires_at IS NOT NULL AND expires_at <= statement_timestamp()) AS expired,revoked
-    FROM deploy_tokens WHERE project_id IS NOT DISTINCT FROM $1 AND namespace_id IS NOT DISTINCT FROM $2";
+    FROM deploy_tokens";
+const OWNER: &str = "(project_id=(SELECT p.api_id FROM forge_projects p WHERE p.id=$1)
+    OR ($1 IS NULL AND project_id IS NULL)) AND namespace_id IS NOT DISTINCT FROM $2";
 
 pub(super) fn routes() -> Router<App> {
     Router::new()
@@ -79,18 +82,26 @@ async fn list(
     let (scope, mut tx) = context(&app, &method, &headers, &uri, &id).await?;
     let active = filters.active.unwrap_or_default();
     let filters = " AND (NOT $3 OR (NOT revoked AND (expires_at IS NULL OR expires_at>statement_timestamp())))";
-    let total: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM deploy_tokens WHERE project_id IS NOT DISTINCT FROM $1 AND namespace_id IS NOT DISTINCT FROM $2{filters}"))
-        .bind(scope.project).bind(scope.group).bind(active).fetch_one(&mut *tx).await.map_err(internal)?;
-    let tokens: Vec<Token> =
-        sqlx::query_as(&format!("{BASE}{filters} ORDER BY id LIMIT $4 OFFSET $5"))
-            .bind(scope.project)
-            .bind(scope.group)
-            .bind(active)
-            .bind(i64::from(page.size))
-            .bind(page.offset() as i64)
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(internal)?;
+    let total: i64 = sqlx::query_scalar(&format!(
+        "SELECT count(*) FROM deploy_tokens WHERE {OWNER}{filters}"
+    ))
+    .bind(scope.project)
+    .bind(scope.group)
+    .bind(active)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(internal)?;
+    let tokens: Vec<Token> = sqlx::query_as(&format!(
+        "{BASE} WHERE {OWNER}{filters} ORDER BY id LIMIT $4 OFFSET $5"
+    ))
+    .bind(scope.project)
+    .bind(scope.group)
+    .bind(active)
+    .bind(i64::from(page.size))
+    .bind(page.offset() as i64)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(internal)?;
     page.response(
         &app.origin,
         &uri,
@@ -149,7 +160,9 @@ async fn create(
     let (secret, digest) = random_credential("gldt-");
     let token_id: i64 = sqlx::query_scalar(
         "INSERT INTO deploy_tokens(project_id,namespace_id,name,username,digest,scopes,expires_at)
-        VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id",
+         SELECT p.api_id,$2,$3,$4,$5,$6,$7 FROM (VALUES ($1::uuid)) target(id)
+         LEFT JOIN forge_projects p ON p.id=target.id
+         WHERE target.id IS NULL OR p.id IS NOT NULL RETURNING id",
     )
     .bind(scope.project)
     .bind(scope.group)
@@ -164,10 +177,11 @@ async fn create(
             .collect::<Vec<_>>(),
     )
     .bind(expires)
-    .fetch_one(&mut *tx)
+    .fetch_optional(&mut *tx)
     .await
-    .map_err(internal)?;
-    let mut token: Value = sqlx::query_as::<_, Token>(&format!("{BASE} AND id=$3"))
+    .map_err(internal)?
+    .ok_or_else(missing)?;
+    let mut token: Value = sqlx::query_as::<_, Token>(&format!("{BASE} WHERE {OWNER} AND id=$3"))
         .bind(scope.project)
         .bind(scope.group)
         .bind(token_id)
@@ -198,7 +212,7 @@ async fn one(
     Path((id, token)): Path<(String, i64)>,
 ) -> WebResult<Response> {
     let (scope, mut tx) = context(&app, &method, &headers, &uri, &id).await?;
-    let row: Token = sqlx::query_as(&format!("{BASE} AND id=$3"))
+    let row: Token = sqlx::query_as(&format!("{BASE} WHERE {OWNER} AND id=$3"))
         .bind(scope.project)
         .bind(scope.group)
         .bind(token)
@@ -217,10 +231,9 @@ async fn remove(
     Path((id, token)): Path<(String, i64)>,
 ) -> WebResult<StatusCode> {
     let (scope, mut tx) = context(&app, &method, &headers, &uri, &id).await?;
-    let result = sqlx::query(
-        "UPDATE deploy_tokens SET revoked=true WHERE project_id IS NOT DISTINCT FROM $1
-        AND namespace_id IS NOT DISTINCT FROM $2 AND id=$3",
-    )
+    let result = sqlx::query(&format!(
+        "UPDATE deploy_tokens SET revoked=true WHERE {OWNER} AND id=$3"
+    ))
     .bind(scope.project)
     .bind(scope.group)
     .bind(token)

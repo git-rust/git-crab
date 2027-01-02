@@ -284,7 +284,7 @@ async fn snippets(
         jsonb_build_object('id',s.id,'project_id',p.api_id,'title',s.title,'description',s.description,
             'author_id',a.api_id,'created_at',s.created_at,'updated_at',s.updated_at,'file_name',s.file_paths[1],
             'visibility_level',CASE s.visibility WHEN 'public' THEN 20 WHEN 'internal' THEN 10 ELSE 0 END)
-        FROM snippets s JOIN forge_projects p ON p.id=s.project_id JOIN accounts a ON a.username=s.owner
+        FROM snippets s JOIN forge_projects p ON p.api_id=s.project_id JOIN accounts a ON a.username=s.owner
         WHERE p.id=$1 ORDER BY s.id").bind(id).fetch(db);
     let mut data = Vec::new();
     while let Some((repo_id, expected, identity, mut row)) = rows.try_next().await? {

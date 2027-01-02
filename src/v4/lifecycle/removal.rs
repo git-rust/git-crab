@@ -14,7 +14,8 @@ pub(crate) async fn purge_projects(conn: &mut PgConnection, projects: &[Uuid]) -
     // however, has a sibling repository with an independent UUID.
     sqlx::query(
         "INSERT INTO pending_repository_removals(project_id)
-        SELECT repo_id FROM snippets WHERE project_id=ANY($1)
+        SELECT s.repo_id FROM snippets s JOIN forge_projects p ON p.api_id=s.project_id
+        WHERE p.id=ANY($1)
         ON CONFLICT DO NOTHING",
     )
     .bind(projects)

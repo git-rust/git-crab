@@ -138,7 +138,7 @@ impl Query {
             const FILTER: &str = "project_id=$1 AND (status='active' OR (status='stopped' AND delete_at>now())) AND ($2::boolean IS NULL OR (status='active')=$2)";
             let count: i64 = if self.versioned == Some(true) { 0 } else {
                 sqlx::query_scalar(&format!("SELECT count(*) FROM pages_deployments WHERE {FILTER}"))
-                .bind(project.id).bind(self.active).fetch_one(&mut *db).await.map_err(error)?
+                .bind(project.api_id).bind(self.active).fetch_one(&mut *db).await.map_err(error)?
             };
             let (start, end) = crate::v4::graphql::boards::window(count, after, before, first, last);
             let mut connection = Connection::with_additional_fields(start > 0, end < count, PagesCount { count });
@@ -153,7 +153,7 @@ impl Query {
             // CE exposes the collection size but filters out deployment nodes below Maintainer.
             if end > start && matches!(project.role.as_str(), "maintainer" | "owner") {
                 let rows=sqlx::query_as::<_,Record>(&format!("SELECT {} FROM pages_deployments WHERE {FILTER} ORDER BY {order} LIMIT $3 OFFSET $4",Record::COLUMNS))
-                    .bind(project.id).bind(self.active).bind(end-start).bind(start).fetch_all(&mut *db).await.map_err(error)?;
+                    .bind(project.api_id).bind(self.active).bind(end-start).bind(start).fetch_all(&mut *db).await.map_err(error)?;
                 for (i, row) in rows.into_iter().enumerate() {
                     connection.edges.push(Edge::new(OpaqueCursor(start + i as i64 + 1), row.node(project, &url)));
                 }
@@ -207,7 +207,7 @@ pub(in crate::v4) async fn transition(
 ) -> async_graphql::Result<Option<DeploymentPayload>> {
     let req = ctx.data::<ApiRequest>()?;
     let id = id.0;
-    let project:i64=sqlx::query_scalar("SELECT p.api_id FROM forge_projects p JOIN pages_deployments d ON d.project_id=p.id WHERE d.id=$1")
+    let project:i64=sqlx::query_scalar("SELECT p.api_id FROM forge_projects p JOIN pages_deployments d ON d.project_id=p.api_id WHERE d.id=$1")
         .bind(id).fetch_optional(&req.app.db).await.map_err(error)?.ok_or_else(||graphql_error(missing()))?;
     let mut auth = authorize(&req.app, &req.headers, &project.to_string())
         .await

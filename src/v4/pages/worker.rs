@@ -5,7 +5,7 @@ use std::time::Duration;
 pub(in crate::v4) async fn enqueue(db: &mut PgConnection, job: i64) -> WebResult<()> {
     // Snapshot the archive in the same transaction that acknowledges Runner.
     sqlx::query("INSERT INTO pages_deployments(project_id,job_id,pipeline_id,actor,root_directory,archive,archive_size)
-        SELECT c.project_id,j.id,c.id,coalesce(j.retry_actor,c.actor),nullif(j.pages_publish,''),a.data,coalesce(octet_length(a.data),0)
+        SELECT p.api_id,j.id,c.id,coalesce(j.retry_actor,c.actor),nullif(j.pages_publish,''),a.data,coalesce(octet_length(a.data),0)
         FROM ci_jobs j JOIN ci_pipelines c ON c.id=j.pipeline_id
         JOIN forge_projects p ON p.id=c.project_id
         LEFT JOIN ci_job_artifacts a ON a.job_id=j.id AND a.file_type='archive'
@@ -48,13 +48,13 @@ struct Pending {
 }
 async fn publish(app: &App) -> anyhow::Result<()> {
     let mut tx = app.db.begin().await?;
-    let Some(row)=sqlx::query_as::<_,Pending>("SELECT d.id,d.project_id,d.root_directory,d.archive,
+    let Some(row)=sqlx::query_as::<_,Pending>("SELECT d.id,p.id AS project_id,d.root_directory,d.archive,
         p.ready AND p.deletion_marked_at IS NULL AND NOT p.archived AND p.pages_access_level<>'disabled'
         AND EXISTS(SELECT FROM project_membership a JOIN accounts u ON u.username=a.actor
             WHERE a.id=p.id AND a.actor=d.actor AND NOT u.blocked AND greatest(a.direct_level,a.group_level)>=30)
         AND NOT EXISTS(SELECT FROM pages_deployments active WHERE active.project_id=d.project_id
             AND active.status='active' AND active.pipeline_id>d.pipeline_id) AS allowed
-        FROM pages_deployments d JOIN forge_projects p ON p.id=d.project_id
+        FROM pages_deployments d JOIN forge_projects p ON p.api_id=d.project_id
         WHERE d.status='pending' ORDER BY d.id LIMIT 1 FOR UPDATE OF p,d SKIP LOCKED")
         .fetch_optional(&mut *tx).await? else{return Ok(())};
     let files = if let Some(archive) = row.archive.filter(|_| row.allowed) {
@@ -83,7 +83,8 @@ async fn publish(app: &App) -> anyhow::Result<()> {
     Ok(())
 }
 pub(super) async fn stop(db: &mut PgConnection, id: Uuid) -> Result<(), sqlx::Error> {
-    sqlx::query("UPDATE pages_deployments SET status='stopped',updated_at=now(),delete_at=now()+interval '30 minutes' WHERE project_id=$1 AND status='active'")
+    sqlx::query("UPDATE pages_deployments d SET status='stopped',updated_at=now(),delete_at=now()+interval '30 minutes'
+        FROM forge_projects p WHERE p.api_id=d.project_id AND p.id=$1 AND d.status='active'")
         .bind(id).execute(db).await?;
     Ok(())
 }

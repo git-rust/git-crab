@@ -37,7 +37,7 @@ pub(crate) async fn repository(
     };
     sqlx::query_scalar(&format!(
         "SELECT p.id FROM forge_projects p JOIN namespaces n ON n.id=p.namespace_id
-        JOIN deploy_tokens t ON t.project_id=p.id OR t.namespace_id=ANY(n.traversal_ids)
+        JOIN deploy_tokens t ON t.project_id=p.api_id OR t.namespace_id=ANY(n.traversal_ids)
         WHERE {ACTIVE} AND p.id=forge_project_for_route($3,$4) AND p.ready
         AND 'read_repository'=ANY(t.scopes) AND forge_repository_code_enabled(p.id)"
     ))
@@ -130,13 +130,17 @@ pub(crate) fn package_credential(headers: &HeaderMap) -> Option<PackageCredentia
     })
 }
 
+const DEPLOY_GRANT: &str = "SELECT coalesce(t.username,'gitlab+deploy-token-'||t.id) AS username,
+    t.scopes,p.id AS project_id,t.namespace_id
+    FROM deploy_tokens t LEFT JOIN forge_projects p ON p.api_id=t.project_id";
+
 pub(crate) async fn package(
     db: &mut PgConnection,
     credential: PackageCredential,
 ) -> WebResult<Registry> {
-    sqlx::query_as("SELECT coalesce(t.username,'gitlab+deploy-token-'||t.id) AS username,scopes,project_id,namespace_id
-        FROM deploy_tokens t WHERE t.digest=$1 AND ($2::text IS NULL OR coalesce(t.username,'gitlab+deploy-token-'||t.id)=$2)
-        AND NOT t.revoked AND (t.expires_at IS NULL OR t.expires_at>statement_timestamp()) FOR SHARE")
+    sqlx::query_as(&format!("{DEPLOY_GRANT}
+        WHERE t.digest=$1 AND ($2::text IS NULL OR coalesce(t.username,'gitlab+deploy-token-'||t.id)=$2)
+        AND NOT t.revoked AND (t.expires_at IS NULL OR t.expires_at>statement_timestamp()) FOR SHARE OF t"))
         .bind(credential.digest.as_slice()).bind(credential.username).fetch_optional(db).await.map_err(internal)?.ok_or(UNAUTHORIZED)
 }
 
@@ -147,8 +151,12 @@ pub(crate) async fn registry(
     let Some((username, digest)) = credentials(headers) else {
         return Ok(None);
     };
-    sqlx::query_as(&format!("SELECT coalesce(username,'gitlab+deploy-token-'||id) AS username,scopes,project_id,namespace_id
-        FROM deploy_tokens t WHERE {ACTIVE} FOR SHARE"))
-        .bind(digest.as_slice()).bind(username).fetch_optional(db).await.map_err(internal)?
-        .map(Some).ok_or(UNAUTHORIZED)
+    sqlx::query_as(&format!("{DEPLOY_GRANT} WHERE {ACTIVE} FOR SHARE OF t"))
+        .bind(digest.as_slice())
+        .bind(username)
+        .fetch_optional(db)
+        .await
+        .map_err(internal)?
+        .map(Some)
+        .ok_or(UNAUTHORIZED)
 }

@@ -18,4 +18,4 @@ jobs:
     permissions:
       actions: read
       contents: read
-    uses: git-rust/git-crab-compat/.github/workflows/benchmark-cleanup.yml@0285e8da90b41804a327900386ab3697ca98223a
+    uses: git-rust/git-crab-compat/.github/workflows/benchmark-cleanup.yml@bbf88c797e0e6a6ac62c357c0f5788b8e094d20f

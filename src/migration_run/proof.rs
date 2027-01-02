@@ -180,11 +180,13 @@ impl Run<'_> {
                 return Ok(sha256(tip.as_bytes()));
             }
             Data::Snippets => {
-                let repos: Vec<(Uuid, String)> =
-                    sqlx::query_as("SELECT repo_id,head FROM snippets WHERE project_id=$1")
-                        .bind(id)
-                        .fetch_all(self.db)
-                        .await?;
+                let repos: Vec<(Uuid, String)> = sqlx::query_as(
+                    "SELECT s.repo_id,s.head FROM snippets s
+                     JOIN forge_projects p ON p.api_id=s.project_id WHERE p.id=$1",
+                )
+                .bind(id)
+                .fetch_all(self.db)
+                .await?;
                 for (repo, tip) in repos {
                     verify_git(&self.storage.join(format!("{repo}.git")), &tip).await?;
                 }
@@ -256,7 +258,9 @@ impl Run<'_> {
                  WHERE p.target_project=$1 AND d.project_id=$1 AND g.can_push=d.can_push"
             }
             Data::Snippets => {
-                "SELECT s FROM snippets s WHERE project_id=$1"
+                // Existing import receipts hash the project UUID.
+                "SELECT to_jsonb(s) || jsonb_build_object('project_id',p.id) AS s
+                 FROM snippets s JOIN forge_projects p ON p.api_id=s.project_id WHERE p.id=$1"
             }
             Data::ContainerRepositories => {
                 "SELECT r FROM container_registry_repositories r WHERE project_id=$1"

@@ -157,8 +157,12 @@ impl<'a> LookupScope<'a> {
             Self::Project(project) => ProjectScope::load(db, actor, Some(project)).await,
             Self::GlobalApi => {
                 let number: Option<i64> = sqlx::query_scalar(
-                    "SELECT p.api_id FROM forge_projects p JOIN snippets s ON s.project_id=p.id WHERE s.id=$1",
-                ).bind(id).fetch_optional(&mut *db).await.map_err(internal)?;
+                    "SELECT project_id FROM snippets WHERE id=$1 AND project_id IS NOT NULL",
+                )
+                .bind(id)
+                .fetch_optional(&mut *db)
+                .await
+                .map_err(internal)?;
                 match number {
                     Some(number) => ProjectScope::load(db, actor, Some(&number.to_string()))
                         .await
@@ -322,12 +326,12 @@ async fn load(
         JOIN accounts a ON a.username=s.owner
         WHERE s.id=$1 AND s.project_id IS NOT DISTINCT FROM $3
         AND (s.owner=$2 OR s.visibility='public' OR (s.visibility='internal' AND forge_can_read_internal($2))
-            OR $4>=10 OR ($3::uuid IS NULL AND EXISTS(
+            OR $4>=10 OR (s.project_id IS NULL AND EXISTS(
                 SELECT FROM accounts WHERE username=$2 AND instance_admin)))",
     )
     .bind(id)
     .bind(actor)
-    .bind(project.map(|project| project.id))
+    .bind(project.map(|project| project.api_id))
     .bind(project.map_or(0, |project| project.level))
     .fetch_optional(db)
     .await
@@ -470,7 +474,7 @@ async fn create_in(
     .bind(body.visibility.as_deref().unwrap_or("internal"))
     .bind(paths)
     .bind(head)
-    .bind(project.as_ref().map(|project| project.id))
+    .bind(project.as_ref().map(|project| project.api_id))
     .fetch_one(&mut *tx)
     .await
     .map_err(internal)?;
@@ -722,7 +726,7 @@ async fn page_rows(
                 AND greatest(p.direct_level,p.group_level)>=10)
     )";
     let filter_sql = "FROM snippets s JOIN accounts a ON a.username=s.owner
-        LEFT JOIN visible_projects p ON p.id=s.project_id
+        LEFT JOIN visible_projects p ON p.api_id=s.project_id
         WHERE (s.project_id IS NULL OR p.id IS NOT NULL)
         AND ($2::timestamptz IS NULL OR s.created_at >= $2)
         AND ($3::timestamptz IS NULL OR s.created_at <= $3)
@@ -733,7 +737,7 @@ async fn page_rows(
                 (s.visibility='internal' AND forge_can_read_internal($1)) OR p.level>=10
                 OR (s.project_id IS NULL AND EXISTS(
                     SELECT FROM accounts WHERE username=$1 AND instance_admin))
-            ELSE s.project_id=$4 AND (s.owner=$1 OR s.visibility='public' OR
+            ELSE p.id=$4 AND (s.owner=$1 OR s.visibility='public' OR
                  (s.visibility='internal' AND forge_can_read_internal($1)) OR p.level>=10)
         END)";
     let counts = sqlx::query_as(&format!(
@@ -751,8 +755,10 @@ async fn page_rows(
     .await
     .map_err(internal)?;
     let rows: Vec<ListedSnippet> = sqlx::query_as(&format!(
-        "{projects_sql} SELECT s.*,a.api_id AS author_id,coalesce(a.display_name,a.username) AS author_name,
-            p.api_id AS project_api_id,p.path AS project_path,p.level AS project_level
+        "{projects_sql} SELECT s.id,s.repo_id,s.owner,s.title,s.description,s.visibility,
+            s.file_paths,s.head,s.created_at,s.updated_at,
+            a.api_id AS author_id,coalesce(a.display_name,a.username) AS author_name,
+            p.id AS project_id,p.api_id AS project_api_id,p.path AS project_path,p.level AS project_level
         {filter_sql} AND ($6::text IS NULL OR s.visibility::text=$6) ORDER BY s.id DESC LIMIT $7 OFFSET $8"
     ))
     .bind(actor)

@@ -436,6 +436,90 @@ async fn application_settings_upgrade_preserves_403_data_and_history() -> anyhow
 
 #[tokio::test]
 #[ignore = "requires local PostgreSQL executables"]
+async fn project_references_upgrade_preserves_404_rows_and_cascades() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let db = Postgres::start(root.path());
+    apply_through(&db, 404).await?;
+    sql(
+        &db,
+        "ALTER SEQUENCE public.projects_id_seq RESTART WITH 5000000001;
+         INSERT INTO accounts(username,token_digest) VALUES('owner',sha256('owner'::bytea));
+         INSERT INTO namespaces(kind,path,name) VALUES('group','hosts','Hosts');
+         INSERT INTO forge_projects(id,owner,name,visibility,ready) VALUES
+          ('00000000-0000-4000-8000-000000000003','hosts','three','private',true),
+          ('00000000-0000-4000-8000-000000000004','hosts','four','private',true);
+         INSERT INTO badges(project_id,name,link_url,image_url)
+          SELECT storage_id,path,'/link','/image' FROM projects;
+         INSERT INTO badges(group_id,name,link_url,image_url)
+          SELECT id,path,'/group','/group-image' FROM namespaces WHERE path='hosts';
+         INSERT INTO deploy_tokens(project_id,name,digest,scopes)
+          SELECT storage_id,path,int8send(id),ARRAY['read_repository'] FROM projects;
+         INSERT INTO deploy_tokens(namespace_id,name,digest,scopes)
+          SELECT id,path,sha256('hosts'::bytea),ARRAY['read_repository'] FROM namespaces WHERE path='hosts';
+         INSERT INTO pages_deployments(project_id,job_id,pipeline_id,actor)
+          SELECT storage_id,id,id,'owner' FROM projects;
+         INSERT INTO snippets(project_id,repo_id,owner,title,visibility,file_paths,head)
+          SELECT storage_id,gen_random_uuid(),'owner',path,'private',ARRAY['readme'],repeat('a',40)
+          FROM (SELECT storage_id,path FROM projects UNION ALL SELECT NULL,'personal') s;",
+    );
+    let rows = |key: &str| {
+        ["badges", "deploy_tokens", "pages_deployments", "snippets"].map(|table| {
+            sql(
+                &db,
+                &format!(
+                    "SELECT p.id,p.storage_id,to_jsonb(r)-'project_id'
+                     FROM public.{table} r LEFT JOIN public.projects p ON r.project_id=p.{key}
+                     ORDER BY p.id"
+                ),
+            )
+            .lines()
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+        })
+    };
+    let before = rows("storage_id");
+    assert_eq!(before.each_ref().map(Vec::len), [3, 3, 2, 3]);
+    for table in &before {
+        assert!(table[0].starts_with("5000000001|00000000-0000-4000-8000-000000000003|"));
+        assert!(table[1].starts_with("5000000002|00000000-0000-4000-8000-000000000004|"));
+    }
+    for user in ["bob", "carol"] {
+        checked(db.forge().args(["create-user", user]));
+        assert_eq!(
+            sql(
+                &db,
+                "SELECT version FROM public._sqlx_migrations WHERE version=405 AND success",
+            ),
+            "405"
+        );
+        assert_eq!(
+            sql(
+                &db,
+                "SELECT k.conrelid::regclass::text,a.atttypid::regtype,a.attnotnull,p.attname
+                 FROM pg_constraint k
+                 JOIN pg_attribute a ON a.attrelid=k.conrelid AND k.conkey=ARRAY[a.attnum]
+                 JOIN pg_attribute p ON p.attrelid=k.confrelid AND k.confkey=ARRAY[p.attnum]
+                 WHERE k.confrelid='public.projects'::regclass AND k.confdeltype='c' AND k.convalidated
+                   AND a.attname='project_id' AND a.attrelid IN ('badges'::regclass,'deploy_tokens'::regclass,
+                       'pages_deployments'::regclass,'snippets'::regclass)
+                 ORDER BY 1",
+            ),
+            "badges|bigint|f|id\ndeploy_tokens|bigint|f|id\npages_deployments|bigint|t|id\nsnippets|bigint|f|id"
+        );
+        assert!(
+            rows("id") == before,
+            "project bindings or stored rows changed"
+        );
+    }
+    sql(&db, "DELETE FROM public.projects WHERE id=5000000001");
+    for (remaining, original) in rows("id").into_iter().zip(before) {
+        assert!(remaining == original[1..], "unexpected cascade");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires local PostgreSQL executables"]
 async fn installs_current_schema_on_an_empty_database() -> anyhow::Result<()> {
     let root = tempfile::tempdir()?;
     let db = Postgres::start(root.path());
