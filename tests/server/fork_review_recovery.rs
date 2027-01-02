@@ -465,3 +465,133 @@ fn fork_review_recovery_survives_rotation_revocation_and_restore() {
     let owner = GitAccount::with_token(&restored, &base, "owner", &owner_token);
     check(&base, &owner);
 }
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn purge_removes_target_after_fork_review_is_detached() -> anyhow::Result<()> {
+    use super::Api;
+
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let db = Postgres::start(root);
+    let (_app, base) = serve(db.forge(), root);
+    let owner = GitAccount::create(&db, root, &base, "owner");
+    let author = GitAccount::create(&db, root, &base, "author");
+    let owner = Api::new(&base, &owner);
+    let author = Api::new(&base, &author);
+    let project = |name: &str| {
+        let project = owner.post(
+            "/api/v4/projects",
+            json!({"name":name,"initialize_with_readme":true,"default_branch":"main"}),
+        );
+        let path = format!("/api/v4/projects/{}", project["id"]);
+        (project, path)
+    };
+    let (target, target_path) = project("target");
+    let (control, control_path) = project("control");
+    owner.post(
+        &format!("{target_path}/members"),
+        json!({"user_id":author.get("/api/v4/user")["id"],"access_level":20}),
+    );
+    let fork = author.post(&format!("{target_path}/fork"), json!({"path":"copy"}));
+    let source_path = format!("/api/v4/projects/{}", fork["id"]);
+    let proposal = |api: Api, path: &str, content: &str| {
+        api.post(
+            &format!("{path}/repository/commits"),
+            json!({
+                "branch":"proposal","start_branch":"main","commit_message":"Add work",
+                "actions":[{"action":"create","file_path":"work","content":content}]
+            }),
+        )
+    };
+    let fork_head = proposal(author, &source_path, "sample");
+    let target_head = proposal(owner, &target_path, "unrelated");
+    assert_ne!(fork_head["id"], target_head["id"]);
+    let mr = author.post(
+        &format!("{source_path}/merge_requests"),
+        json!({
+            "title":"Review","target_project_id":target["id"],
+            "source_branch":"proposal","target_branch":"main"
+        }),
+    );
+    assert_eq!(mr["source_project_id"], fork["id"]);
+    assert_eq!(mr["target_project_id"], target["id"]);
+    assert_eq!(
+        sql(
+            &db,
+            "SELECT detached, initial_sha IS NULL FROM review_sources"
+        ),
+        "f|t"
+    );
+
+    let control_head = proposal(owner, &control_path, "control");
+    let control_mr = owner.post(
+        &format!("{control_path}/merge_requests"),
+        json!({"title":"Control","source_branch":"proposal","target_branch":"main"}),
+    );
+    let check_control = || {
+        let saved = owner.get(&format!(
+            "{control_path}/merge_requests/{}",
+            control_mr["iid"]
+        ));
+        assert_eq!(saved["id"], control_mr["id"]);
+        assert_eq!(saved["state"], "opened");
+        assert_eq!(saved["sha"], control_head["id"]);
+    };
+
+    let purge = |api: Api, path: &str, project: &Value| {
+        let id = &project["id"];
+        let storage = sql(
+            &db,
+            &format!("SELECT storage_id FROM projects WHERE id={id}"),
+        );
+        let repo = root.join("repos").join(format!("{storage}.git"));
+        assert!(repo.is_dir());
+        api.expect("DELETE", path, None, 202);
+        let marked = api.get(path);
+        let confirm = json!({"permanently_remove":true,"full_path":marked["path_with_namespace"]});
+        api.expect("DELETE", path, Some(confirm), 202);
+
+        let query = format!("SELECT purge_requested FROM projects WHERE id={id}");
+        let start = std::time::Instant::now();
+        loop {
+            let pending = sql(&db, &query);
+            if pending.is_empty() && !repo.exists() {
+                break;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(18),
+                "accepted purge of project {id} stalled, purge_requested={pending}, repo_exists={}",
+                repo.exists()
+            );
+            thread::sleep(Duration::from_millis(100));
+        }
+        api.expect("GET", path, None, 404);
+    };
+    purge(author, &source_path, &fork);
+    assert_eq!(
+        sql(
+            &db,
+            "SELECT p.id FROM review_sources s JOIN projects p ON p.storage_id=s.source_project_id
+             WHERE s.detached"
+        ),
+        target["id"].to_string()
+    );
+
+    let detached = owner.get(&format!("{target_path}/merge_requests/{}", mr["iid"]));
+    assert_eq!(detached["id"], mr["id"]);
+    assert_eq!(detached["state"], "closed");
+    assert_eq!(detached["sha"], fork_head["id"]);
+    check_control();
+
+    purge(owner, &target_path, &target);
+    assert_eq!(sql(&db, "SELECT count(*) FROM review_sources"), "0");
+    assert_eq!(
+        sql(&db, "SELECT api_id FROM reviews"),
+        control_mr["id"].to_string()
+    );
+    check_control();
+    purge(owner, &control_path, &control);
+    assert_eq!(sql(&db, "SELECT count(*) FROM reviews"), "0");
+    Ok(())
+}
