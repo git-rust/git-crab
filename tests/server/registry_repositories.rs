@@ -130,6 +130,13 @@ fn registry_repositories_follow_push_grants_and_project_visibility() {
     call(&list, &[], 404);
     call(&list, &["--header", &outsider], 404);
     assert_eq!(call(&public_list, &[], 200), json!([]));
+    let detail = call(
+        &format!("/projects/{}", public["id"]),
+        &["--header", &outsider],
+        200,
+    );
+    assert_eq!(detail["container_registry_access_level"], "enabled");
+    assert_eq!(detail["container_registry_enabled"], true);
 
     let imported = post(
         "/projects",
@@ -520,10 +527,107 @@ fn registry_repository_sidecar_preserves_ids_and_sequence() {
     assert_eq!(new_repository("after-reservation"), "500");
 }
 
+fn expected_expiration_policy(project: &Value) -> serde_json::Result<Value> {
+    let created: chrono::DateTime<chrono::Utc> =
+        serde_json::from_value(project["created_at"].clone())?;
+    Ok(json!({
+        "enabled": false, "cadence": "1d", "keep_n": 10, "older_than": "90d",
+        "name_regex": ".*", "name_regex_keep": null,
+        "next_run_at": created + chrono::TimeDelta::days(1),
+    }))
+}
+
 #[test]
 #[ignore = "requires local PostgreSQL executables and curl"]
-fn disabled_container_expiration_policy_import_is_read_only() {
-    let root = tempfile::tempdir().unwrap();
+fn project_registry_fields_follow_viewer_access_without_a_signer() -> std::io::Result<()> {
+    use super::deploy_keys::{api, auth_for};
+
+    let root = tempfile::tempdir()?;
+    let postgres = Postgres::start(root.path());
+    let owner = auth_for(&postgres, "owner");
+    let reporter = auth_for(&postgres, "reporter");
+    let guest = auth_for(&postgres, "guest");
+    let outsider = auth_for(&postgres, "outsider");
+    let mut command = postgres.forge();
+    command
+        .env_remove("FORGE_REGISTRY_KEY_FILE")
+        .env_remove("FORGE_REGISTRY_CERT_FILE")
+        .env_remove("FORGE_REGISTRY_ISSUER")
+        .env_remove("FORGE_REGISTRY_PUBLIC_URL")
+        .env_remove("FORGE_REGISTRY_API_URL");
+    let (_app, base) = serve(command, root.path());
+    for (level, visibility, enabled) in [
+        ("enabled", "private", true),
+        ("disabled", "public", false),
+        ("private", "public", true),
+    ] {
+        let project = api(
+            &base,
+            "/api/v4/projects",
+            &owner,
+            "POST",
+            Some(json!({
+                "name": format!("registry-{level}"),
+                "visibility": visibility,
+                "container_registry_access_level": level,
+            })),
+            201,
+        );
+        let default_policy = expected_expiration_policy(&project)?;
+        let check = |row: &Value, available: bool| {
+            assert_eq!(row["container_registry_access_level"], level);
+            assert_eq!(row["container_registry_enabled"], available);
+            assert_eq!(row["container_expiration_policy"], default_policy);
+        };
+        check(&project, enabled);
+        let check_brief = |row: &Value| {
+            assert_eq!(row["id"], project["id"]);
+            assert!(row.get("container_registry_access_level").is_none());
+            assert!(row.get("container_registry_enabled").is_none());
+            assert!(row.get("container_expiration_policy").is_none());
+        };
+        let path = format!("/api/v4/projects/{}", project["id"]);
+        for (username, access) in [("reporter", 20), ("guest", 10)] {
+            api(
+                &base,
+                &format!("{path}/members"),
+                &owner,
+                "POST",
+                Some(json!({"username": username, "access_level": access})),
+                201,
+            );
+        }
+        let get = |user| api(&base, &path, user, "GET", None, 200);
+        for _ in 0..2 {
+            check(&get(&owner), enabled);
+        }
+        check(&get(&reporter), enabled);
+        if visibility == "private" {
+            api(&base, &path, &outsider, "GET", None, 404);
+        } else {
+            check(&get(&outsider), false);
+            check(&get(&guest), false);
+            let (status, body) = request(&base, &path, &[]);
+            assert_eq!(status, 200);
+            check_brief(&serde_json::from_str(&body)?);
+        }
+        let simple = api(
+            &base,
+            &format!("/api/v4/projects?search=registry-{level}&simple=true"),
+            &owner,
+            "GET",
+            None,
+            200,
+        );
+        check_brief(&simple[0]);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables and curl"]
+fn disabled_container_expiration_policy_import_is_read_only() -> std::io::Result<()> {
+    let root = tempfile::tempdir()?;
     let postgres = Postgres::start(root.path());
     let credential = |user: &str| {
         let token =
@@ -629,18 +733,14 @@ fn disabled_container_expiration_policy_import_is_read_only() {
 
     export(42, &policy);
     details(42, &policy);
-    assert!(
-        api(&private_path, &["--header", &owner], 200)
-            .get("container_expiration_policy")
-            .is_none()
-    );
+    let default_policy = expected_expiration_policy(&private)?;
+    let current = || api(&private_path, &["--header", &owner], 200);
+    assert_eq!(private["container_expiration_policy"], default_policy);
+    assert_eq!(current()["container_expiration_policy"], default_policy);
     check_import("private-demo", &["--dry-run"], "retained_disabled");
-    assert!(
-        api(&private_path, &["--header", &owner], 200)
-            .get("container_expiration_policy")
-            .is_none()
-    );
+    assert_eq!(current()["container_expiration_policy"], default_policy);
     check_import("private-demo", &[], "retained_disabled");
+    assert_eq!(current()["container_expiration_policy"], policy);
     check_import("private-demo", &[], "matched");
     check_import("public-demo", &[], "retained_disabled");
     assert_eq!(
@@ -706,8 +806,6 @@ fn disabled_container_expiration_policy_import_is_read_only() {
     export(43, &policy);
     details(42, &policy);
     assert!(!import("private-demo", &[]).status.success());
-    assert_eq!(
-        api(&private_path, &["--header", &owner], 200)["container_expiration_policy"],
-        policy
-    );
+    assert_eq!(current()["container_expiration_policy"], policy);
+    Ok(())
 }

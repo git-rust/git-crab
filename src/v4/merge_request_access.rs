@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     App,
-    access::{WebError, WebResult, internal, missing},
+    access::{Permission, WebError, WebResult, internal, missing},
 };
 use axum::{
     extract::{Request, State},
@@ -35,14 +35,6 @@ pub(super) fn setting(
             Level::Disabled
         }
     }))
-}
-
-pub(super) fn permits(setting: Level, level: Option<i32>) -> bool {
-    match setting {
-        Level::Enabled => true,
-        Level::Private => level.is_some_and(|level| level >= 20),
-        Level::Disabled => false,
-    }
 }
 
 // Callers establish project visibility separately. Unknown settings retain the
@@ -119,7 +111,7 @@ async fn http_access(app: &App, path: &str, headers: &HeaderMap) -> WebResult<()
         Err(WebError(StatusCode::NOT_FOUND, _)) => return Ok(()),
         Err(error) => return Err(error),
     };
-    if !permits(setting, project.direct_level.max(project.group_level)) {
+    if !setting.feature_available(&project, Permission::Read) {
         return Err(issues::forbidden());
     }
     Ok(())

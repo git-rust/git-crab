@@ -91,6 +91,83 @@ fn group_member_user_ids_filter_before_pagination() {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables and curl"]
+fn group_members_show_two_factor_status_to_owners_and_admins() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let db = Postgres::start(root.path());
+    let (_app, base) = serve(db.forge(), root.path());
+    let accounts = ["owner", "developer", "maintainer"]
+        .map(|name| GitAccount::create(&db, root.path(), &base, name));
+    let [owner, developer, maintainer] = accounts.each_ref().map(|user| Api::new(&base, user));
+    let group = owner.post(
+        "/api/v4/groups",
+        json!({"name":"Team","path":"team","visibility":"private"}),
+    );
+    let members = format!("/api/v4/groups/{}/members", group["id"]);
+    let [owner_id, developer_id, maintainer_id] =
+        [owner, developer, maintainer].map(|actor| actor.get("/api/v4/user")["id"].clone());
+    for (id, level) in [(&developer_id, 30), (&maintainer_id, 40)] {
+        let grant = owner.post(&members, json!({"user_id":id,"access_level":level}));
+        assert_eq!(grant.get("two_factor_enabled"), Some(&json!(false)));
+    }
+    let sql = |statement: &str| {
+        checked(Command::new("psql").args([
+            "-XAtqw",
+            "-v",
+            "ON_ERROR_STOP=1",
+            db.dsn.as_str(),
+            "-c",
+            statement,
+        ]));
+    };
+    sql("INSERT INTO account_totp(id,secret,last_counter)
+         SELECT api_id,decode(repeat('00',48),'hex'),CASE WHEN username='developer' THEN 0 END
+         FROM accounts WHERE username IN ('developer','maintainer')");
+    let check = |viewer: Api<'_>, visible: bool| -> anyhow::Result<()> {
+        for path in [&members, &format!("{members}/all")] {
+            let rows: Vec<Value> = serde_json::from_value(viewer.get(path))?;
+            assert_eq!(rows.len(), 3);
+            for (id, enabled) in [
+                (&owner_id, false),
+                (&developer_id, true),
+                (&maintainer_id, false),
+            ] {
+                let member = rows
+                    .iter()
+                    .find(|row| row.get("id") == Some(id))
+                    .ok_or_else(|| anyhow::anyhow!("missing group member"))?;
+                assert_eq!(
+                    member.get("two_factor_enabled"),
+                    visible.then_some(json!(enabled)).as_ref()
+                );
+            }
+            let detail = viewer.get(&format!("{path}/{developer_id}"));
+            assert_eq!(detail["id"], developer_id);
+            assert_eq!(
+                detail.get("two_factor_enabled"),
+                visible.then_some(json!(true)).as_ref()
+            );
+        }
+        Ok(())
+    };
+    check(owner, true)?;
+    check(developer, false)?;
+    check(maintainer, false)?;
+    sql("UPDATE accounts SET instance_admin=true WHERE username='maintainer'");
+    check(maintainer, true)?;
+
+    let promoted = owner.put(
+        &format!("{members}/{developer_id}"),
+        json!({"access_level":50}),
+    );
+    assert_eq!(promoted["two_factor_enabled"], true);
+    let demoted = owner.put(&format!("{members}/{owner_id}"), json!({"access_level":40}));
+    assert_eq!(demoted["access_level"], 40);
+    assert!(demoted.get("two_factor_enabled").is_none());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables and curl"]
 fn group_members_expose_only_the_selected_public_email() {
     let root = tempfile::tempdir().unwrap();
     let db = Postgres::start(root.path());
