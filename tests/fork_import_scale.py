@@ -16,7 +16,7 @@ def exercise(root,count):
         smoke.run(smoke.BINARY,"create-user","owner",env=env)
         def sql(statement):
             return smoke.run("psql","-XAtq","-v","ON_ERROR_STOP=1",db,"-c",statement,env=env).stdout.decode().strip()
-        sql(f"INSERT INTO projects(id,owner,name,ready) SELECT gen_random_uuid(),'owner','p'||i,true FROM generate_series(1,{count}) i; ANALYZE projects;")
+        sql(f"INSERT INTO projects(storage_id,owner,path,ready) SELECT gen_random_uuid(),'owner','p'||i,true FROM generate_series(1,{count}) i; ANALYZE projects;")
         mapping,source=root/"projects.tsv",root/"graph.ndjson"
         mapping.write_text("".join(f"{i}\towner/p{i}\n" for i in range(1,count+1)))
         edge=lambda child,parent:json.dumps({"id":child,"forked_from_project":{"id":parent}})+"\n"
@@ -34,8 +34,8 @@ def exercise(root,count):
         source.write_text(edge(1,count))
         assert load(check=False).returncode
         assert int(sql("SELECT count(*) FROM gitlab_fork_imports"))==count-1
-        assert sql("SELECT count(*) FROM project_forks f JOIN projects c ON c.id=f.project_id JOIN projects p ON p.id=f.parent_id "
-                   "WHERE substring(c.name FROM 2)::int = 1+substring(p.name FROM 2)::int")==str(count-1)
+        assert sql("SELECT count(*) FROM project_forks f JOIN projects c ON c.storage_id=f.project_id JOIN projects p ON p.storage_id=f.parent_id "
+                   "WHERE substring(c.path FROM 2)::int = 1+substring(p.path FROM 2)::int")==str(count-1)
         print(f"PASS: {count} synthetic projects, all fork edges and receipts verified, long cycle rejected, seconds {durations}")
 
 

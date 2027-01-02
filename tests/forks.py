@@ -64,7 +64,7 @@ def exercise(root):
                 return smoke.api(base,project_path+"/fork",auth[user],"POST",data)
             def bare_for(owner_slug, name):
                 ident = smoke.run("psql","-XAtq",db,"-c",
-                                  f"SELECT id FROM projects WHERE owner='{owner_slug}' AND name='{name}'",env=env).stdout.decode().strip()
+                                  f"SELECT storage_id FROM projects WHERE owner='{owner_slug}' AND path='{name}'",env=env).stdout.decode().strip()
                 return live/"repos"/(ident+".git")
             original = bare_for("owner","code")
             # Simulate a server-owned review ref whose commit is unreachable from branches and tags.

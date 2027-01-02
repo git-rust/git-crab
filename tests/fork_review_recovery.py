@@ -90,9 +90,16 @@ exec {q(shutil.which("git"))} "$@"
             assert recorded==head and iid=="1"
             park=live/"repos/.forge-fork-staging"/("pending-review-"+pending)
             assert park.is_dir()
-            target_id=sql(f"SELECT id FROM projects WHERE api_id={target.id}")
+            target_id=sql(f"SELECT storage_id FROM projects WHERE id={target.id}")
             assert not smoke.git(env,"--git-dir",live/"repos"/(target_id+".git"),"for-each-ref","refs/forge/proposals").stdout
             git("push","origin",":proposal")
+            # Finish the deletion while the proposal is still pending, before startup publishes it.
+            fork_id=sql(f"SELECT storage_id FROM projects WHERE id={fork.id}")
+            receipts=live/"repos"/(fork_id+".git")/"forge-pending-pushes"
+            until(lambda: not any(p.is_file() for p in receipts.glob("*")), "deletion receipt not processed")
+            assert park.is_dir() and sql("""SELECT s.initial_sha FROM review_sources s
+                JOIN push_events p ON p.project_id=s.source_project_id
+                WHERE p.branch='proposal' AND p.old_oid=s.initial_sha AND p.new_oid IS NULL AND NOT p.tag""")==head
         smoke.run(smoke.BINARY,"backup","--repos",live/"repos","--destination",root/"backup",env=env)
         report=json.loads(smoke.run(smoke.BINARY,"verify-backup","--source",root/"backup","--git-fsck",env=env).stdout)
         assert report["version"]==2 and report["pending_reviews"]==1 and report["git_fsck"]
@@ -102,7 +109,9 @@ exec {q(shutil.which("git"))} "$@"
         def check(base):
             owner=gitlab.Gitlab(base,private_token=tokens["owner"])
             mr=owner.projects.get(target.id).mergerequests.get(1)
-            assert mr.sha==head and mr.source_project_id==fork.id and mr.state=="opened"
+            assert mr.sha==head
+            assert mr.source_project_id==fork.id
+            assert mr.state=="opened"
             path=f"/api/v4/projects/{target.id}/merge_requests/1"
             diffs=json.loads(smoke.api(base,path+"/diffs?unidiff=true",auth["owner"])[1])
             assert any(hashlib.sha256(contents).hexdigest() in item["diff"] for item in diffs)
