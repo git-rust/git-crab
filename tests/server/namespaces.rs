@@ -161,6 +161,47 @@ fn private_group_fields_keep_branch_separate_from_membership() -> std::io::Resul
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn group_archive_settings_distinguish_own_and_inherited_flags() -> std::io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let pg = Postgres::start(dir.path());
+    let owner = auth_for(&pg, "owner");
+    let (_app, base) = serve(pg.forge(), dir.path());
+    let parent = group(&base, &owner, "team", None);
+    group(&base, &owner, "labs", Some(parent));
+    let get = |path: &str| api(&base, path, &owner, "GET", None, 200);
+    for archived in [true, false] {
+        let sql = format!(
+            "UPDATE namespace_settings SET archived={archived} WHERE namespace_id={parent}"
+        );
+        let mut psql = std::process::Command::new("psql");
+        psql.args(["-Xq", "-v", "ON_ERROR_STOP=1", pg.dsn.as_str()]);
+        super::checked(psql.args(["-c", &sql]));
+        for (route, path, own) in [
+            ("/dashboard/groups.json", "team", archived),
+            ("/groups/team/-/children.json", "team/labs", false),
+        ] {
+            let rows = get(&format!("{route}?active={}", !archived));
+            assert_eq!(rows[0]["full_path"], path);
+            assert_eq!(rows[0]["archived"], archived);
+            assert_eq!(rows[0]["is_self_archived"], own);
+            assert_eq!(get(&format!("{route}?active={archived}")), json!([]));
+            let query = json!({
+                "query":"query($path: ID!) { group(fullPath: $path) { archived isSelfArchived } }",
+                "variables":{"path":path}
+            });
+            let reply = api(&base, "/api/graphql", &owner, "POST", Some(query), 200);
+            assert!(reply.get("errors").is_none());
+            assert_eq!(
+                reply["data"]["group"],
+                json!({"archived":archived,"isSelfArchived":own})
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn group_default_branch_tracks_namespace_settings_across_restart() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let pg = Postgres::start(dir.path());

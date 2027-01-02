@@ -559,7 +559,7 @@ impl GroupObject {
     }
     async fn is_self_archived(&self, ctx: &Context<'_>) -> Result<bool> {
         let req = ctx.data::<ApiRequest>()?;
-        sqlx::query_scalar("SELECT archived FROM namespaces WHERE id=$1")
+        sqlx::query_scalar("SELECT archived FROM namespace_settings WHERE namespace_id=$1")
             .bind(self.0.id)
             .fetch_one(&req.app.db)
             .await
