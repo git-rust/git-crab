@@ -784,8 +784,7 @@ fn refuses_to_resume_on_unexpected_access_or_a_lost_source_project() {
             (
                 format!(
                     "INSERT INTO project_group_links(project_id,group_id,group_access)
-                     VALUES({},{team},30)",
-                    project(42)
+                     VALUES(42,{team},30)"
                 ),
                 "DELETE FROM project_group_links".to_owned(),
             ),

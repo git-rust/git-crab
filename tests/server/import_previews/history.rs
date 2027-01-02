@@ -520,6 +520,92 @@ async fn project_references_upgrade_preserves_404_rows_and_cascades() -> anyhow:
 
 #[tokio::test]
 #[ignore = "requires local PostgreSQL executables"]
+async fn project_group_links_upgrade_preserves_405_shares_and_access() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let db = Postgres::start(root.path());
+    apply_through(&db, 405).await?;
+    sql(
+        &db,
+        "INSERT INTO accounts(username,token_digest) VALUES
+           ('owner',sha256('owner'::bytea)),('alice',sha256('alice'::bytea)),('bob',sha256('bob'::bytea));
+         ALTER SEQUENCE namespaces_id_seq RESTART WITH 6000000001;
+         INSERT INTO namespaces(kind,path,name) VALUES ('group','red','Red'),('group','blue','Blue');
+         INSERT INTO group_members(namespace_id,username,access_level) VALUES
+           (6000000001,'alice',40),(6000000002,'bob',40);
+         INSERT INTO projects(id,owner,path,ready) VALUES
+           (5000000001,'owner','one',true),(5000000002,'owner','two',true);
+         INSERT INTO project_group_links(project_id,group_id,group_access,expires_at)
+           SELECT storage_id,6000000001,20,DATE '2099-01-02' FROM projects WHERE id=5000000001;
+         INSERT INTO project_group_links(project_id,group_id,group_access)
+           SELECT storage_id,6000000002,30 FROM projects WHERE id=5000000002",
+    );
+    let links = |key: &str| {
+        sql(
+            &db,
+            &format!(
+                "SELECT p.id,p.storage_id,to_jsonb(l)-'project_id' FROM project_group_links l
+                 LEFT JOIN projects p ON p.{key}=l.project_id ORDER BY l.id"
+            ),
+        )
+    };
+    let access = || {
+        sql(
+            &db,
+            "SELECT api_id,actor,role,forge_project_member_expiry(id,actor,true)
+             FROM project_membership WHERE actor IN ('alice','bob') ORDER BY api_id,actor",
+        )
+    };
+    let before = links("storage_id");
+    let grants = access();
+    assert_eq!(
+        grants,
+        "5000000001|alice|reader|2099-01-02\n5000000002|bob|writer|"
+    );
+    for user in ["carol", "dave"] {
+        checked(db.forge().args(["create-user", user]));
+        assert_eq!(
+            sql(
+                &db,
+                "SELECT version FROM _sqlx_migrations WHERE version=406 AND success;
+                 SELECT a.atttypid::regtype,a.attnotnull,p.attname
+                 FROM pg_constraint k
+                 JOIN pg_attribute a ON a.attrelid=k.conrelid AND k.conkey=ARRAY[a.attnum]
+                 JOIN pg_attribute p ON p.attrelid=k.confrelid AND k.confkey=ARRAY[p.attnum]
+                 WHERE k.conrelid='public.project_group_links'::regclass AND a.attname='project_id'
+                   AND k.confrelid='public.projects'::regclass AND k.confdeltype='c' AND k.convalidated",
+            ),
+            "406\nbigint|t|id"
+        );
+        assert_eq!(links("id"), before);
+        assert_eq!(access(), grants);
+    }
+    assert_eq!(
+        sql(
+            &db,
+            "INSERT INTO project_group_links(project_id,group_id,group_access)
+             VALUES(5000000001,6000000001,50) ON CONFLICT(project_id,group_id) DO NOTHING RETURNING id",
+        ),
+        ""
+    );
+    assert_eq!(links("id"), before);
+    sql(
+        &db,
+        "DELETE FROM project_group_links WHERE project_id=5000000001",
+    );
+    assert_eq!(access(), "5000000002|bob|writer|");
+    sql(
+        &db,
+        "INSERT INTO project_group_links(project_id,group_id,group_access) VALUES(5000000001,6000000001,20);
+         DELETE FROM projects WHERE id=5000000002",
+    );
+    assert_eq!(access(), "5000000001|alice|reader|");
+    sql(&db, "DELETE FROM namespaces WHERE id=6000000001");
+    assert!(links("id").is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires local PostgreSQL executables"]
 async fn installs_current_schema_on_an_empty_database() -> anyhow::Result<()> {
     let root = tempfile::tempdir()?;
     let db = Postgres::start(root.path());

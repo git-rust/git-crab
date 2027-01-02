@@ -139,7 +139,7 @@ stop
 phase='offline backup'
 echo "$phase"
 migrations > "$work/before"
-[[ $(head -n 4 "$work/before" | cut -d'|' -f1) == $'401\n402\n403\n404' ]]
+[[ $(head -n 6 "$work/before" | cut -d'|' -f1) == $'401\n402\n403\n404\n405\n406' ]]
 schema=$(sql 'SELECT max(version) FROM _sqlx_migrations')
 begin=$(now)
 docker run --rm "${app[@]}" -v "$lab-backup:/backup" "$candidate" backup --destination /backup/snapshot

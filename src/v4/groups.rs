@@ -656,7 +656,7 @@ async fn embedded_projects(
 ) -> WebResult<Vec<Project>> {
     let filter = if shared {
         format!(
-            "{VISIBLE_PROJECTS} JOIN project_group_links l ON l.project_id=p.id
+            "{VISIBLE_PROJECTS} JOIN project_group_links l ON l.project_id=p.api_id
                  WHERE p.actor=$1 AND l.group_id=$2 AND forge_membership_active(l.expires_at)"
         )
     } else {
@@ -950,7 +950,7 @@ fn project_filter() -> String {
     format!("{VISIBLE_PROJECTS} WHERE p.actor=$1
       AND (($3 AND (n.id=$2 OR ($4 AND $2=ANY(n.traversal_ids))))
            OR ($5 AND EXISTS(SELECT 1 FROM project_group_links l JOIN namespaces g ON g.id=l.group_id
-               WHERE l.project_id=p.id AND (g.id=$2 OR ($4 AND $2=ANY(g.traversal_ids)))
+               WHERE l.project_id=p.api_id AND (g.id=$2 OR ($4 AND $2=ANY(g.traversal_ids)))
                  AND forge_membership_active(l.expires_at) AND NOT forge_group_pending_deletion(g.id))))
       AND (strpos(lower(p.name),lower($6))>0 OR strpos(lower(p.display_name),lower($6))>0)")
 }
