@@ -20,6 +20,9 @@ def check_empty_dashboards(browser, base, env):
         with browser.new_context(locale="en-US") as context:
             page = context.new_page()
             sign_in(page, base, name, set_password(env, name))
+            expect(page.get_by_test_id("flash-container")).to_have_count(1)
+            html = page.request.get(base + "/").text()
+            assert html.count('id="js-global-alerts"') == 1
             if name == "newcomer":
                 expect(page.get_by_test_id("homepage-greeting-header")).to_be_visible()
                 expect(page.get_by_test_id("greeting-message")).to_be_visible()
