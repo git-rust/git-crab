@@ -72,7 +72,7 @@ async fn share(
         "DELETE FROM project_group_links WHERE project_id=$1 AND group_id=$2
                  AND NOT forge_membership_active(expires_at)",
     )
-    .bind(project.id)
+    .bind(project.api_id)
     .bind(group)
     .execute(&mut *tx)
     .await
@@ -81,7 +81,7 @@ async fn share(
         "INSERT INTO project_group_links(project_id,group_id,group_access,expires_at)
          VALUES($1,$2,$3,$4) ON CONFLICT(project_id,group_id) DO NOTHING RETURNING id",
     )
-    .bind(project.id)
+    .bind(project.api_id)
     .bind(group)
     .bind(level)
     .bind(input.expires_at)
@@ -127,7 +127,7 @@ pub(super) async fn change_link(
     ))
     .bind(actor)
     .bind(link)
-    .bind(project.id)
+    .bind(project.api_id)
     .fetch_optional(&mut *conn)
     .await
     .map_err(internal)?
@@ -170,7 +170,7 @@ async fn unshare(
     let project = members::managed_project(&mut tx, &actor, &id).await?;
     let removed =
         sqlx::query("DELETE FROM project_group_links WHERE project_id=$1 AND group_id=$2")
-            .bind(project.id)
+            .bind(project.api_id)
             .bind(group)
             .execute(&mut *tx)
             .await
@@ -189,13 +189,14 @@ pub(super) async fn visible(
     ids: &[Uuid],
 ) -> WebResult<HashMap<Uuid, Value>> {
     let rows: Vec<(Uuid, Value)> = sqlx::query_as(&format!(
-        "SELECT l.project_id, jsonb_agg(jsonb_build_object('group_id',l.group_id,
+        "SELECT p.id, jsonb_agg(jsonb_build_object('group_id',l.group_id,
             'group_name',g.name,'group_full_path',g.full_path,
             'group_access_level',l.group_access,'expires_at',l.expires_at) ORDER BY l.id)
          FROM project_group_links l JOIN namespaces g ON g.id=l.group_id
-         WHERE l.project_id=ANY($2) AND forge_membership_active(l.expires_at)
+         JOIN forge_projects p ON p.api_id=l.project_id
+         WHERE p.id=ANY($2) AND forge_membership_active(l.expires_at)
            AND EXISTS(SELECT 1 {} AND n.id=l.group_id)
-         GROUP BY l.project_id",
+         GROUP BY p.id",
         groups::VISIBLE_GROUPS
     ))
     .bind(viewer)

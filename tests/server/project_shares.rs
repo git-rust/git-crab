@@ -93,6 +93,18 @@ fn sharing_caps_inherited_roles_and_rechecks_the_link_after_restart() {
     let owner = auth_for(&db, "owner");
     let member = auth_for(&db, "member");
     let reader = auth_for(&db, "reader");
+    let sql = |statement: &str| {
+        checked(Command::new("psql").args([
+            "-XqAt",
+            "-v",
+            "ON_ERROR_STOP=1",
+            db.dsn.as_str(),
+            "-c",
+            statement,
+        ]))
+    };
+    sql("SELECT setval(pg_get_serial_sequence('public.projects','id')::regclass,5000000001,false)");
+    let links = || sql("SELECT pg_typeof(project_id),project_id FROM public.project_group_links");
     let (app, base) = serve(db.forge(), root.path());
     let get = |base: &str, user, path: &str, code| api(base, path, user, "GET", None, code);
     let post = |path: &str, value| api(&base, path, &owner, "POST", Some(value), 201);
@@ -141,7 +153,9 @@ fn sharing_caps_inherited_roles_and_rechecks_the_link_after_restart() {
     api(&base, &share, &reader, "POST", Some(input.clone()), 403);
     get(&base, &member, &path, 404);
     let link = post(&share, input.clone());
+    assert_eq!(project["id"], json!(5_000_000_001_i64));
     assert_eq!(link["project_id"], project["id"]);
+    assert_eq!(links(), b"bigint|5000000001\n");
     assert_eq!(link["expires_at"], "2099-02-01");
     api(&base, &share, &owner, "POST", Some(input.clone()), 409);
     assert_eq!(
@@ -160,6 +174,24 @@ fn sharing_caps_inherited_roles_and_rechecks_the_link_after_restart() {
     let granted = get(&base, &owner, &effective, 200);
     assert_eq!(granted["access_level"], 20);
     assert_eq!(granted["expires_at"], "2099-02-01");
+    let other = format!("/api/v4/projects/{}", empty["id"]);
+    post(
+        &format!("{other}/members"),
+        json!({"user_id":id,"access_level":20}),
+    );
+    for scope in [&path, &other] {
+        let issue = post(
+            &format!("{scope}/issues"),
+            json!({"title":"Shared assignment","assignee_ids":[id]}),
+        );
+        assert_eq!(issue["assignees"][0]["id"], id);
+    }
+    let assignments = || {
+        sql(
+            "SELECT p.api_id FROM issue_assignees a JOIN forge_projects p ON p.id=a.project_id
+             WHERE coalesce(a.member_name,a.owner_name)='member' ORDER BY p.api_id",
+        )
+    };
     assert_eq!(get(&base, &member, &branch, 200)["can_push"], false);
     let shared = format!("{tools}/projects/shared");
     assert_eq!(get(&base, &member, &shared, 200)[0]["id"], project["id"]);
@@ -201,7 +233,15 @@ fn sharing_caps_inherited_roles_and_rechecks_the_link_after_restart() {
         200,
     );
     assert_eq!(get(&base, &owner, &effective, 200)["access_level"], 10);
+    let retained = format!("{}\n", empty["id"]);
+    assert_eq!(
+        assignments(),
+        format!("{}\n{retained}", project["id"]).as_bytes()
+    );
     api(&base, &revoke, &owner, "DELETE", None, 204);
+    assert!(links().is_empty());
+    assert_eq!(assignments(), retained.as_bytes());
+    assert_eq!(get(&base, &member, &other, 200)["id"], empty["id"]);
     api(&base, &revoke, &owner, "DELETE", None, 404);
     get(&base, &member, &path, 404);
     assert_eq!(get(&base, &member, &shared, 200), json!([]));
@@ -230,14 +270,7 @@ fn sharing_caps_inherited_roles_and_rechecks_the_link_after_restart() {
         201,
     );
     get(&base, &member, &path, 200);
-    checked(Command::new("psql").args([
-        "-XqAt",
-        "-v",
-        "ON_ERROR_STOP=1",
-        db.dsn.as_str(),
-        "-c",
-        "UPDATE project_group_links SET expires_at=(now() AT TIME ZONE 'UTC')::date",
-    ]));
+    sql("UPDATE project_group_links SET expires_at=(now() AT TIME ZONE 'UTC')::date");
     get(&base, &member, &path, 404);
     get(&base, &owner, &effective, 404);
     assert_eq!(

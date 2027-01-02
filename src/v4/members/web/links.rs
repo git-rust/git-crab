@@ -47,7 +47,7 @@ pub(super) async fn list(
         groups::VISIBLE_GROUPS
     ))
     .bind(actor)
-    .bind(project.id)
+    .bind(project.api_id)
     .bind(&filters.search_groups)
     .bind(i64::from(page - 1) * 20)
     .fetch_all(conn)

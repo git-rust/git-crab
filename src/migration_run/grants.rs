@@ -36,7 +36,7 @@ pub(super) fn source_findings(
 /// Projects shared with a group count as grants, because no importer creates a share.
 const LIVE_DIFFERENCES: &str = "
     WITH target_projects AS (
-        SELECT p.id,'project '||p.api_id AS place,n.personal_owner
+        SELECT p.id,p.api_id,'project '||p.api_id AS place,n.personal_owner
         FROM forge_projects p JOIN namespaces n ON n.id=p.namespace_id WHERE p.api_id=ANY($1)
     ), target_groups AS (
         SELECT g.namespace_id AS id,'group '||g.source_group AS place,
@@ -60,7 +60,7 @@ const LIVE_DIFFERENCES: &str = "
         FROM group_members m JOIN target_groups t ON t.id=m.namespace_id
         UNION ALL
         SELECT t.place,'group '||n.full_path,l.group_access,l.expires_at,NULL::timestamptz
-        FROM project_group_links l JOIN target_projects t ON t.id=l.project_id
+        FROM project_group_links l JOIN target_projects t ON t.api_id=l.project_id
         JOIN namespaces n ON n.id=l.group_id
     )
     SELECT holder||' in '||place
