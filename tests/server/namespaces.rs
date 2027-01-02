@@ -317,6 +317,115 @@ fn group_default_branch_tracks_namespace_settings_across_restart() -> anyhow::Re
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn group_description_tracks_namespace_details_by_id() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let pg = Postgres::start(dir.path());
+    let owner = auth_for(&pg, "owner");
+    let outsider = auth_for(&pg, "outsider");
+    let (app, base) = serve(pg.forge(), dir.path());
+    let control = group(&base, &owner, "control", None);
+    let subject = group(&base, &owner, "subject", Some(control));
+    let path = |id| format!("/api/v4/groups/{id}");
+    let sql = |statement: &str| {
+        let mut psql = std::process::Command::new("psql");
+        psql.args(["-XAtqw", "-v", "ON_ERROR_STOP=1", "-d", pg.dsn.as_str()]);
+        super::checked(psql.args(["-c", statement]))
+    };
+    let check = |base: &str, description: Value| -> anyhow::Result<()> {
+        let stored: Value = serde_json::from_slice(&sql(&format!(
+            "SELECT json_object_agg(namespace_id, description) FROM public.namespace_details
+             WHERE namespace_id IN ({subject},{control})"
+        )))?;
+        for (id, expected) in [(subject, description), (control, json!("unchanged"))] {
+            let group = api(base, &path(id), &owner, "GET", None, 200);
+            assert_eq!(group["id"], id);
+            assert_eq!(group.get("description"), Some(&expected));
+            assert_eq!(stored.get(id.to_string()), Some(&expected));
+        }
+        Ok(())
+    };
+    let put = |base: &str, id, description: &str| {
+        let body = json!({"description":description});
+        let group = api(base, &path(id), &owner, "PUT", Some(body), 200);
+        assert_eq!(group["id"], id);
+        assert_eq!(group["description"], description);
+    };
+    put(&base, control, "unchanged");
+    put(&base, subject, "native");
+    check(&base, json!("native"))?;
+    let ce_time = "2024-01-02 03:04:05+00";
+    let external = || {
+        let updated = sql(&format!(
+            "UPDATE public.namespace_details SET description='external', updated_at='{ce_time}',
+                description_html='<p>external</p>', cached_markdown_version=7,
+                state_metadata=jsonb_build_object('source','ce'),
+                creator_id=(SELECT api_id FROM accounts WHERE username='owner')
+             WHERE namespace_id={subject} RETURNING namespace_id"
+        ));
+        assert_eq!(updated, format!("{subject}\n").as_bytes());
+    };
+    let metadata = || -> serde_json::Result<Value> {
+        serde_json::from_slice(&sql(&format!(
+            "SELECT json_build_array(description_html,cached_markdown_version,state_metadata,
+                creator_id=(SELECT api_id FROM accounts WHERE username='owner'),
+                CASE WHEN updated_at='{ce_time}' THEN 'same'
+                     WHEN updated_at>'{ce_time}' THEN 'later' END)
+             FROM public.namespace_details WHERE namespace_id={subject}"
+        )))
+    };
+    let cached = json!(["<p>external</p>",7,{"source":"ce"},true,"same"]);
+    let cleared = json!([null,null,{"source":"ce"},true,"later"]);
+    external();
+    check(&base, json!("external"))?;
+    assert_eq!(metadata()?, cached);
+    drop(app);
+    let (_app, base) = serve(pg.forge(), dir.path());
+    let denied = json!({"description":"denied"});
+    api(&base, &path(subject), &outsider, "PUT", Some(denied), 404);
+    check(&base, json!("external"))?;
+    let edit = json!({"default_branch":"main"});
+    let group = api(&base, &path(subject), &owner, "PUT", Some(edit), 200);
+    assert_eq!(group["description"], "external");
+    check(&base, json!("external"))?;
+    assert_eq!(metadata()?, cached);
+    for _ in 0..2 {
+        put(&base, subject, "native");
+        check(&base, json!("native"))?;
+        assert_eq!(metadata()?, cleared);
+    }
+    external();
+    assert_eq!(metadata()?, cached);
+    put(&base, subject, "external");
+    check(&base, json!("external"))?;
+    assert_eq!(metadata()?, cached);
+    for (value, expected) in [("NULL", Value::Null), ("''", json!(""))] {
+        sql(&format!(
+            "UPDATE public.namespace_details SET description={value} WHERE namespace_id={subject}"
+        ));
+        check(&base, expected)?;
+    }
+    put(&base, subject, "native");
+    check(&base, json!("native"))?;
+    sql(&format!(
+        "DELETE FROM public.namespace_details WHERE namespace_id={subject}"
+    ));
+    let state = || {
+        sql(&format!(
+            "SELECT n.name,n.description,d.namespace_id IS NULL FROM public.namespaces n
+             LEFT JOIN public.namespace_details d ON d.namespace_id=n.id WHERE n.id={subject}"
+        ))
+    };
+    assert_eq!(state(), b"subject|native|t\n");
+    for description in ["native", "changed"] {
+        let invalid = json!({"name":"must roll back","description":description});
+        api(&base, &path(subject), &owner, "PUT", Some(invalid), 500);
+        assert_eq!(state(), b"subject|native|t\n");
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn group_detail_distinguishes_own_and_inherited_two_factor_requirements() {
     fixture(|base, owner, parent, child| {
         let get = |path: &str| api(base, path, owner, "GET", None, 200);

@@ -992,6 +992,83 @@ async fn group_archive_upgrade_from_410_preserves_settings_and_history() -> anyh
 
 #[tokio::test]
 #[ignore = "requires local PostgreSQL executables"]
+async fn namespace_details_upgrade_from_411_preserves_values_and_history() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let db = Postgres::start(root.path());
+    apply_through(&db, 411).await?;
+    sql(
+        &db,
+        "INSERT INTO accounts(username,token_digest) VALUES('alice',sha256('alice'::bytea));
+         INSERT INTO namespaces(id,kind,path,name,description) OVERRIDING SYSTEM VALUE VALUES
+             (5000000001,'group','plain','Plain',NULL),
+             (5000000002,'group','empty','Empty',''),
+             (5000000003,'group','team','Team','Before upgrade');
+         UPDATE namespaces SET deletion_original_path=path,deletion_original_name=name,
+             deletion_marked_at='2024-01-02 03:04:05.123456+05' WHERE id=5000000002",
+    );
+    let before = sql(
+        &db,
+        "SELECT jsonb_build_array(id,created_at,updated_at,description,deletion_marked_at)
+         FROM namespaces ORDER BY id",
+    );
+    assert_eq!(before.lines().count(), 4);
+    let history = || {
+        sql(
+            &db,
+            "SELECT to_jsonb(m) FROM _sqlx_migrations m WHERE version<=411 ORDER BY version",
+        )
+    };
+    let original = history();
+    assert_eq!(original.lines().count(), 11);
+    for _ in 0..2 {
+        apply_through(&db, 412).await?;
+        assert_eq!(history(), original);
+        assert_eq!(
+            sql(
+                &db,
+                "SELECT jsonb_build_array(namespace_id,created_at,updated_at,description,deletion_scheduled_at)
+                 FROM namespace_details ORDER BY namespace_id",
+            ),
+            before
+        );
+    }
+    let details = || {
+        sql(
+            &db,
+            "SELECT d.description,d.description_html,d.cached_markdown_version,
+                    d.state_metadata=jsonb_build_object('kept',true),d.deletion_scheduled_at IS NOT NULL,
+                    d.deletion_scheduled_at IS NOT DISTINCT FROM n.deletion_marked_at
+             FROM namespace_details d JOIN namespaces n ON n.id=d.namespace_id WHERE n.id=5000000003",
+        )
+    };
+    sql(
+        &db,
+        "UPDATE namespace_details SET description='Edited',description_html='<p>Edited</p>',
+             cached_markdown_version=7,state_metadata=jsonb_build_object('kept',true) WHERE namespace_id=5000000003;
+         UPDATE namespaces SET deletion_original_path=path,deletion_original_name=name,
+             deletion_marked_at=clock_timestamp(),deletion_marked_by='alice' WHERE id=5000000003",
+    );
+    assert_eq!(details(), "Edited|<p>Edited</p>|7|t|t|t");
+    sql(
+        &db,
+        "UPDATE namespaces SET deletion_original_path=NULL,deletion_original_name=NULL,
+             deletion_marked_at=NULL,deletion_marked_by=NULL WHERE id=5000000003",
+    );
+    assert_eq!(details(), "Edited|<p>Edited</p>|7|t|f|t");
+    assert_eq!(
+        sql(
+            &db,
+            "DELETE FROM namespaces WHERE id=5000000003;
+             SELECT count(*),count(*) FILTER (WHERE namespace_id=5000000003) FROM namespace_details;
+             SELECT version FROM _sqlx_migrations WHERE version=412 AND success",
+        ),
+        "3|0\n412"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires local PostgreSQL executables"]
 async fn installs_current_schema_on_an_empty_database() -> anyhow::Result<()> {
     let root = tempfile::tempdir()?;
     let db = Postgres::start(root.path());

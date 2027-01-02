@@ -1,7 +1,8 @@
 -- Scope every candidate, including the counts used by the row expanders, to
 -- the same visible group and project relations used by GitCrab's API.
 WITH visible_groups AS MATERIALIZED (
-    SELECT n.id,n.name,n.path,n.full_path,n.parent_id,n.created_at,n.updated_at,n.description,n.visibility,
+    SELECT n.id,n.name,n.path,n.full_path,n.parent_id,n.created_at,n.updated_at,
+        (SELECT d.description FROM namespace_details d WHERE d.namespace_id=n.id) AS description,n.visibility,
         (SELECT s.archived FROM namespace_settings s WHERE s.namespace_id=n.id) IS NOT FALSE AS is_self_archived,
         forge_group_archived(n.id) AS archived,
         n.deletion_marked_at IS NOT NULL AS is_self_deletion_scheduled,

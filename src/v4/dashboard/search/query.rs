@@ -105,7 +105,8 @@ impl Params {
             Scope::Milestones => MILESTONES,
             Scope::Users => USERS,
             Scope::Groups => {
-                groups=format!("SELECT n.id,n.name,n.full_path AS path,coalesce(n.description,'') AS description,
+                groups=format!("SELECT n.id,n.name,n.full_path AS path,
+                    coalesce((SELECT d.description FROM namespace_details d WHERE d.namespace_id=n.id),'') AS description,
                     (SELECT count(*) FROM visible v WHERE v.namespace_id=n.id) AS projects,
                     (SELECT count(*) FROM group_members m WHERE m.namespace_id=n.id AND forge_membership_active(m.expires_at)) AS members
                     {VISIBLE_GROUPS} AND n.kind='group' AND NOT forge_group_pending_deletion(n.id)
