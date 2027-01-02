@@ -96,7 +96,10 @@ pub(crate) fn routes() -> Router<App> {
         .directive(gl_introduced)
         .finish();
     Router::new()
-        .route("/api/graphql", post(execute))
+        .route(
+            "/api/graphql",
+            post(execute).layer(axum::middleware::from_fn(super::query_token::extract)),
+        )
         .route(
             "/cable",
             axum::routing::get(cable::upgrade).layer(Extension(cable::Updates::default())),
