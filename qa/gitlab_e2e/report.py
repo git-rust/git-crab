@@ -78,15 +78,17 @@ def unique_keys(pairs):
     return result
 
 
-def collect(inputs, cases, selected, targets, seed, browser, retry_failed, problems, expected_run):
+def collect(inputs, cases, shard_by_id, targets, seed, browser, retry_failed, problems, expected_run):
     seen = {}
+    partitions = Counter()
     for path in sorted(inputs.rglob("result-*.json")):
         try:
             if path.is_symlink() or not path.is_file() or path.stat().st_size > 2_000_000:
                 raise ValueError
             shard = json.loads(path.read_bytes(), object_pairs_hook=unique_keys)
             if (not isinstance(shard, dict)
-                    or shard.keys() - {"problems"} != {"target", "seed", "browser", "attempt", "records", "run"}
+                    or shard.keys() - {"problems"} != {"target", "seed", "browser", "shard", "attempt", "records", "run"}
+                    or type(shard["shard"]) is not int or shard["shard"] < 1
                     or not valid_run(shard["run"])
                     or shard["target"] not in targets or type(shard["seed"]) is not int or shard["seed"] != seed
                     or shard["browser"] != browser or type(shard["attempt"]) is not int
@@ -96,7 +98,7 @@ def collect(inputs, cases, selected, targets, seed, browser, retry_failed, probl
             if "problems" in shard:
                 codes = shard["problems"]
                 if (not isinstance(codes, list) or not codes
-                        or any(code not in ("cleanup_failed", "teardown_timeout") for code in codes)
+                        or any(code not in ("cleanup_failed", "teardown_timeout", "rspec_outside_examples") for code in codes)
                         or len(codes) != len(set(codes))):
                     raise ValueError
         except (ValueError, RecursionError, OSError):
@@ -107,23 +109,36 @@ def collect(inputs, cases, selected, targets, seed, browser, retry_failed, probl
         elif shard["run"] != expected_run:
             problems["run_mismatch"] += 1
             continue
+        partition = shard["target"], shard["shard"], shard["attempt"]
+        partitions[partition] += 1
+        if partitions[partition] > 1:
+            problems["duplicate_shard"] += 1
         problems.update(shard.get("problems", []))
         for record in shard["records"]:
             key = record.get("id") if isinstance(record, dict) else None
-            if not isinstance(key, str) or key not in selected:
+            if not isinstance(key, str) or key not in shard_by_id:
                 problems["unexpected_record"] += 1
                 continue
             slot = shard["target"], key, shard["attempt"]
-            if slot in seen:
-                seen[slot] = None
+            duplicate = slot in seen
+            misplaced = shard["shard"] != shard_by_id[key]
+            if duplicate:
                 problems["duplicate_record"] += 1
+            if misplaced:
+                problems["shard_mismatch"] += 1
+            if duplicate or misplaced:
+                seen[slot] = None
                 continue
             try:
                 validate_record(record, cases[key], target=shard["target"])
-                seen[slot] = record
+                seen[slot] = dict(record, shard=shard["shard"])
             except ValueError:
                 seen[slot] = None
                 problems["invalid_record"] += 1
+    for slot in seen:
+        target, key, attempt = slot
+        if partitions[target, shard_by_id[key], attempt] > 1:
+            seen[slot] = None
     return seen, expected_run
 
 
@@ -347,7 +362,8 @@ def junit(data):
 
 
 def report(catalog: list[dict], selected: list[str], targets: list[str], inputs: Path, output: Path, *,
-           seed: int, browser: str, retry_failed: bool = False, expected_run: dict | None = None) -> int:
+           seed: int, browser: str, shard_by_id: dict[str, int],
+           retry_failed: bool = False, expected_run: dict | None = None) -> int:
     """Return 0 for complete success, 1 for real failures, 2 for incomplete or invalid evidence."""
     reference = json.loads(FIXTURE.read_bytes())
     if any(not isinstance(row, dict) or not row.keys() >= set(FIELDS)
@@ -364,12 +380,15 @@ def report(catalog: list[dict], selected: list[str], targets: list[str], inputs:
         return 2
     problems = Counter()
     chosen = set(selected) & cases.keys()
+    if (type(shard_by_id) is not dict or shard_by_id.keys() != chosen
+            or any(type(number) is not int or number < 1 for number in shard_by_id.values())):
+        return 2
     if not chosen or len(chosen) != len(selected):
         problems["invalid_selection"] += 1
     if not targets or len(set(targets)) != len(targets) or not set(targets) <= set(TARGETS):
         problems["invalid_targets"] += 1
         targets = []
-    seen, run = collect(inputs, cases, chosen, targets, seed, browser, retry_failed, problems, expected_run)
+    seen, run = collect(inputs, cases, shard_by_id, targets, seed, browser, retry_failed, problems, expected_run)
     rows = []
     for key, row in cases.items():
         row["selected"] = key in chosen

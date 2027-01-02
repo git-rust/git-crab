@@ -7,17 +7,29 @@ class GitCrabEvents
 
   def initialize(output)
     @output = output
+    @after_count = 0
     @source = File.expand_path('..', Dir.pwd) + '/'
   end
 
   def start(notification)
-    emit('suite', RSpec.configuration.seed, notification.count, !!RSpec.configuration.dry_run?)
+    @expected_count = notification.count
+    emit('suite', RSpec.configuration.seed, @expected_count, !!RSpec.configuration.dry_run?)
   end
 
+  AFTER_HOOKS = { after_suite_hook: 'after_suite', after_context_hook: 'after_context' }.freeze
+
   def message(notification)
-    # RSpec 3.13 invokes this callback inside the suite hook's rescue block.
+    # RSpec 3.13 invokes this callback inside the hook's rescue block.
     error = $!
-    return unless error && RSpec.current_scope == :before_suite_hook
+    return unless error
+
+    stage = AFTER_HOOKS[RSpec.current_scope]
+    if stage && outside_error?(notification)
+      @after_count += 1
+      @after_error = [stage, failure(error)]
+    end
+
+    return unless RSpec.current_scope == :before_suite_hook
     return unless notification.message.to_s.include?('An error occurred in a `before(:suite)` hook.')
 
     @setup_reason = case error.class.name
@@ -57,11 +69,24 @@ class GitCrabEvents
     if summary.example_count.zero? && summary.errors_outside_of_examples_count.positive? &&
         @setup_reason && @setup_reason != 'exception'
       fields << @setup_reason
+    elsif summary.example_count.positive? && summary.example_count == @expected_count &&
+        summary.errors_outside_of_examples_count == 1 && @after_count == 1
+      fields << @after_error
     end
     emit(*fields)
   end
 
   private
+
+  def outside_error?(notification)
+    return false unless notification.is_a?(RSpec::Core::Notifications::MessageNotification)
+
+    # Ordinary reporter messages can also arrive inside a rescue, with identical text.
+    source = RSpec::Core::Reporter.instance_method(:notify_non_example_exception).source_location.first
+    caller_locations(1, 10).any? do |frame|
+      frame.base_label == 'notify_non_example_exception' && frame.path == source
+    end
+  end
 
   def emit(*fields)
     @output.puts JSON.generate(fields)

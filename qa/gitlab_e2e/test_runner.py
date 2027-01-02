@@ -135,12 +135,61 @@ sys.exit(int(os.environ["EXIT"]))
 
     def test_teardown_problems_preserve_finished_results(self):
         events = [["suite", 20261, 2, False], *completed(A), *completed(B, "failed", "assertion")]
-        for trailer, expected in (([["summary", 2, 1, 1]], ["cleanup_failed"]), ([], ["teardown_timeout"])):
-            with self.subTest(expected=expected):
+        outside = "rspec_outside_examples"
+        for trailer, hang, expected, diagnostic in (
+            ([["summary", 2, 1, 1]], False, [outside], ""),
+            ([], True, ["teardown_timeout"], ""),
+            ([["summary", 2, 1, 2]], True, [outside, "teardown_timeout"], ""),
+            ([["summary", 2, 1, 1, ["after_suite", "http_404"]]], False, [outside],
+             "rspec_outside_examples after_suite http_404\n"),
+            ([["summary", 2, 1, 1, ["after_context", "network_error"]]], True, [outside, "teardown_timeout"],
+             "rspec_outside_examples after_context network_error\n"),
+        ):
+            with self.subTest(trailer=trailer), redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()) as err:
                 problems = []
-                rows = self.invoke([A, B], events + trailer, code=1, hang=not trailer, problems=problems)
+                rows = self.invoke([A, B], events + trailer, code=1, hang=hang, problems=problems,
+                                   stdout="secret-body", stderr="secret-message")
+                self.assertEqual(out.getvalue(), "")
+                self.assertEqual(err.getvalue(), diagnostic)
                 self.assertEqual(problems, expected)
                 self.assertEqual([(r["status"], r["reason"]) for r in rows], [("passed", ""), ("failed", "assertion")])
+
+    def test_unconfirmed_hook_diagnostics_are_rejected_without_output(self):
+        pair = ["after_suite", "http_404"]
+        valid = ["summary", 1, 0, 1, pair]
+        for trailer in (
+            [["summary", 1, 0, 1, ["before_suite", "http_404"]]],
+            [["summary", 1, 0, 1, ["after_context", "sentinel-password"]]],
+            [["summary", 1, 0, 1, ["after_context", "authentication_failed"]]],
+            [["summary", 1, 0, 1, [*pair, "private-file"]]],
+            [["summary", 1, 0, 1, ["after_suite"]]],
+            [["summary", 1, 0, 1, ["after_suite", ["http_404"]]]],
+            [["summary", 1, 0, 1, pair, pair]],
+            [["summary", 1, 0, 0, pair]],
+            [["summary", 1, 0, 2, pair]],
+            [["summary", 1, 0, True, pair]],
+            [["summary", 0, 0, 1, pair]],
+            [["summary", 2, 0, 1, pair]],
+            [["summary", 1, 1, 1, pair]],
+            [["start", B, time.time()], valid],
+            [valid, valid],
+        ):
+            with self.subTest(trailer=trailer), redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()) as err:
+                problems = []
+                row, _ = self.invoke([A, B], [["suite", 20261, 1, False], *completed(A), *trailer],
+                                     code=1, problems=problems, stdout="secret-body", stderr="secret-message")
+                self.assertEqual((row["status"], row["reason"]), ("setup_error", "invalid_result"))
+                self.assertEqual(problems, [])
+                self.assertEqual((out.getvalue(), err.getvalue()), ("", ""))
+
+    def test_outside_errors_keep_row_reason_for_incomplete_or_unreported_results(self):
+        for ids, problems in (([A, B], []), ([A], None)):
+            with self.subTest(ids=ids):
+                events = [["suite", 20261, len(ids), False], *completed(A), ["summary", 1, 0, 1]]
+                rows = self.invoke(ids, events, code=1, problems=problems)
+                self.assertFalse(problems)
+                self.assertEqual([(r["status"], r["stage"], r["reason"]) for r in rows],
+                                 [("setup_error", "teardown", "cleanup_failed")] * len(ids))
 
     def test_teardown_timeout_without_separate_reporting_still_fails(self):
         row, = self.invoke([A], [["suite", 20261, 1, False], *completed(A)], hang=True)
@@ -207,6 +256,70 @@ with open(args[args.index("--out") + 1], "w") as out:
         self.assertEqual([json.loads(line) for line in (self.qa / "calls").read_text().splitlines()],
                          [[ids, 20261, URL], [[C], 20261, URL]])
         self.assertEqual(waits.call_args_list[0].args[1], waits.call_args_list[1].args[1])
+
+    def ordinary_timeout(self, ids, events, *, expired=False, problems=None):
+        calls = []
+        now = 0.0
+
+        def wait(process, deadline, trace):
+            nonlocal now
+            args = process.args
+            selected = args[args.index("--") + 1:args.index("--seed")]
+            calls.append((selected, deadline))
+            self.assertEqual(process.wait(timeout=5), 0)
+            if len(calls) == 1:
+                now = deadline if expired else 300.0
+                raise subprocess.TimeoutExpired(args, now)
+            self.assertEqual(len(calls), 2)
+            # The resumed invocation succeeds for exactly the requested examples.
+            results = [["suite", 20261, len(selected), False]]
+            for key in selected:
+                results.extend(completed(key))
+            results.append(["summary", len(selected), 0, 0])
+            trace.seek(0)
+            trace.truncate()
+            trace.writelines(json.dumps(event).encode() + b"\n" for event in results)
+            return 0, None
+
+        clock = SimpleNamespace(monotonic=lambda: now, time=lambda: now)
+        with (patch.object(runner, "time", clock), patch.object(runner, "_wait", wait),
+              patch.object(os, "killpg", side_effect=ProcessLookupError)):
+            rows = self.invoke(ids, events, scenario="Test::Instance::All", profile="ordinary",
+                               timeout=3600, problems=problems)
+        return rows, calls
+
+    def test_ordinary_timeout_resumes_only_missing_ids_after_context_setup_errors(self):
+        ids = [f"./qa/specs/features/api/foo_spec.rb[1:{n}]" for n in range(1, 14)]
+        events = [["suite", 20261, 13, False], *completed(ids[0])]
+        for key in ids[1:3]:
+            events.extend([["excluded", key, 0], ["finish", key, "failed", 0.125, "exception"]])
+        events.append(["start", ids[3], 0])
+        rows, calls = self.ordinary_timeout(ids, events)
+        self.assertEqual(calls, [(ids, 3600), (ids[4:], 3600)])
+        self.assertEqual([row["id"] for row in rows], ids)
+        self.assertEqual([(r["status"], r["started"], r["stage"], r["reason"]) for r in rows], [
+            ("passed", True, "example", ""),
+            ("setup_error", False, "setup", "setup_failed"),
+            ("setup_error", False, "setup", "setup_failed"),
+            ("timeout", True, "runner", "timeout"),
+            *([("passed", True, "example", "")] * 9),
+        ])
+        self.assertEqual(rows[3]["duration"], 300)
+
+    def test_ordinary_timeout_requires_confirmed_selection_and_time_to_resume(self):
+        start = ["start", B, 0]
+        for label, count, events, options in (
+            ("browser", 3, [*completed(A, "failed", "browser_session"), start], {}),
+            ("excluded_browser", 3, [["excluded", A, 0], ["finish", A, "failed", 0.1, "browser_session"], start], {}),
+            ("shard", 3, [start], {"problems": ["rspec_outside_examples"]}),
+            ("selection", 2, [start], {}),
+            ("multiple_active", 3, [["start", A, 0], start], {}),
+            ("summary", 3, [start, ["summary", 0, 0, 1]], {}),
+            ("deadline", 3, [start], {"expired": True}),
+        ):
+            with self.subTest(label=label):
+                _, calls = self.ordinary_timeout([A, B, C], [["suite", 20261, count, False], *events], **options)
+                self.assertEqual(calls, [([A, B, C], 3600)])
 
     def test_fragmented_finish_clears_only_the_example_limit(self):
         now = 0
