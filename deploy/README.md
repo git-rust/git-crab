@@ -1,6 +1,6 @@
 # Deploy GitCrab on a Linux host
 
-Use a dedicated test host and new volumes. A [fresh installation](../docs/operations.md#database-requirements) applies migrations 401–412 to an empty `public` schema in a new database. Use separate repository storage. Keep the old installation and its verified backups intact.
+Use a dedicated test host and new volumes. A [fresh installation](../docs/operations.md#database-requirements) applies migrations 401–413 to an empty `public` schema in a new database. Use separate repository storage. Keep the old installation and its verified backups intact.
 
 Migration 410 creates `pg_trgm` in `public` if absent. For a custom PostgreSQL server, check that `pg_available_extensions` lists `pg_trgm` before installation, upgrade or restore. If the migration role lacks `CREATE` on the database, ask a database administrator to run `CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public;` in the target database first. This command leaves an existing extension in its original schema.
 
@@ -66,7 +66,7 @@ predates 401, use a separate host for the new installation.
 The deployment command uses `-p gitcrab` to reuse `gitcrab_database`,
 `gitcrab_repositories` and the optional `gitcrab_caddy_data` volume.
 
-Schedule an offline maintenance window before applying any of migrations 405–408, 410 or 412.
+Schedule an offline maintenance window before applying any of migrations 405–408, 410 or 412–413.
 Stop traffic, pause all writers and let active transactions finish before the upgrade.
 Keep writes paused until all pending migrations commit.
 
@@ -81,6 +81,9 @@ Reserve disk space for the rewritten tables, rebuilt indexes and WAL.
 Migration 410 takes a `SHARE` lock on `namespaces`, blocking writes until commit.
 Migration 412 backfills `namespace_details` before installing the trigger that copies
 subsequent changes from `namespaces`.
+Migration 413 locks `namespaces` and `projects` against reads and writes until
+commit. It updates every project and creates a namespace and a details row
+for each. Allow space for these rows, the unique index and WAL.
 
 The forced SSH command lives outside the checkout. Install it as root from
 a reviewed checkout on the host before staging the first release or replacing

@@ -131,7 +131,7 @@ pub(super) async fn relocate(
         traversal_ids=t.ancestors||n.traversal_ids[array_position(n.traversal_ids,$1):],
         parent_id=CASE WHEN n.id=$1 THEN $3 ELSE n.parent_id END,
         path=CASE WHEN n.id=$1 THEN $2 ELSE n.path END
-    FROM target t WHERE $1=ANY(n.traversal_ids)")
+    FROM target t WHERE n.kind='group' AND $1=ANY(n.traversal_ids)")
         .bind(id).bind(path).bind(parent).execute(conn).await.map_err(route_error)?;
     Ok(())
 }
@@ -148,7 +148,7 @@ pub(super) async fn edit(tree: &mut Tree, group: &Namespace, input: &EditGroup) 
             "SELECT CASE
                 WHEN EXISTS(SELECT FROM namespaces WHERE id=$2 AND forge_project_visibility_for(full_path,$3)<>$3)
                 THEN 'is not allowed since the parent group has a '||(SELECT visibility FROM namespaces WHERE id=$2)||' visibility.'
-                WHEN EXISTS(SELECT FROM namespaces WHERE parent_id=$1 AND visibility<>$3 AND ($3='private' OR visibility='public'))
+                WHEN EXISTS(SELECT FROM namespaces WHERE kind='group' AND parent_id=$1 AND visibility<>$3 AND ($3='private' OR visibility='public'))
                 THEN 'is not allowed since there are sub-groups with higher visibility.'
                 WHEN EXISTS(SELECT FROM forge_projects WHERE namespace_id=$1 AND visibility<>$3 AND ($3='private' OR visibility='public'))
                 THEN 'is not allowed since this group contains projects with higher visibility.'

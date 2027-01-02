@@ -102,7 +102,7 @@ async fn validate(
             return Err(bad_request("You don't have enough permissions."));
         }
         let (cycle,depth):(bool,i32)=sqlx::query_as("SELECT $1=ANY(traversal_ids), cardinality(traversal_ids)+
-            (SELECT max(cardinality(traversal_ids)-array_position(traversal_ids,$1)+1) FROM namespaces WHERE $1=ANY(traversal_ids))
+            (SELECT max(cardinality(traversal_ids)-array_position(traversal_ids,$1)+1) FROM namespaces WHERE kind='group' AND $1=ANY(traversal_ids))
             FROM namespaces WHERE id=$2")
             .bind(group.id).bind(id).fetch_one(&mut *tree.tx).await.map_err(internal)?;
         if cycle {
@@ -244,7 +244,7 @@ async fn run(app: &App, id: i64) -> WebResult<()> {
         }
         sqlx::query("UPDATE namespaces n SET visibility=forge_project_visibility_for(p.full_path,n.visibility),
             require_two_factor_authentication=n.require_two_factor_authentication AND root.allow_mfa_for_subgroups
-            FROM namespaces p JOIN namespaces root ON root.id=p.traversal_ids[1] WHERE p.id=$2 AND $1=ANY(n.traversal_ids)")
+            FROM namespaces p JOIN namespaces root ON root.id=p.traversal_ids[1] WHERE p.id=$2 AND n.kind='group' AND $1=ANY(n.traversal_ids)")
             .bind(id).bind(destination).execute(&mut *tree.tx).await.map_err(internal)?;
         sqlx::query("UPDATE forge_projects p SET visibility=forge_project_visibility_for(n.full_path,p.visibility)
             FROM namespaces n WHERE n.id=p.namespace_id AND $1=ANY(n.traversal_ids)")

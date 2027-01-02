@@ -82,6 +82,22 @@ fn interrupted_transfer_rolls_back_and_retries_after_restart() {
     assert_eq!(status, 201, "{body}");
     let project: Value = serde_json::from_str(&body).unwrap();
     let project_path = format!("/api/v4/projects/{}", project["id"]);
+    assert!(project["id"].is_i64());
+    let project_namespace = |path: &str| {
+        sql(
+            &postgres,
+            &format!(
+                "SELECT n.id FROM public.projects p
+                 JOIN public.namespaces n ON n.id=p.project_namespace_id
+                 JOIN public.namespaces parent ON parent.id=p.namespace_id AND parent.id=n.parent_id
+                 WHERE p.id={} AND n.id<>parent.id AND n.full_path='{path}/code'
+                   AND parent.full_path='{path}' AND n.traversal_ids=ARRAY[parent.id,n.id]",
+                project["id"]
+            ),
+        )
+    };
+    let namespace_id = project_namespace("owner");
+    assert!(namespace_id.parse::<i64>().is_ok_and(|id| id > 0));
     let url = format!("{base}/owner/code.git");
     let head =
         String::from_utf8(checked(owner.git(root).args(["ls-remote", &url, "HEAD"]))).unwrap();
@@ -156,6 +172,7 @@ fn interrupted_transfer_rolls_back_and_retries_after_restart() {
     assert_eq!(status, 200, "{body}");
     let shown: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(shown["path_with_namespace"], json!("owner/code"));
+    assert_eq!(project_namespace("owner"), namespace_id);
     assert_eq!(
         request(&base, &project_path, &["--header", &reader.private]).0,
         404
@@ -191,6 +208,7 @@ fn interrupted_transfer_rolls_back_and_retries_after_restart() {
     assert_eq!(status, 200, "{body}");
     let shown: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(shown["path_with_namespace"], json!("owner/code"));
+    assert_eq!(project_namespace("owner"), namespace_id);
     let owner_again = GitAccount::with_token(root, &base, "owner", &owner_token);
     let missing = owner_again
         .git(root)
@@ -221,6 +239,7 @@ fn interrupted_transfer_rolls_back_and_retries_after_restart() {
     assert_eq!(status, 200, "{body}");
     let moved: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(moved["path_with_namespace"], json!("dest/code"));
+    assert_eq!(project_namespace("dest"), namespace_id);
     let reader_again = GitAccount::with_token(root, &base, "reader", &reader_token);
     let served = String::from_utf8(checked(reader_again.git(root).args([
         "ls-remote",

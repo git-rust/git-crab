@@ -14,7 +14,7 @@ Migrations 401–403 establish the baseline schema, integrity constraints and in
 
 [Migration 410](../migrations/0410_namespace_settings.sql) requires `pg_trgm` in `public` for the index on `compliance_management_frameworks`. It blocks writes to `namespaces` while copying settings into `namespace_settings`. Each namespace needs both `created_at` and `updated_at`. An unknown `jobs_to_be_done` value stops the migration.
 
-Synchronization runs only from `namespaces` to `namespace_settings`. The trigger copies new rows and propagates changes to `archived`, `default_branch_name`, `allow_mfa_for_subgroups`, `setup_for_company` and `jobs_to_be_done`.
+Synchronization runs only from `namespaces` to `namespace_settings`. For users and groups, the trigger copies new rows and propagates changes to `archived`, `default_branch_name`, `allow_mfa_for_subgroups`, `setup_for_company` and `jobs_to_be_done`.
 
 Direct edits to `namespace_settings` leave the corresponding fields in `namespaces` unchanged. The Groups API reads `default_branch_name` from `namespace_settings`. Omitting `default_branch` on update preserves that value. Sending `null` clears it.
 
@@ -22,11 +22,15 @@ Direct edits to `namespace_settings` leave the corresponding fields in `namespac
 
 [Migration 412](../migrations/0412_namespace_details.sql) copies timestamps, descriptions and deletion marks from `namespaces` into `namespace_details`. A trigger copies new namespaces and subsequent changes to the description and deletion mark. GitCrab still schedules purges from `namespaces.deletion_marked_at`. Editing `namespace_details.deletion_scheduled_at` alone cannot trigger a purge.
 
-The Groups API and dashboard read group descriptions from `namespace_details`. A group update that changes the stored text clears `description_html` and `cached_markdown_version`. Omitting the description or resubmitting the same text preserves both. Project descriptions remain separate.
+The Groups API and dashboard read group descriptions from `namespace_details`. A group update that changes the stored text clears `description_html` and `cached_markdown_version`. Omitting the description or resubmitting the same text preserves both.
+
+[Migration 413](../migrations/0413_project_namespaces.sql) assigns each project a unique `projects.project_namespace_id`. The parent `projects.namespace_id` identifies the owning user or group. Transfers change the parent and preserve the project namespace ID. Project namespaces have `namespace_details` rows. Only user and group namespaces have `namespace_settings` rows.
+
+Let GitCrab allocate the ID and update the namespace through the project. Supplying an ID on insert or reassigning it fails. Deleting a project namespace directly cascades to the project.
 
 Databases from before migration 401 have no in-place upgrade path. Keep the original release, database, repositories and [verified backups](#backup-and-restore) together. If startup rejects the schema, check `DATABASE_URL` and the selected volumes. Never clear a database or edit `public._sqlx_migrations` to force startup.
 
-On restart, GitCrab checks the applied versions and checksums. A compatible build preserves that history and applies only pending migrations. If any of migrations 405–408, 410 or 412 are pending, [schedule offline maintenance](../deploy/README.md#upgrade-an-existing-host) before restarting.
+On restart, GitCrab checks the applied versions and checksums. A compatible build preserves that history and applies only pending migrations. If any of migrations 405–408, 410 or 412–413 are pending, [schedule offline maintenance](../deploy/README.md#upgrade-an-existing-host) before restarting.
 
 ## Build a local instance
 
@@ -226,7 +230,7 @@ bash qa/test-upgrade.sh
 The test pins PostgreSQL 17 and Distribution by digest. It resolves the candidate to a local image ID before starting any services. Record the printed image IDs, architecture, source revision, schema version and measurements with the release. All data is synthetic. The test publishes random loopback ports and removes its own volumes on exit. Keep shell tracing off to protect temporary credentials.
 
 1. On a fresh candidate installation, create a private project, a branch and tag, a masked CI variable, an LFS object, an upload, a generic package and a completed job with a trace and ZIP. Exercise the Runner HTTP endpoints directly. Push an OCI manifest to a separate filesystem registry.
-2. Stop writers, verify the complete migration sequence for this build (401–412) and save every applied version and checksum. Run an offline backup and verify it with `verify-backup --git-fsck`. Save the registry files and token issuer separately at the same checkpoint.
+2. Stop writers, verify the complete migration sequence for this build (401–413) and save every applied version and checksum. Run an offline backup and verify it with `verify-backup --git-fsck`. Save the registry files and token issuer separately at the same checkpoint.
 3. Restart the same candidate on its original volumes, verify the migration history, permissions and contents and make an authenticated write. The test temporarily records a synthetic future migration **only in the disposable database** and checks that startup fails without changing the history or losing the write.
 4. Restore the candidate from the read-only backup on another Docker network with fresh volumes. Exercise a full temporary filesystem, an interrupted restore after file publication, a missing registry archive and a wrong CI key. Resume the matching restore and verify the original migration history and absence of the later write. Compare refs, the SSH fingerprint, decrypted value, downloaded bytes and access for an owner, a reporter and an outsider. Fetch the OCI manifest by tag and digest and compare the blob before accepting a new authenticated write.
 

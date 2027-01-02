@@ -27,7 +27,7 @@ pub(super) async fn change(
     // External settings writes need not take the namespace tree lock.
     sqlx::query(
         "WITH affected AS (
-            SELECT id FROM namespaces WHERE $1=ANY(traversal_ids)
+            SELECT id FROM namespaces WHERE kind='group' AND $1=ANY(traversal_ids)
             UNION
             SELECT unnest(traversal_ids) FROM namespaces WHERE id=$1
         ), locked AS (
@@ -69,7 +69,7 @@ pub(super) async fn change(
     // CE clears independent descendant archive flags when changing the parent.
     sqlx::query(
         "UPDATE namespaces SET archived=(id=$1 AND $2),updated_at=statement_timestamp()
-         WHERE $1=ANY(traversal_ids) AND archived IS DISTINCT FROM (id=$1 AND $2)",
+         WHERE kind='group' AND $1=ANY(traversal_ids) AND archived IS DISTINCT FROM (id=$1 AND $2)",
     )
     .bind(group.id)
     .bind(archive)
@@ -79,7 +79,7 @@ pub(super) async fn change(
     // The namespace trigger skips flags changed only in namespace_settings.
     sqlx::query(
         "UPDATE namespace_settings s SET archived=n.archived,updated_at=statement_timestamp()
-         FROM namespaces n WHERE s.namespace_id=n.id AND $1=ANY(n.traversal_ids)
+         FROM namespaces n WHERE s.namespace_id=n.id AND n.kind='group' AND $1=ANY(n.traversal_ids)
          AND s.archived IS DISTINCT FROM n.archived",
     )
     .bind(group.id)
