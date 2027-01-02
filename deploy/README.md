@@ -1,6 +1,6 @@
 # Deploy GitCrab on a Linux host
 
-Use a dedicated test host and new volumes. A [fresh installation](../docs/operations.md#database-requirements) applies migrations 401–413 to an empty `public` schema in a new database. Use separate repository storage. Keep the old installation and its verified backups intact.
+Use a dedicated test host and new volumes. A [fresh installation](../docs/operations.md#database-requirements) applies migrations 401–414 to an empty `public` schema in a new database. Use separate repository storage. Keep the old installation and its verified backups intact.
 
 Migration 410 creates `pg_trgm` in `public` if absent. For a custom PostgreSQL server, check that `pg_available_extensions` lists `pg_trgm` before installation, upgrade or restore. If the migration role lacks `CREATE` on the database, ask a database administrator to run `CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public;` in the target database first. This command leaves an existing extension in its original schema.
 
