@@ -254,7 +254,8 @@ const SELECT:&str="SELECT n.id,n.path,n.name,n.full_path,n.kind,n.visibility,for
         AND p.id<>n.id AND p.require_two_factor_authentication) AS require_two_factor_authentication_from_ancestor,
     CASE WHEN n.kind='user' THEN (SELECT u.api_id FROM accounts u WHERE u.username=n.personal_owner) END AS personal_owner_id,
     n.shared_runners_enabled,n.allow_descendants_override_disabled_shared_runners,
-    n.description,(SELECT s.default_branch_name FROM namespace_settings s WHERE s.namespace_id=n.id) AS default_branch_name,
+    (SELECT d.description FROM namespace_details d WHERE d.namespace_id=n.id) AS description,
+    (SELECT s.default_branch_name FROM namespace_settings s WHERE s.namespace_id=n.id) AS default_branch_name,
     n.deletion_marked_at,forge_group_pending_deletion(n.id) AS pending_deletion,
     (n.deletion_marked_at AT TIME ZONE 'UTC')::date+forge_deletion_days() AS permanent_deletion_date,
     (SELECT string_agg(p.name,' / ' ORDER BY k.ordinality) FROM unnest(n.traversal_ids) WITH ORDINALITY k(id,ordinality)
@@ -946,7 +947,7 @@ async fn edit(
         .bind(input.levels.subgroup_creation_level)
         .bind(input.require_two_factor_authentication)
         .bind(input.two_factor_grace_period)
-        .bind(input.description)
+        .bind(input.description.as_deref())
         .bind(input.visibility)
         .bind(input.lfs_enabled)
         .bind(input.request_access_enabled)
@@ -955,6 +956,28 @@ async fn edit(
         .execute(&mut *tx)
         .await
         .map_err(internal)?;
+    if let Some(description) = input.description.as_deref() {
+        let changed: bool = sqlx::query_scalar(
+            "SELECT description IS DISTINCT FROM $2 FROM namespace_details
+             WHERE namespace_id=$1 FOR UPDATE",
+        )
+        .bind(group.id)
+        .bind(description)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(internal)?;
+        if changed {
+            sqlx::query(
+                "UPDATE namespace_details SET description=$2,description_html=NULL,
+                 cached_markdown_version=NULL,updated_at=statement_timestamp() WHERE namespace_id=$1",
+            )
+            .bind(group.id)
+            .bind(description)
+            .execute(&mut *tx)
+            .await
+            .map_err(internal)?;
+        }
+    }
     if input.default_branch.is_some() {
         // The namespace trigger skips unchanged values, even after a direct CE edit.
         let current: Option<String> = sqlx::query_scalar(

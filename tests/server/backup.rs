@@ -372,7 +372,7 @@ fn restores_a_published_backup_to_a_fresh_database_and_repository_store() {
     let api = Api::new(&again, &replacement);
     let parent = api.post(
         "/api/v4/groups",
-        json!({"name":"Recovery root","path":"recovery-root"}),
+        json!({"name":"Recovery root","path":"recovery-root","description":"Recovery notes"}),
     );
     api.post(
         "/api/v4/groups",
@@ -406,7 +406,9 @@ fn restores_a_published_backup_to_a_fresh_database_and_repository_store() {
     )
     UPDATE namespace_settings s SET archived=true,default_branch_name='stable',
         default_compliance_framework_id=f.id
-    FROM framework f WHERE s.namespace_id=f.namespace_id");
+    FROM framework f WHERE s.namespace_id=f.namespace_id;
+    UPDATE namespace_details d SET state_metadata=jsonb_build_object('recovery',true)
+    FROM namespaces n WHERE n.id=d.namespace_id AND n.full_path='recovery-root'");
     let check_settings = |db: &Postgres| {
         assert_eq!(
             sql(db, "SELECT s.default_branch_name,f.name,s.archived,c.archived,forge_group_archived(n.id),
@@ -417,6 +419,12 @@ fn restores_a_published_backup_to_a_fresh_database_and_repository_store() {
                 AND f.namespace_id=s.namespace_id
              WHERE n.full_path='recovery-root/child'"),
             b"stable|Release|t|f|t|t\n"
+        );
+        assert_eq!(
+            sql(db, "SELECT d.namespace_id,d.description,d.state_metadata=jsonb_build_object('recovery',true)
+             FROM namespace_details d JOIN namespaces n ON n.id=d.namespace_id
+             WHERE n.full_path='recovery-root'"),
+            format!("{}|Recovery notes|t\n", parent["id"]).as_bytes()
         );
     };
     check_settings(&postgres);
