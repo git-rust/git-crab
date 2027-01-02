@@ -71,7 +71,7 @@ mime_guess = { version = "2", default-features = false }
 regex = "1"
 roxmltree = { version = "0.21.2", default-features = false, features = ["std"] }
 rustix = { version = "1", default-features = false, features = ["std", "fs"] }
-russh = { version = "0.65.4", default-features = false, features = ["ring","rsa"] }
+russh = { version = "0.67.1", default-features = false, features = ["ring","rsa"] }
 rand = "0.10"
 ring = "0.17"
 tar = { version = "0.4", default-features = false }
