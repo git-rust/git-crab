@@ -1080,7 +1080,7 @@ These commands supply no live access evidence.
 
 ## Rehearse cutover and rollback
 
-1. **Verify the restored target.** Run `verify-backup --git-fsck` and restore into a fresh PostgreSQL database and repository directory. Recheck IDs, paths, redirects, permissions, revoked credentials, Git refs, files and registry digests. Account for every skipped object. Stop if any mandatory item is missing.
+1. **Verify the restored target.** Run `verify-backup --git-fsck` and [restore with the release that created the snapshot](operations.md#backup-and-restore) into a fresh PostgreSQL database and repository directory. Recheck IDs, paths, redirects, permissions, revoked credentials, Git refs, files and registry digests. Account for every skipped object. Stop if any mandatory item is missing.
 2. **Freeze source writes.** Stop new writes over the UI, REST, GraphQL, Git HTTP and SSH, LFS, registries and packages. Pause Runner pickup, mail, schedules, webhooks and background writers. Drain or account for every request and job. Verify denials and stable final identifiers and checksums on two reads. Keep the final database snapshot, storage and decryption material together. Prevent concurrent writers.
 3. **Switch the test address with writes closed.** Check DNS, TLS, SSH host identity, clone URLs, OAuth callbacks and Registry origin. Isolate the old services and storage. Repeat the [browser and API checks](../tests/compat/README.md), Git reads, authorized file downloads and denied operations. Open controlled test writes on GitCrab only after these pass.
 4. **Roll back before any target write.** Block GitCrab access and prove it committed no writes. Reconcile IDs, refs and pending work before reopening CE. Test client reads and writes on CE.

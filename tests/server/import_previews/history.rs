@@ -134,6 +134,54 @@ async fn rejects_a_gap_and_checks_later_migrations_before_applying_anything() ->
     refuses_without_changes(&db, &MigrateError::Dirty(403).to_string())
 }
 
+fn rejects_project_view(change: impl FnOnce(&Postgres, &str) -> String) -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let db = Postgres::start(root.path());
+    checked(db.forge().args(["create-user", "owner"]));
+    let original = sql(
+        &db,
+        "SELECT pg_get_viewdef('public.forge_projects'::regclass, true)",
+    );
+    let changed = change(&db, original.trim_end_matches(';'));
+    sql(
+        &db,
+        &format!(
+            "CREATE OR REPLACE VIEW public.forge_projects WITH (security_invoker=true) AS {changed}"
+        ),
+    );
+    let reason = "incompatible schema: GitCrab project identity mapping is missing or invalid";
+    refuses_without_changes(&db, reason)?;
+    let before = database(&db);
+    let commands = super::read_only_commands(root.path());
+    rejected(&db.forge().args(&commands[0]).output()?, reason);
+    assert!(database(&db) == before, "preview changed the target");
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables"]
+fn rejects_swapped_project_columns_on_an_empty_table() -> anyhow::Result<()> {
+    rejects_project_view(|db, definition| {
+        assert_eq!(sql(db, "SELECT count(*) FROM public.projects"), "0");
+        definition
+            .replace("path AS name", "name AS name")
+            .replace("name AS display_name", "path AS display_name")
+    })
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables"]
+fn rejects_project_view_hiding_rows() -> anyhow::Result<()> {
+    rejects_project_view(|db, definition| {
+        sql(
+            db,
+            "INSERT INTO public.projects(storage_id,owner,path,ready)
+                 VALUES(gen_random_uuid(),'owner','demo',true)",
+        );
+        format!("{definition} WHERE false")
+    })
+}
+
 #[tokio::test]
 #[ignore = "requires local PostgreSQL executables"]
 async fn project_storage_and_issue_authors_keep_numeric_ids_on_reopen() -> anyhow::Result<()> {

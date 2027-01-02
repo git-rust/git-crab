@@ -153,7 +153,7 @@ fn incompatible_project_schema_is_untouched() {
          INSERT INTO projects VALUES (42)",
     );
     let before = database(&db);
-    let reason = "incompatible schema: projects.id is bigint, GitCrab requires UUID";
+    let reason = "incompatible schema: projects.id is bigint, GitCrab requires UUID storage_id and a verified migration history";
     for _ in 0..2 {
         let mut server = TestProcess::start(
             db.forge()

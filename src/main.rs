@@ -309,11 +309,11 @@ impl Command {
             Self::ImportReleases(options) => unless(options.read_only()),
             Self::ImportMergeRequests(options) => unless(options.read_only()),
             Self::ImportCiHistory(options) => unless(options.preflight),
-            Self::AuditProjectExport(_) | Self::CheckLfs { .. } | Self::Cutover(_) => {
-                RequireCurrent
-            }
+            Self::AuditProjectExport(_)
+            | Self::CheckLfs { .. }
+            | Self::Cutover(_)
+            | Self::Backup { .. } => RequireCurrent,
             Self::WorkerStatus
-            | Self::Backup { .. }
             | Self::Restore { .. }
             | Self::VerifyBackup { .. }
             | Self::VerifyCeAssets { .. }
