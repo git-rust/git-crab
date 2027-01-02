@@ -36,7 +36,7 @@ async-stream = "0.3"
 axum = { version = "0.8", features = ["multipart", "ws"] }
 base64 = "0.22"
 clap = { version = "4", features = ["derive", "env"] }
-fancy-regex = { version = "0.21", default-features = false, features = ["std", "unicode", "perf"] }
+fancy-regex = { version = "0.22", default-features = false, features = ["std", "unicode", "perf"] }
 futures-util = "0.3"
 globset = "0.4"
 indexmap = { version = "2", features = ["serde"] }
