@@ -22,6 +22,15 @@ pub(crate) async fn purge_projects(conn: &mut PgConnection, projects: &[Uuid]) -
     .execute(&mut *conn)
     .await
     .map_err(internal)?;
+    // The source FK can fire before the target's MR cascade removes the link.
+    sqlx::query(
+        "DELETE FROM review_sources s USING reviews r
+        WHERE r.id=s.review_id AND s.source_project_id=ANY($1) AND r.project_id=ANY($1)",
+    )
+    .bind(projects)
+    .execute(&mut *conn)
+    .await
+    .map_err(internal)?;
     // Keep an MR in a surviving upstream project detached. Dropping its source
     // record would silently reattach the MR to a branch in the upstream repo.
     sqlx::query(
