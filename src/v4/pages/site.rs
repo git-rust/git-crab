@@ -53,7 +53,7 @@ async fn resolve(
         "SELECT {} FROM forge_projects p
         WHERE p.ready AND p.deletion_marked_at IS NULL AND p.pages_access_level<>'disabled'
         AND (split_part(p.owner,'/',1)=$1 OR p.pages_suffix=$2)
-        AND EXISTS(SELECT FROM pages_deployments d WHERE d.project_id=p.id AND d.status='active')
+        AND EXISTS(SELECT FROM pages_deployments d WHERE d.project_id=p.api_id AND d.status='active')
         ORDER BY p.pages_suffix=$2 DESC NULLS LAST,length(owner||'/'||name) DESC FOR SHARE",
         Site::COLUMNS
     ))
@@ -295,9 +295,17 @@ async fn content(app: App, uri: axum::http::Uri, headers: HeaderMap) -> WebResul
         format!("{file}/index.html"),
         "404.html".to_owned(),
     ];
-    let record:Option<(String,Vec<u8>,i32)>=sqlx::query_as("SELECT f.path,f.data,array_position($2::text[],f.path)
-        FROM pages_files f JOIN pages_deployments d ON d.id=f.deployment_id WHERE d.project_id=$1 AND d.status='active'
-        AND f.path=ANY($2) ORDER BY 3 LIMIT 1").bind(site.id).bind(&paths[..]).fetch_optional(&mut *tx).await.map_err(internal)?;
+    let record: Option<(String, Vec<u8>, i32)> = sqlx::query_as(
+        "SELECT f.path,f.data,array_position($2::text[],f.path)
+        FROM pages_files f JOIN pages_deployments d ON d.id=f.deployment_id
+        JOIN forge_projects p ON p.api_id=d.project_id WHERE p.id=$1 AND d.status='active'
+        AND f.path=ANY($2) ORDER BY 3 LIMIT 1",
+    )
+    .bind(site.id)
+    .bind(&paths[..])
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(internal)?;
     let (file, data, rank) = record.ok_or_else(missing)?;
     if tail.is_empty() || rank == 3 {
         let mut canonical = url.clone();

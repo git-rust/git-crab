@@ -233,7 +233,7 @@ impl Authorized<'_> {
         let url = self.site.url(self.cfg)?;
         let url = url.as_str().trim_end_matches('/');
         let deployments:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('created_at',created_at,'url',$2::text,'path_prefix',NULL,'root_directory',root_directory) FROM pages_deployments WHERE project_id=$1 AND status='active'")
-            .bind(self.site.id).bind(url).fetch_all(&mut *self.tx).await.map_err(internal)?;
+            .bind(self.project.api_id).bind(url).fetch_all(&mut *self.tx).await.map_err(internal)?;
         self.tx.commit().await.map_err(internal)?;
         Ok(Json(
             json!({"url":url,"is_unique_domain_enabled":self.site.pages_unique_domain_enabled,"force_https":self.cfg.https && self.site.pages_https_only,"pages_primary_domain":null,"deployments":deployments}),
@@ -255,7 +255,7 @@ impl Authorized<'_> {
     }
     async fn unpublish(&mut self) -> WebResult<()> {
         sqlx::query("DELETE FROM pages_deployments WHERE project_id=$1")
-            .bind(self.site.id)
+            .bind(self.project.api_id)
             .execute(&mut *self.tx)
             .await
             .map_err(internal)?;

@@ -348,16 +348,21 @@ async fn write_scope(
             .map_err(internal)?
             .ok_or_else(missing)?;
     }
-    let (table, key) = match kind {
-        Kind::Issue | Kind::IssueNote => ("issues", "iid"),
-        Kind::MergeRequest | Kind::ReviewNote => ("reviews", "iid"),
-        Kind::Snippet | Kind::SnippetNote => ("snippets", "id"),
-    };
     // Serialize the per-user and distinct-name limits with reactions on this target.
-    sqlx::query(&format!(
-        "SELECT FROM {table} WHERE project_id=$1 AND {key}=$2 FOR UPDATE"
-    ))
-    .bind(ctx.project.id)
+    match kind {
+        Kind::Issue | Kind::IssueNote => {
+            sqlx::query("SELECT FROM issues WHERE project_id=$1 AND iid=$2 FOR UPDATE")
+                .bind(ctx.project.id)
+        }
+        Kind::MergeRequest | Kind::ReviewNote => {
+            sqlx::query("SELECT FROM reviews WHERE project_id=$1 AND iid=$2 FOR UPDATE")
+                .bind(ctx.project.id)
+        }
+        Kind::Snippet | Kind::SnippetNote => {
+            sqlx::query("SELECT FROM snippets WHERE project_id=$1 AND id=$2 FOR UPDATE")
+                .bind(ctx.project.api_id)
+        }
+    }
     .bind(path.iid)
     .fetch_optional(&mut *tx)
     .await

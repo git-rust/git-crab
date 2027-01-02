@@ -55,9 +55,10 @@ pub(crate) async fn show(
             AND (status='active' OR (status='stopped' AND delete_at>now()))),
           EXISTS(SELECT FROM pages_deployments WHERE project_id=$1 AND status='pending')
           OR EXISTS(SELECT FROM ci_jobs j JOIN ci_pipelines p ON p.id=j.pipeline_id
-            WHERE p.project_id=$1 AND j.pages_publish IS NOT NULL
+            WHERE p.project_id=$2 AND j.pages_publish IS NOT NULL
               AND j.status IN ('created','pending','running'))",
     )
+    .bind(auth.project.api_id)
     .bind(auth.site.id)
     .fetch_one(&mut *auth.tx)
     .await
@@ -207,7 +208,7 @@ impl Authorized<'_> {
             AND (status='active' OR (status='stopped' AND delete_at>now())) FOR UPDATE",
         )
         .bind(deployment)
-        .bind(self.site.id)
+        .bind(self.project.api_id)
         .fetch_optional(&mut *self.tx)
         .await
         .map_err(internal)?

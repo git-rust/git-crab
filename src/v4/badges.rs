@@ -222,9 +222,12 @@ async fn list(
     let (source, mut tx) = authorize(&app, &headers, kind, &id, Access::Read).await?;
     // Only lists include inherited group badges. Individual operations always
     // require the owning group or project, even for a maintainer of both.
-    let scope="FROM badges WHERE (project_id=$1 OR group_id=$2 OR group_id IN (
-        SELECT unnest(n.traversal_ids) FROM forge_projects p JOIN namespaces n ON n.id=p.namespace_id WHERE p.id=$1
-    )) AND ($3::text IS NULL OR name=$3)";
+    let scope =
+        "FROM badges WHERE (project_id=(SELECT p.api_id FROM forge_projects p WHERE p.id=$1)
+        OR ($1 IS NULL AND group_id=$2) OR group_id IN (
+            SELECT unnest(n.traversal_ids) FROM forge_projects p
+            JOIN namespaces n ON n.id=p.namespace_id WHERE p.id=$1
+        )) AND ($3::text IS NULL OR name=$3)";
     let total: i64 = sqlx::query_scalar(&format!("SELECT count(*) {scope}"))
         .bind(source.project)
         .bind(source.group)
@@ -266,6 +269,9 @@ async fn preview(
     result(&app, source, badge).await
 }
 
+const OWNER: &str = "id=$1 AND (project_id=(SELECT p.api_id FROM forge_projects p WHERE p.id=$2)
+    OR ($2 IS NULL AND group_id=$3))";
+
 async fn detail(
     State(app): State<App>,
     Extension(kind): Extension<Kind>,
@@ -273,7 +279,7 @@ async fn detail(
     headers: HeaderMap,
 ) -> WebResult<Json<Value>> {
     let (source, mut tx) = authorize(&app, &headers, kind, &id, Access::Read).await?;
-    let row = sqlx::query_as("SELECT * FROM badges WHERE id=$1 AND (project_id=$2 OR group_id=$3)")
+    let row = sqlx::query_as(&format!("SELECT * FROM badges WHERE {OWNER}"))
         .bind(badge)
         .bind(source.project)
         .bind(source.group)
@@ -294,9 +300,21 @@ async fn create(
 ) -> WebResult<(StatusCode, Json<Value>)> {
     let (source, mut tx) = authorize(&app, &headers, kind, &id, Access::Write).await?;
     let mut row = fields.new_badge(source.group)?;
-    row.id=sqlx::query_scalar("INSERT INTO badges(project_id,group_id,name,link_url,image_url) VALUES($1,$2,$3,$4,$5) RETURNING id")
-        .bind(source.project).bind(source.group).bind(&row.name).bind(&row.link_url).bind(&row.image_url)
-        .fetch_one(&mut *tx).await.map_err(internal)?;
+    row.id = sqlx::query_scalar(
+        "INSERT INTO badges(project_id,group_id,name,link_url,image_url)
+         SELECT p.api_id,$2,$3,$4,$5 FROM (VALUES ($1::uuid)) target(id)
+         LEFT JOIN forge_projects p ON p.id=target.id
+         WHERE target.id IS NULL OR p.id IS NOT NULL RETURNING id",
+    )
+    .bind(source.project)
+    .bind(source.group)
+    .bind(&row.name)
+    .bind(&row.link_url)
+    .bind(&row.image_url)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(internal)?
+    .ok_or_else(missing)?;
     tx.commit().await.map_err(internal)?;
     Ok((StatusCode::CREATED, result(&app, source, row).await?))
 }
@@ -310,8 +328,10 @@ async fn update(
 ) -> WebResult<Json<Value>> {
     let (source, mut tx) = authorize(&app, &headers, kind, &id, Access::Write).await?;
     fields.validate()?;
-    let row=sqlx::query_as("UPDATE badges SET name=coalesce($4,name),link_url=coalesce($5,link_url),image_url=coalesce($6,image_url)
-        WHERE id=$1 AND (project_id=$2 OR group_id=$3) RETURNING *")
+    let row = sqlx::query_as(&format!(
+        "UPDATE badges SET name=coalesce($4,name),link_url=coalesce($5,link_url),image_url=coalesce($6,image_url)
+         WHERE {OWNER} RETURNING *"
+    ))
         .bind(badge).bind(source.project).bind(source.group)
         .bind(fields.name).bind(fields.link_url).bind(fields.image_url)
         .fetch_optional(&mut *tx).await.map_err(internal)?.ok_or_else(missing)?;
@@ -326,7 +346,7 @@ async fn remove(
     headers: HeaderMap,
 ) -> WebResult<StatusCode> {
     let (source, mut tx) = authorize(&app, &headers, kind, &id, Access::Write).await?;
-    let removed = sqlx::query("DELETE FROM badges WHERE id=$1 AND (project_id=$2 OR group_id=$3)")
+    let removed = sqlx::query(&format!("DELETE FROM badges WHERE {OWNER}"))
         .bind(badge)
         .bind(source.project)
         .bind(source.group)

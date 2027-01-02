@@ -96,8 +96,8 @@ pub(crate) async fn run(db: &PgPool, input: Options) -> Result<()> {
             let (namespace, name) = path
                 .rsplit_once('/')
                 .context("expected a full project path")?;
-            let id: Uuid = sqlx::query_scalar(
-                "SELECT id FROM forge_projects WHERE id=forge_project_for_route($1,$2) AND ready FOR SHARE",
+            let id: i64 = sqlx::query_scalar(
+                "SELECT api_id FROM forge_projects WHERE id=forge_project_for_route($1,$2) AND ready FOR SHARE",
             )
             .bind(namespace)
             .bind(name)
