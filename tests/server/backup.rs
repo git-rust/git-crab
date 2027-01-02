@@ -369,6 +369,15 @@ fn restores_a_published_backup_to_a_fresh_database_and_repository_store() {
     let grant = format!("{PROJECT}/members/{}", member.get("/api/v4/user")["id"]);
     let grantor = member.get(&grant)["created_by"]["id"].clone();
     assert_eq!(grantor, assignee);
+    let api = Api::new(&again, &replacement);
+    let parent = api.post(
+        "/api/v4/groups",
+        json!({"name":"Recovery root","path":"recovery-root"}),
+    );
+    api.post(
+        "/api/v4/groups",
+        json!({"name":"Child","path":"child","parent_id":parent["id"]}),
+    );
     let snapshot = root.join("backup");
     denied(
         &mut backup_command(&postgres, &repos, &snapshot),
@@ -379,6 +388,38 @@ fn restores_a_published_backup_to_a_fresh_database_and_repository_store() {
     let nested = repos.join("inside");
     denied(&mut backup_command(&postgres, &repos, &nested), "");
     assert!(!nested.exists());
+    let sql = |db: &Postgres, query: &str| {
+        checked(Command::new("psql").args([
+            "-XqAt",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-d",
+            db.dsn.as_str(),
+            "-c",
+            query,
+        ]))
+    };
+    sql(&postgres, "WITH framework AS (
+        INSERT INTO compliance_management_frameworks(namespace_id,name,description,color)
+        SELECT id,'Release','Review releases','#123abc' FROM namespaces WHERE full_path='recovery-root'
+        RETURNING id,namespace_id
+    )
+    UPDATE namespace_settings s SET archived=true,default_branch_name='stable',
+        default_compliance_framework_id=f.id
+    FROM framework f WHERE s.namespace_id=f.namespace_id");
+    let check_settings = |db: &Postgres| {
+        assert_eq!(
+            sql(db, "SELECT s.default_branch_name,f.name,s.archived,c.archived,forge_group_archived(n.id),
+                EXISTS(SELECT FROM pg_extension WHERE extname='pg_trgm' AND extnamespace='public'::regnamespace)
+             FROM namespaces n JOIN namespace_settings c ON c.namespace_id=n.id
+             JOIN namespace_settings s ON s.namespace_id=n.parent_id
+             JOIN compliance_management_frameworks f ON f.id=s.default_compliance_framework_id
+                AND f.namespace_id=s.namespace_id
+             WHERE n.full_path='recovery-root/child'"),
+            b"stable|Release|t|f|t|t\n"
+        );
+    };
+    check_settings(&postgres);
     backup_after_git_write(&postgres, root, &snapshot, &work, &replacement);
     let restore = |db: &Postgres, storage: &Path| {
         let mut command = db.forge();
@@ -405,6 +446,7 @@ fn restores_a_published_backup_to_a_fresh_database_and_repository_store() {
     assert!(!restored_repos.exists());
     fs::write(&dump, original).unwrap();
     checked(&mut restore(&fresh_db, &restored_repos));
+    check_settings(&fresh_db);
 
     let (_app, restored) =
         serve_with_args(fresh_db.forge(), &fresh, &["--ssh-listen", "127.0.0.1:0"]);

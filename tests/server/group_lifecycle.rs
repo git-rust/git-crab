@@ -202,15 +202,126 @@ fn namespace_settings(db: &Postgres, group: &Value) -> serde_json::Result<Value>
              FROM public.namespace_settings WHERE namespace_id={}), 'null'::json)",
         group["id"]
     );
+    namespace_sql(db, &query)
+}
+
+fn namespace_sql(db: &Postgres, query: &str) -> serde_json::Result<Value> {
     let row = checked(Command::new("psql").args([
         "-XAtq",
         "-v",
         "ON_ERROR_STOP=1",
         db.dsn.as_str(),
         "-c",
-        &query,
+        query,
     ]));
     serde_json::from_slice::<Value>(&row)
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables and curl"]
+fn group_archive_reads_namespace_settings_and_requires_a_complete_subtree() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = Postgres::start(dir.path());
+    let (app, base) = serve(db.forge(), dir.path());
+    let account = |name| GitAccount::create(&db, dir.path(), &base, name);
+    let owner = account("owner");
+    let reader = account("reader");
+    let outsider = account("outsider");
+    let api = Api::new(&base, &owner);
+    let create = |path: &str, parent: Option<i64>| {
+        let group = api.post(
+            "/api/v4/groups",
+            json!({
+                "name":path,"path":path,"parent_id":parent,"visibility":"private"
+            }),
+        );
+        group["id"]
+            .as_i64()
+            .ok_or_else(|| anyhow::anyhow!("group ID"))
+    };
+    let top = create("archive-root", None)?;
+    let sub = create("sub", Some(top))?;
+    let control = create("control", None)?;
+    let path = |id| format!("/api/v4/groups/{id}");
+    let member = Api::new(&base, &reader).get("/api/v4/user");
+    api.post(
+        &format!("{}/members", path(top)),
+        json!({"user_id":member["id"],"access_level":20}),
+    );
+    let sql = |statement: &str| namespace_sql(&db, statement);
+    let snapshot = format!(
+        "SELECT json_object_agg(n.id,json_build_array(s.archived,forge_group_archived(n.id)))
+         FROM public.namespaces n LEFT JOIN public.namespace_settings s ON s.namespace_id=n.id
+         WHERE n.id IN ({top},{sub},{control})"
+    );
+    let check = |client: Api, archived: bool| -> anyhow::Result<()> {
+        assert_eq!(
+            sql(&snapshot)?,
+            json!({
+                (top.to_string()): [archived, archived],
+                (sub.to_string()): [false, archived],
+                (control.to_string()): [false, false],
+            })
+        );
+        let list = client.get("/api/v4/groups?archived=true");
+        let rows = list
+            .as_array()
+            .ok_or_else(|| anyhow::anyhow!("group list"))?;
+        assert_eq!(rows.len(), if archived { 2 } else { 0 });
+        for (id, expected) in [(top, archived), (sub, archived), (control, false)] {
+            assert_eq!(client.get(&path(id))["archived"], expected);
+            assert_eq!(
+                rows.iter()
+                    .any(|row| row["id"] == id && row["archived"] == true),
+                expected
+            );
+        }
+        Ok(())
+    };
+    check(api, false)?;
+    assert_eq!(
+        sql(&format!(
+            "UPDATE public.namespace_settings SET archived=true,updated_at=clock_timestamp()
+             WHERE namespace_id={top} RETURNING to_json(archived)"
+        ))?,
+        true
+    );
+    check(api, true)?;
+    drop(app);
+    let (app, base) = serve(db.forge(), dir.path());
+    let api = Api::new(&base, &owner);
+    check(api, true)?;
+    let unarchive = format!("{}/unarchive", path(top));
+    Api::new(&base, &reader).expect("POST", &unarchive, None, 403);
+    Api::new(&base, &outsider).expect("POST", &unarchive, None, 404);
+    let error = api.expect("POST", &format!("{}/unarchive", path(sub)), None, 422);
+    assert!(error.contains("ancestor"));
+    check(api, true)?;
+    api.expect("POST", &unarchive, None, 200);
+    check(api, false)?;
+    let retry = api.expect("POST", &unarchive, None, 422);
+    assert!(retry.contains("already unarchived"));
+    drop(app);
+    let (_app, base) = serve(db.forge(), dir.path());
+    let api = Api::new(&base, &owner);
+    check(api, false)?;
+    assert_eq!(
+        sql(&format!(
+            "DELETE FROM public.namespace_settings WHERE namespace_id={sub} RETURNING to_json(namespace_id)"
+        ))?,
+        sub
+    );
+    api.expect("POST", &format!("{}/archive", path(top)), None, 500);
+    let remaining = sql(&format!(
+        "SELECT json_object_agg(namespace_id,archived) FROM public.namespace_settings
+         WHERE namespace_id IN ({top},{sub},{control})"
+    ))?;
+    assert_eq!(
+        remaining,
+        json!({ (top.to_string()): false, (control.to_string()): false })
+    );
+    assert_eq!(api.get(&path(top))["archived"], false);
+    Ok(())
 }
 
 #[test]

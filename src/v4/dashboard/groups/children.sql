@@ -2,7 +2,8 @@
 -- the same visible group and project relations used by GitCrab's API.
 WITH visible_groups AS MATERIALIZED (
     SELECT n.id,n.name,n.path,n.full_path,n.parent_id,n.created_at,n.updated_at,n.description,n.visibility,
-        n.archived AS is_self_archived,forge_group_archived(n.id) AS archived,
+        (SELECT s.archived FROM namespace_settings s WHERE s.namespace_id=n.id) IS NOT FALSE AS is_self_archived,
+        forge_group_archived(n.id) AS archived,
         n.deletion_marked_at IS NOT NULL AS is_self_deletion_scheduled,
         forge_group_pending_deletion(n.id) AS marked_for_deletion,
         (n.deletion_marked_at AT TIME ZONE 'UTC')::date + forge_deletion_days() AS permanent_deletion_date,

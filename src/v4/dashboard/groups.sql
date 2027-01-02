@@ -1,5 +1,6 @@
 WITH groups AS MATERIALIZED (
-    SELECT n.id,n.name,n.full_path,n.parent_id,n.created_at,n.updated_at,n.visibility,n.archived AS self_archived,
+    SELECT n.id,n.name,n.full_path,n.parent_id,n.created_at,n.updated_at,n.visibility,
+        (SELECT s.archived FROM namespace_settings s WHERE s.namespace_id=n.id) IS NOT FALSE AS self_archived,
         (SELECT string_agg(a.name,' / ' ORDER BY t.ord) FROM unnest(n.traversal_ids) WITH ORDINALITY t(id,ord)
           JOIN namespaces a ON a.id=t.id) AS full_name,forge_group_archived(n.id) AS archived,
         n.deletion_marked_at IS NOT NULL AS marked,forge_group_pending_deletion(n.id) AS pending_deletion,

@@ -943,6 +943,55 @@ async fn namespace_settings_rejects_invalid_409_rows_atomically() -> anyhow::Res
 
 #[tokio::test]
 #[ignore = "requires local PostgreSQL executables"]
+async fn group_archive_upgrade_from_410_preserves_settings_and_history() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let db = Postgres::start(root.path());
+    apply_through(&db, 410).await?;
+    sql(
+        &db,
+        "INSERT INTO namespaces(id,kind,path,name) OVERRIDING SYSTEM VALUE
+         VALUES(5000000001,'group','team','Team');
+         INSERT INTO namespaces(id,kind,path,name,parent_id,archived) OVERRIDING SYSTEM VALUE
+         VALUES(5000000002,'group','child','Child',5000000001,true);
+         UPDATE namespace_settings SET archived=(namespace_id=5000000001)",
+    );
+    let flags = || {
+        sql(
+            &db,
+            "SELECT n.archived,s.archived,forge_group_archived(n.id)
+             FROM namespaces n LEFT JOIN namespace_settings s ON s.namespace_id=n.id
+             WHERE n.kind='group' ORDER BY n.id",
+        )
+    };
+    assert_eq!(flags(), "f|t|f\nt|f|t");
+    let history = || {
+        sql(
+            &db,
+            "SELECT to_jsonb(m) FROM _sqlx_migrations m WHERE version<=410 ORDER BY version",
+        )
+    };
+    let original = history();
+    assert_eq!(original.lines().count(), 10);
+    for _ in 0..2 {
+        apply_through(&db, 411).await?;
+        assert_eq!(history(), original);
+        assert_eq!(flags(), "f|t|t\nt|f|t");
+    }
+    sql(
+        &db,
+        "UPDATE namespace_settings SET archived=false WHERE namespace_id=5000000001",
+    );
+    assert_eq!(flags(), "f|f|f\nt|f|f");
+    sql(
+        &db,
+        "DELETE FROM namespace_settings WHERE namespace_id=5000000001",
+    );
+    assert_eq!(flags(), "f||t\nt|f|t");
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires local PostgreSQL executables"]
 async fn installs_current_schema_on_an_empty_database() -> anyhow::Result<()> {
     let root = tempfile::tempdir()?;
     let db = Postgres::start(root.path());
