@@ -111,6 +111,7 @@ source needs no new commit. Protected sources require both push and force-push a
 
 - [x] [Portable exports](../tests/server/portable_export.rs) can resume after a restart. The server checks access again before download. The [import guide](migration.md) covers selected data types and their prerequisites.
 - [ ] **Direct exchange is blocked by schema differences.** Record direct startup and conversion results separately in each direction. Keep originals isolated. Never run these checks against live data.
+- [ ] Compare instance settings before and after transfer on both disposable servers. [Migration 404](upstream.md#application-settings-schema) creates the `application_settings` table without importing settings. Verify which values each server reads and persists after restart.
 - [ ] Follow the [candidate scope and recorded blockers](ce-rehearsal.md). Complete [one paired benchmark](https://github.com/git-rust/git-crab-compat/blob/main/benchmark/tools/e8/exchange.md) on synthetic data. Run CE and GitCrab in parallel, exchange their databases with matching storage, then repeat the same operations. Verify the other system's writes, IDs, files and deletions before creating new data.
 - [ ] Require zero lost data, access errors, failed samples and unexplained UI differences. Reconcile all required contracts in both rounds. Report skipped and missing cases separately.
 - [ ] For equal workloads require p95 latency, CI queue p95, CPU time, mean and peak PSS memory no higher than CE, and throughput no lower. Report disk and network traffic separately.

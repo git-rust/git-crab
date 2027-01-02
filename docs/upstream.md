@@ -9,6 +9,25 @@ GitCrab uses GitLab FOSS CE 19.6.2 as its compatibility reference. The REST sche
 - See the [project API template sources](../src/v4/templates/SOURCES.md) for the origin and separate license notices of the built-in templates.
 - The [browser route inventory](../tests/fixtures/ce-19.6.2/ce-web-routes.tsv) records upstream controllers, routes and JavaScript entry points for browser tests.
 
+## Application settings schema
+
+[Migration 404](../migrations/0404_application_settings.sql) uses the PostgreSQL definition of
+`application_settings` from GitLab FOSS CE 19.6.2. The source is
+[`db/structure.sql` at `1d622aee`](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/db/structure.sql#L14395-15157).
+The migration qualifies table and sequence names with `public` and copies no instance data.
+
+| Definition | Upstream lines |
+| --- | --- |
+| Table, column comments and owned sequence | 14395–15157 |
+| ID default, primary key and additional check constraint | 37928, 40915–40916, 41803–41804 |
+| Eight indexes in addition to the primary key | 46827–46829, 48267–48277 |
+| Four foreign keys | 58835–58836, 59864–59865, 59948–59949, 62087–62088 |
+
+Copyright (c) 2011-present GitLab Inc. Under the [MIT Expat license](GitLab-LICENSE),
+include the copyright and permission notices in all copies or substantial portions
+of this software. The container includes the full text at
+`/usr/share/doc/gitcrab/docs/GitLab-LICENSE`.
+
 ## Browser distribution
 
 [GitCrab embeds the CE distribution](ce-assets.md) and serves the supported pages directly. The original scripts manage personal access tokens through GitCrab at `/-/user_settings/personal_access_tokens`. Verification uses the [profile checksums](../scripts/ce-19.6.2-profile-assets.json) and other per-feature manifests. Preserve both upstream licenses in the distribution.
