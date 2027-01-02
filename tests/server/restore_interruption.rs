@@ -227,7 +227,11 @@ fn interrupted_restore_keeps_files_and_locks_until_retry() {
         ),
         "0"
     );
-    sql(&fresh_pg, "GRANT CREATE ON SCHEMA public TO loader");
+    // Restoring pg_trgm needs CREATE on the database as well as on its schema.
+    sql(
+        &fresh_pg,
+        "GRANT CREATE ON DATABASE postgres TO loader; GRANT CREATE ON SCHEMA public TO loader",
+    );
     let mut loaded = restore_command(true);
     loaded.env("DATABASE_URL", loader_url.as_str());
     checked(&mut loaded);
