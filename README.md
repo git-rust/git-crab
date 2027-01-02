@@ -25,7 +25,9 @@
 GitCrab runs on a single node with PostgreSQL. It serves Git over HTTP and SSH, private projects, groups, roles, issues, merge requests and a subset of CI/CD. The browser pages come from [GitLab FOSS CE 19.6.2](docs/upstream.md), and a Rust server answers their requests.
 
 > [!WARNING]
-> **Keep production data on your existing server.** GitCrab is an alpha. Full migration, rollback, access parity and performance still need verification. Use an isolated database and disposable repositories for evaluation.
+> **Keep production data on your existing server.** GitCrab is an alpha. Full migration, rollback, access parity and performance still need verification.
+>
+> This checkout starts with [migrations 401–403](docs/operations.md#database-requirements). Use a new, isolated database with an empty `public` schema and separate repository storage. GitCrab rejects databases from earlier releases. Keep the original release, data and [verified backups](docs/operations.md#backup-and-restore).
 
 ## A quick tour
 
@@ -91,14 +93,14 @@ High availability across several nodes and GitLab Enterprise Edition features ar
 | Debian 13 | [Linux archive](docs/linux.md) from [GitHub Releases](https://github.com/git-rust/git-crab/releases) |
 | A Rust toolchain | [Build from source](#run-locally-on-linux-with-bash) |
 
-**[0.1.0-alpha.4](CHANGELOG.md)** adds optional Git over SSH, design discussions and checks for imported history. Upgrading from alpha.3 applies 39 database migrations. [Back up first](docs/operations.md#backup-and-restore). Check the [release and build results](https://github.com/git-rust/git-crab/releases/tag/v0.1.0-alpha.4) and [verify the archives and signed images](docs/releasing.md#verify-a-download). The Docker Hub `latest` tag can point to an older build.
+**[0.1.0-alpha.4](CHANGELOG.md)** adds optional Git over SSH, design discussions and checks for imported history. Check the [release and build results](https://github.com/git-rust/git-crab/releases/tag/v0.1.0-alpha.4) and [verify the archives and signed images](docs/releasing.md#verify-a-download). The Docker Hub `latest` tag can point to an older build.
 
 ### Build with Compose
 
-From the root of a fresh checkout, generate a database password once. If
-`.env` already exists, keep the original `FORGE_DB_PASSWORD`. For an existing
-installation, [check the Compose paths and volume names](docs/operations.md#keep-existing-compose-volumes)
-before upgrading.
+Choose an unused `COMPOSE_PROJECT_NAME` so the new installation gets fresh volumes.
+From the checkout root, generate a database password once. For a compatible
+restart, [keep the same project and volumes](docs/operations.md#keep-existing-compose-volumes)
+and retain `FORGE_DB_PASSWORD` in `.env`.
 
 ```sh
 (umask 077; set -C; printf 'FORGE_DB_PASSWORD=%s\n' "$(openssl rand -hex 32)" > .env)

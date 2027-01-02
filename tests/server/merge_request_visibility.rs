@@ -892,7 +892,7 @@ fn project_merge_request_visibility_controls_direct_and_related_reads() {
             "-v",
             "ON_ERROR_STOP=1",
             "-c",
-            &format!("UPDATE projects {update} WHERE name='mr-visibility'"),
+            &format!("UPDATE public.forge_projects {update} WHERE name='mr-visibility'"),
         ]));
         for (path, expected) in downloads.iter().zip(&before_restart) {
             assert_eq!(request(&base, path, &[]).0, 404);

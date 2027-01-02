@@ -82,7 +82,7 @@ pub(super) async fn stored<'c>(
     project: &Project,
 ) -> WebResult<Option<Settings>> {
     let (public_jobs, builds_access_level): (Option<bool>, Option<Level>) =
-        sqlx::query_as("SELECT public_jobs,builds_access_level FROM projects WHERE id=$1")
+        sqlx::query_as("SELECT public_jobs,builds_access_level FROM forge_projects WHERE id=$1")
             .bind(project.id)
             .fetch_one(db)
             .await

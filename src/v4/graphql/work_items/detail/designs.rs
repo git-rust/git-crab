@@ -237,7 +237,7 @@ impl WorkItemWidgetDesigns {
               (SELECT count(*) FROM issue_design_discussions t JOIN issue_design_notes n
                 ON n.discussion_id=t.id WHERE t.design_id=d.design_id
                   AND ($4::bigint IS NULL OR t.version_id <= $4)) AS notes_count
-            FROM forge_issue_designs($1,$2,$3,$4) d JOIN projects p ON p.id=$2
+            FROM forge_issue_designs($1,$2,$3,$4) d JOIN forge_projects p ON p.id=$2
             JOIN issue_designs original ON original.id=d.design_id
             WHERE ($5::bigint[] IS NULL OR d.design_id=ANY($5))
             ORDER BY array_position($5,d.design_id),d.position_value,d.design_id",

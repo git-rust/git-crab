@@ -130,7 +130,7 @@ fn cutover_survives_restart_and_opens_only_the_approved_copy() {
         cutover(&db, root).args(["freeze", "--public-url", ORIGIN]),
         "external fences",
     );
-    sql(&db, "WITH project AS (SELECT id FROM projects WHERE name='hold'),
+    sql(&db, "WITH project AS (SELECT id FROM public.forge_projects WHERE name='hold'),
         pipeline AS (INSERT INTO ci_pipelines (iid,project_id,sha,branch,actor,status,source,checkout_id)
             SELECT 99,id,repeat('a',40),'main','owner','running','api',gen_random_uuid() FROM project RETURNING id),
         job AS (INSERT INTO ci_jobs(pipeline_id,name,stage,stage_index,script,after_script,tags,status,started_at)
@@ -237,7 +237,7 @@ fn cutover_survives_restart_and_opens_only_the_approved_copy() {
                 "ON_ERROR_STOP=1",
                 db.dsn.as_str(),
                 "-c",
-                "UPDATE projects SET name='changed'",
+                "UPDATE public.projects SET path='changed'",
             ])
             .output()
             .unwrap();
@@ -450,7 +450,7 @@ fn equal_count_receipt_swap_blocks_resume_and_lost_ack_does_not_repeat() {
        SELECT hook_id,gen_random_uuid(),jsonb_set(payload,'{object_attributes,title}','\"Pending private title\"'),event_type
        FROM pipeline_webhook_deliveries RETURNING event_id");
     sql(&db,"INSERT INTO notification_deliveries(project_id,issue_iid,author,username,event,mentioned,revision,next_attempt)
-       SELECT id,1,'owner','owner','new_issue',false,now(),now()+interval '1 day' FROM projects WHERE name='hold'");
+       SELECT id,1,'owner','owner','new_issue',false,now(),now()+interval '1 day' FROM public.forge_projects WHERE name='hold'");
     let freeze = |db: &Postgres, root: &Path| {
         let result = checked(cutover(db, root).args([
             "freeze",

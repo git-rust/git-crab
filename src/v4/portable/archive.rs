@@ -267,7 +267,7 @@ const RELEASES:&str="SELECT jsonb_build_object('project_id',p.api_id,'tag',r.tag
     'milestone_releases',ARRAY(SELECT jsonb_build_object('milestone_id',m.id,'milestone',m.data)
         FROM release_milestones x JOIN milestone_details m ON m.id=x.milestone_id AND m.project_id=p.id
         WHERE x.release_id=r.id AND NOT ('milestones'=ANY($2)) ORDER BY m.id))
-    FROM project_releases r JOIN projects p ON p.id=r.project_id JOIN accounts a ON a.username=r.author
+    FROM project_releases r JOIN forge_projects p ON p.id=r.project_id JOIN accounts a ON a.username=r.author
     WHERE p.id=$1 ORDER BY r.tag_name";
 
 async fn snippets(
@@ -284,7 +284,7 @@ async fn snippets(
         jsonb_build_object('id',s.id,'project_id',p.api_id,'title',s.title,'description',s.description,
             'author_id',a.api_id,'created_at',s.created_at,'updated_at',s.updated_at,'file_name',s.file_paths[1],
             'visibility_level',CASE s.visibility WHEN 'public' THEN 20 WHEN 'internal' THEN 10 ELSE 0 END)
-        FROM snippets s JOIN projects p ON p.id=s.project_id JOIN accounts a ON a.username=s.owner
+        FROM snippets s JOIN forge_projects p ON p.id=s.project_id JOIN accounts a ON a.username=s.owner
         WHERE p.id=$1 ORDER BY s.id").bind(id).fetch(db);
     let mut data = Vec::new();
     while let Some((repo_id, expected, identity, mut row)) = rows.try_next().await? {
@@ -334,11 +334,11 @@ async fn snippets(
 const MEMBERS:&str="SELECT jsonb_build_object('id',a.api_id,'source_type','Project','source_id',p.api_id,
     'access_level',forge_project_member_level(m.role),'expires_at',m.expires_at,'created_at',m.created_at,
     'user_id',a.api_id,'user',jsonb_build_object('id',a.api_id,'username',a.username,'name',coalesce(a.display_name,a.username)))
-    FROM members m JOIN accounts a ON m.username=a.username JOIN projects p ON p.id=m.project_id
+    FROM members m JOIN accounts a ON m.username=a.username JOIN forge_projects p ON p.id=m.project_id
     WHERE p.id=$1 ORDER BY a.api_id";
 const LABELS:&str="SELECT jsonb_build_object('id',l.id,'project_id',p.api_id,'title',l.name,'type','ProjectLabel',
     'color',l.color,'description',l.description,'priority',l.priority,'archived',l.archived)
-    FROM project_labels l JOIN projects p ON p.id=l.project_id WHERE p.id=$1 ORDER BY l.id";
+    FROM project_labels l JOIN forge_projects p ON p.id=l.project_id WHERE p.id=$1 ORDER BY l.id";
 const REVIEWS:&str="SELECT r.id,r.source_branch,r.target_branch,jsonb_build_object(
     'id',r.api_id,'iid',r.iid,'source_project_id',coalesce(s.api_id,p.api_id),'target_project_id',p.api_id,
     'author_id',r.author_id,'title',r.title,'description',r.description,'source_branch',r.source_branch,
@@ -349,8 +349,8 @@ const REVIEWS:&str="SELECT r.id,r.source_branch,r.target_branch,jsonb_build_obje
         'system',false,'note',n.body,'discussion_id',coalesce(n.thread_id,n.imported_discussion_id),'position',n.position,
         'type',CASE WHEN n.position IS NOT NULL THEN 'DiffNote' WHEN n.thread_id IS NOT NULL THEN 'DiscussionNote' END)
         FROM review_comments n JOIN accounts a ON a.username=n.author WHERE n.review_id=r.id ORDER BY n.id))
-    FROM review_details r JOIN projects p ON p.id=r.project_id JOIN reviews x ON x.id=r.id
-    LEFT JOIN review_sources f ON f.review_id=r.id LEFT JOIN projects s ON s.id=f.source_project_id
+    FROM review_details r JOIN forge_projects p ON p.id=r.project_id JOIN reviews x ON x.id=r.id
+    LEFT JOIN review_sources f ON f.review_id=r.id LEFT JOIN forge_projects s ON s.id=f.source_project_id
     WHERE p.id=$1 ORDER BY r.iid";
 
 fn line(buffer: &mut Vec<u8>, row: &Value) -> Result<()> {
@@ -422,7 +422,7 @@ pub(super) async fn generate(
         'id',api_id,'name',coalesce(display_name,name),'path',name,'description',coalesce($2,description),
         'created_at',created_at,'archived',archived,'visibility_level',CASE visibility WHEN 'public' THEN 20
             WHEN 'internal' THEN 10 ELSE 0 END,'default_branch',default_branch)
-        FROM projects WHERE id=$1 AND ready").bind(project).bind(description).fetch_one(&mut *tx).await?;
+        FROM forge_projects WHERE id=$1 AND ready").bind(project).bind(description).fetch_one(&mut *tx).await?;
     protected_refs(&mut snapshot, &repo, &metadata["id"], excluded).await?;
     snapshot.add("tree/project.json", serde_json::to_vec(&metadata)?)?;
     snapshot.add("VERSION", b"0.2.4".to_vec())?;
@@ -458,7 +458,7 @@ pub(super) async fn generate(
             "SELECT jsonb_build_object('project_id',api_id,'snippets_access_level',
             CASE snippets_access_level WHEN 'enabled' THEN 20 WHEN 'private' THEN 10 ELSE 0 END,'wiki_access_level',
             CASE wiki_access_level WHEN 'enabled' THEN 20 WHEN 'private' THEN 10 ELSE 0 END)
-            FROM projects WHERE id=$1",
+            FROM forge_projects WHERE id=$1",
         ),
     ] {
         if !include(name) {

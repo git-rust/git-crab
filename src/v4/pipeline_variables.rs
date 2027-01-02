@@ -69,12 +69,13 @@ pub(crate) async fn validate(
         return Ok(());
     }
     // Updating the project policy must conflict with issuing an override.
-    let policy: OverrideRole =
-        sqlx::query_scalar("SELECT pipeline_variable_role FROM projects WHERE id=$1 FOR SHARE")
-            .bind(project)
-            .fetch_one(db)
-            .await
-            .map_err(internal)?;
+    let policy: OverrideRole = sqlx::query_scalar(
+        "SELECT pipeline_variable_role FROM forge_projects WHERE id=$1 FOR SHARE",
+    )
+    .bind(project)
+    .fetch_one(db)
+    .await
+    .map_err(internal)?;
     if !policy.allows(role) {
         return Err(bad_request(POLICY_DENIAL));
     }

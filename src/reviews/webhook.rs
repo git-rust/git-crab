@@ -184,7 +184,7 @@ impl Snapshot {
                 NOT p.require_resolved_discussions OR NOT EXISTS(SELECT FROM review_threads t
                     WHERE t.review_id=r.id AND t.resolved_at IS NULL AND EXISTS(SELECT FROM review_comments c
                     WHERE c.review_id=t.review_id AND c.thread_id=t.id)) AS blocking_discussions_resolved
-             FROM reviews r JOIN review_details v ON v.id=r.id JOIN projects p ON p.id=r.project_id
+             FROM reviews r JOIN review_details v ON v.id=r.id JOIN forge_projects p ON p.id=r.project_id
              LEFT JOIN review_sources s ON s.review_id=r.id
              LEFT JOIN review_reviewers x ON x.project_id=r.project_id AND x.review_iid=r.iid
              LEFT JOIN accounts u ON u.username=x.username AND EXISTS(SELECT FROM forge_readable_projects(u.username) visible WHERE visible.id=r.project_id)
@@ -227,7 +227,7 @@ impl Snapshot {
                  'type',CASE WHEN l.group_id IS NULL THEN 'ProjectLabel' ELSE 'GroupLabel' END,
                  'created_at',NULL,'updated_at',NULL) ORDER BY l.id), '[]'::jsonb)
              FROM review_labels x JOIN project_labels l ON l.id=x.label_id
-             LEFT JOIN projects p ON p.id=l.project_id
+             LEFT JOIN forge_projects p ON p.id=l.project_id
              WHERE x.project_id=$1 AND x.review_iid=$2 AND forge_planning_scope(x.project_id,l.project_id,l.group_id)",
         )
         .bind(repo.id).bind(row.iid).fetch_one(&mut *db).await.map_err(internal)?;

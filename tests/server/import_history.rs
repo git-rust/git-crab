@@ -299,7 +299,7 @@ fn verifies_imported_historical_reviews_after_deletion_gc_and_restore() {
         "-d",
         postgres.dsn.as_str(),
         "-c",
-        "SELECT id FROM projects WHERE name='archive'",
+        "SELECT id FROM public.forge_projects WHERE name='archive'",
     ]);
     let uuidval = String::from_utf8(checked(&mut psql))
         .unwrap()

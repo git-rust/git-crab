@@ -250,7 +250,7 @@ pub(in crate::v4) enum Scope {
     Repository(i64),
 }
 const FROM: &str = "
-    JOIN projects pr ON pr.id=p.id JOIN container_registry_repositories c ON c.project_id=p.id
+    JOIN forge_projects pr ON pr.id=p.id JOIN container_registry_repositories c ON c.project_id=p.id
     WHERE pr.deletion_marked_at IS NULL AND NOT forge_group_pending_deletion(pr.namespace_id)
     AND pr.container_registry_access_level<>'disabled'
     AND ((pr.visibility<>'private' AND pr.container_registry_access_level<>'private')

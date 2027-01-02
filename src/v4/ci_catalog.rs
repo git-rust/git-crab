@@ -50,7 +50,7 @@ pub(super) async fn publish_release(
     sha: &str,
 ) -> WebResult<()> {
     let Some(description): Option<String> = sqlx::query_scalar(
-        "SELECT p.description FROM ci_catalog_projects c JOIN projects p ON p.id=c.project_id
+        "SELECT p.description FROM ci_catalog_projects c JOIN forge_projects p ON p.id=c.project_id
          WHERE c.project_id=$1 FOR SHARE OF c",
     )
     .bind(repo.id)
@@ -149,7 +149,7 @@ pub(crate) async fn component_release<'c>(
     };
     let (catalog_enabled, sha, version) = sqlx::query_as(
         "SELECT c.project_id IS NOT NULL,coalesce(v.commit_sha,r.commit_sha),v.version
-         FROM projects p
+         FROM forge_projects p
          LEFT JOIN ci_catalog_projects c ON c.project_id=p.id
          LEFT JOIN project_releases r ON r.project_id=p.id AND r.tag_name=$2
          LEFT JOIN LATERAL (

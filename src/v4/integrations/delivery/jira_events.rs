@@ -358,7 +358,7 @@ pub(super) async fn send(
     // An event may have waited while its author was removed or the project transferred.
     let actor: Option<(String, String, String)> = sqlx::query_as(
         "SELECT pa.role,pa.actor,coalesce(a.display_name,pa.actor) FROM project_access pa
-        JOIN accounts a ON a.username=pa.actor JOIN projects p ON p.id=pa.id
+        JOIN accounts a ON a.username=pa.actor JOIN forge_projects p ON p.id=pa.id
         WHERE pa.id=$1 AND ($2::text IS NULL OR pa.actor=$2) AND a.api_id=$3 AND p.owner || '/' || p.name=$4
           AND NOT p.archived AND p.deletion_marked_at IS NULL",
     )

@@ -159,7 +159,7 @@ async fn project_path(
 ) -> anyhow::Result<PathBuf> {
     use anyhow::Context;
     let project: uuid::Uuid =
-        sqlx::query_scalar("SELECT id FROM projects WHERE owner=$1 AND name=$2 AND ready")
+        sqlx::query_scalar("SELECT id FROM forge_projects WHERE owner=$1 AND name=$2 AND ready")
             .bind(owner)
             .bind(name)
             .fetch_optional(db)

@@ -16,7 +16,7 @@ pub(crate) async fn access(
         return Ok(None);
     }
     let select = "SELECT a.role
-                  FROM projects p LEFT JOIN project_access a ON a.id=p.id AND a.actor=$1
+                  FROM forge_projects p LEFT JOIN project_access a ON a.id=p.id AND a.actor=$1
                   WHERE p.id=$2 AND p.ready AND forge_repository_code_readable(p.id,$1)";
     // Keep visibility stable for callers publishing a fork or a cross-project proposal.
     let locked;

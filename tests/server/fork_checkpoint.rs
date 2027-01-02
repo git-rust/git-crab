@@ -247,7 +247,10 @@ fn fork_checkpoint_restores_pending_copy_and_survives_branch_deletion() {
             let head = fs::read_to_string(parked.join("HEAD")).unwrap();
             assert_eq!(head.trim(), "ref: refs/heads/selected");
             assert_eq!(
-                sql(&live_pg, "SELECT count(*) FROM projects WHERE name='copy'"),
+                sql(
+                    &live_pg,
+                    "SELECT count(*) FROM public.forge_projects WHERE name='copy'"
+                ),
                 "0"
             );
             if committed {
@@ -267,10 +270,19 @@ fn fork_checkpoint_restores_pending_copy_and_survives_branch_deletion() {
                 drop(checkpoint_stdin);
                 checkpoint_child.wait().unwrap();
                 wait_ready(&mut publish_stdout);
-                receipt_uuid = sql(&live_pg, "SELECT id FROM projects WHERE name='copy'");
-                receipt_api = sql(&live_pg, "SELECT api_id FROM projects WHERE name='copy'");
+                receipt_uuid = sql(
+                    &live_pg,
+                    "SELECT id FROM public.forge_projects WHERE name='copy'",
+                );
+                receipt_api = sql(
+                    &live_pg,
+                    "SELECT api_id FROM public.forge_projects WHERE name='copy'",
+                );
                 assert_eq!(
-                    sql(&live_pg, "SELECT ready FROM projects WHERE name='copy'"),
+                    sql(
+                        &live_pg,
+                        "SELECT ready FROM public.forge_projects WHERE name='copy'"
+                    ),
                     "f"
                 );
                 assert_eq!(

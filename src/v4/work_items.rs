@@ -135,7 +135,7 @@ impl Filters {
         archived: bool,
     ) -> WebResult<QueryBuilder<'a, Postgres>> {
         let mut query = QueryBuilder::new(select);
-        query.push(" FROM projects p CROSS JOIN LATERAL forge_readable_issues(");
+        query.push(" FROM forge_projects p CROSS JOIN LATERAL forge_readable_issues(");
         query.push_bind(actor).push(",p.id) i WHERE ");
         match scope.into() {
             None => {
@@ -687,7 +687,7 @@ pub(super) async fn details(
                (p.archived OR forge_group_archived(p.namespace_id)) AS archived,
                p.deletion_marked_at IS NULL AND NOT forge_group_pending_deletion(p.namespace_id) AS writable,
                visible.imported_from <> 'none' AS imported
-            FROM forge_readable_issues($1,$2) visible JOIN projects p ON p.id=visible.project_id
+            FROM forge_readable_issues($1,$2) visible JOIN forge_projects p ON p.id=visible.project_id
             WHERE visible.iid=ANY($3)
          )
          SELECT {FIELDS},i.archived,i.imported,(i.writable AND NOT i.archived) AS writable,

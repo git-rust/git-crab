@@ -90,12 +90,13 @@ pub(super) async fn may_set(
     project: Uuid,
     role: Permission,
 ) -> WebResult<()> {
-    let policy: OverrideRole =
-        sqlx::query_scalar("SELECT pipeline_variable_role FROM projects WHERE id=$1 FOR SHARE")
-            .bind(project)
-            .fetch_one(db)
-            .await
-            .map_err(internal)?;
+    let policy: OverrideRole = sqlx::query_scalar(
+        "SELECT pipeline_variable_role FROM forge_projects WHERE id=$1 FOR SHARE",
+    )
+    .bind(project)
+    .fetch_one(db)
+    .await
+    .map_err(internal)?;
     if !policy.allows(role) {
         return Err(issues::forbidden());
     }

@@ -44,15 +44,15 @@ end
             scope = (f"r.id={runner_id} AND p.id=r.project_id AND p.api_id={project_id} "
                      f"AND p.name='{label}' AND p.visibility='private'")
             assert sql('UPDATE ci_project_runners r '
-                       f"SET created_at=now()-interval '{created_hours} hours' FROM projects p "
+                       f"SET created_at=now()-interval '{created_hours} hours' FROM forge_projects p "
                        f'WHERE {scope} RETURNING r.id') == str(runner_id).encode()
             if contacted_hours is None:
-                assert sql('SELECT count(*) FROM ci_runner_managers m, ci_project_runners r, projects p '
+                assert sql('SELECT count(*) FROM ci_runner_managers m, ci_project_runners r, forge_projects p '
                            f'WHERE m.runner_id=r.id AND {scope}') == b'0'
             else:
                 assert sql('UPDATE ci_runner_managers m '
                            f"SET contacted_at=now()-interval '{contacted_hours} hours' "
-                           'FROM ci_project_runners r, projects p '
+                           'FROM ci_project_runners r, forge_projects p '
                            f'WHERE m.runner_id=r.id AND {scope} RETURNING m.runner_id') == str(runner_id).encode()
 
 

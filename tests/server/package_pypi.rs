@@ -43,7 +43,7 @@ fn private_python_distributions_negotiate_simple_api_and_verify_hashes() {
         "-Atq",
         "-c",
         &format!(
-            "UPDATE projects SET display_name=NULL WHERE api_id={}",
+            "UPDATE public.forge_projects SET display_name=NULL WHERE api_id={}",
             project["id"]
         ),
     ]));

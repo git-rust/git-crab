@@ -332,7 +332,7 @@ async fn reviews(db: &mut PgConnection, target: Uuid, project: i64) -> Result<BT
                 forge_ready_title(r.title)<>r.title AS draft,r.imported_state,r.squash,
                 r.remove_source_branch,
                 (SELECT p.owner||'/'||p.name FROM review_sources s
-                 JOIN projects p ON p.id=s.source_project_id
+                 JOIN forge_projects p ON p.id=s.source_project_id
                  WHERE s.review_id=r.id AND NOT s.detached) AS fork,
                 r.description,r.description_is_null,r.author,r.source_branch,r.target_branch,r.created_at,r.updated_at,
                 r.milestone_id IS NOT NULL AS has_milestone,

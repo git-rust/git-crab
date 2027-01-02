@@ -741,7 +741,7 @@ async fn runs(
     .await
     .map_err(internal)?;
     let items: Vec<Value> = sqlx::query_scalar(&format!(
-        "SELECT {} FROM ci_pipelines c JOIN projects p ON p.id=c.project_id
+        "SELECT {} FROM ci_pipelines c JOIN forge_projects p ON p.id=c.project_id
          WHERE c.schedule_id=$2 AND c.project_id=$3 ORDER BY c.id {sort} LIMIT $4 OFFSET $5",
         pipelines::PIPELINE
     ))
@@ -948,7 +948,7 @@ async fn drop_blocked_pipelines(conn: &mut sqlx::PgConnection, owner: &str) -> R
 
 async fn run_due(app: &App) -> Result<()> {
     let due: Vec<(Uuid, i64, String)> = sqlx::query_as(
-        "SELECT s.project_id,s.id,s.owner FROM ci_pipeline_schedules s JOIN projects p ON p.id=s.project_id
+        "SELECT s.project_id,s.id,s.owner FROM ci_pipeline_schedules s JOIN forge_projects p ON p.id=s.project_id
          WHERE s.active AND s.next_run_at<=now() AND p.ready AND NOT p.archived AND p.deletion_marked_at IS NULL AND NOT forge_group_pending_deletion(p.namespace_id)
          ORDER BY s.next_run_at,s.id LIMIT 16",
     )

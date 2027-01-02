@@ -11,6 +11,10 @@ on:
       - Dockerfile
       - Cargo.toml
       - Cargo.lock
+      - build.rs
+      - migrations/**
+      - src/schema.rs
+      - src/schema/**
       - web/ce.zip
       - src/stock_ce_assets/ce-19.6.2.json
       - scripts/package-ce.py
@@ -136,7 +140,7 @@ jobs:
           bash qa/test-archive.sh "assets/gitcrab-v$VERSION-linux-$ARCH.tar.gz" "$VERSION" "$ARCH" || status=$?
           wait "$image_pid" || status=$?
           exit "$status"
-      - name: Rehearse upgrade from alpha.1 and recovery on independent volumes
+      - name: Rehearse fresh installation, restart and recovery on independent volumes
         timeout-minutes: 10
         run: bash qa/test-upgrade.sh
       - name: Test host installation with the local image
@@ -302,6 +306,6 @@ jobs:
       needs.release.outputs.published_attempt == github.run_attempt
     permissions:
       contents: read
-    uses: git-rust/git-crab-compat/.github/workflows/benchmark.yml@977e765bf83891b181c86f75cae6ceceb7aff509
+    uses: git-rust/git-crab-compat/.github/workflows/benchmark.yml@8ab02a090344d6aed41971ba2ca30d685b809257
     with:
       published_attempt: ${{ needs.release.outputs.published_attempt }}

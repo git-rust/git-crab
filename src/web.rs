@@ -401,7 +401,7 @@ async fn project_owner_for(
                 && !crate::v4::web_repository::guest(headers).is_empty() =>
         {
             let restricted: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT FROM projects WHERE id=forge_project_for_route($1,$2)
+                "SELECT EXISTS(SELECT FROM forge_projects WHERE id=forge_project_for_route($1,$2)
                   AND ready AND visibility='public' AND NOT forge_merge_requests_available(id,''))",
             )
             .bind(owner)

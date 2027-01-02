@@ -128,7 +128,7 @@ impl Thread {
         let mut tx = app.db.begin().await.map_err(internal)?;
         super::groups::lock_shared(&mut tx).await?;
         super::lifecycle::writable(&mut tx, ctx.project.id).await?;
-        sqlx::query("SELECT FROM projects WHERE id=$1 AND ready FOR SHARE")
+        sqlx::query("SELECT FROM forge_projects WHERE id=$1 AND ready FOR SHARE")
             .bind(ctx.project.id)
             .fetch_optional(&mut *tx)
             .await

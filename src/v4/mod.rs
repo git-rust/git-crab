@@ -1461,12 +1461,12 @@ async fn projects(
     let sort = q.order()?;
     let filter = "FROM forge_visible_projects($1) p WHERE (NOT $2 OR p.role='owner')
                 AND (NOT $6 OR p.direct_level IS NOT NULL OR p.group_level IS NOT NULL)
-                AND (NOT $7 OR EXISTS(SELECT FROM projects active WHERE active.id=p.id
+                AND (NOT $7 OR EXISTS(SELECT FROM forge_projects active WHERE active.id=p.id
                     AND NOT active.archived AND active.deletion_marked_at IS NULL
                     AND NOT forge_group_pending_deletion(active.namespace_id)
                     AND NOT forge_group_archived(active.namespace_id)))
                 AND (NOT $4 OR EXISTS(SELECT FROM project_stars s WHERE s.project_id=p.id AND s.username=$1))
-                AND ($5::text IS NULL OR EXISTS(SELECT FROM projects source WHERE source.id=p.id AND $5=ANY(source.topics)))
+                AND ($5::text IS NULL OR EXISTS(SELECT FROM forge_projects source WHERE source.id=p.id AND $5=ANY(source.topics)))
                 AND ($3='' OR strpos(lower(p.name),lower($3))>0 OR strpos(lower(p.display_name),lower($3))>0)";
     // A single snapshot keeps the count and page rows consistent under concurrent creation.
     let mut tx = app.db.begin().await.map_err(internal)?;

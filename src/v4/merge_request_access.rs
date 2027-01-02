@@ -60,7 +60,7 @@ pub(super) async fn anonymous_public_access(
     project: Uuid,
 ) -> WebResult<bool> {
     sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM projects WHERE id=$1 AND ready AND visibility='public'
+        "SELECT EXISTS(SELECT FROM forge_projects WHERE id=$1 AND ready AND visibility='public'
             AND merge_requests_access_level='enabled' AND forge_merge_requests_available(id,''))",
     )
     .bind(project)
@@ -93,7 +93,7 @@ async fn http_access(app: &App, path: &str, headers: &HeaderMap) -> WebResult<()
         .map_err(|_| missing())?;
     let (owner, name) = project.rsplit_once('/').unwrap_or(("", ""));
     let setting: Option<Option<Level>> = sqlx::query_scalar(
-        "SELECT merge_requests_access_level FROM projects WHERE ready AND
+        "SELECT merge_requests_access_level FROM forge_projects WHERE ready AND
          (api_id=$1 OR id=forge_project_for_route($2,$3))",
     )
     .bind(project.parse::<i64>().ok())

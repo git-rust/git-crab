@@ -158,7 +158,7 @@ fn deployed_pipeline(db: &Postgres, base: &str, path: &str, owner: &NamedTempFil
     assert!(sha.bytes().all(|c| c.is_ascii_hexdigit()));
     let fixture = format!(
         r#"WITH project AS (
-          SELECT id FROM projects WHERE name='private-chat'
+          SELECT id FROM public.forge_projects WHERE name='private-chat'
         ), env AS (
           INSERT INTO ci_environments(project_id,name,slug,tier)
           SELECT p.id,tier,tier,tier FROM project p CROSS JOIN (VALUES ('staging'),('production')) e(tier)

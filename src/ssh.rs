@@ -492,7 +492,7 @@ impl server::Handler for Connection {
                     "SELECT project.id, stored.username
                      FROM ssh_keys stored
                      JOIN project_deploy_keys grant_row ON grant_row.key_id=stored.id
-                     JOIN projects project ON project.id=grant_row.project_id
+                     JOIN forge_projects project ON project.id=grant_row.project_id
                      WHERE stored.id=$1 AND stored.deploy
                        AND stored.usage_type IN ('auth','auth_and_signing')
                        AND (stored.expires_at IS NULL OR stored.expires_at>clock_timestamp())

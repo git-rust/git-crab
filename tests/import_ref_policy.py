@@ -54,10 +54,10 @@ def exercise(root,env,fixture):
                         branch|{"project_id":7}]:
                 branchfile.write_text(json.dumps(bad))
                 assert load("bad",False).returncode
-                assert sql("SELECT count(*) FROM projects WHERE name='bad'")=="0"
+                assert sql("SELECT count(*) FROM projects WHERE path='bad'")=="0"
             branchfile.write_bytes(original_branch)
             sql("""CREATE FUNCTION before_visible() RETURNS trigger LANGUAGE plpgsql AS $$
-                BEGIN IF NEW.name='policy' AND NEW.ready THEN PERFORM pg_advisory_xact_lock(817421);
+                BEGIN IF NEW.path='policy' AND NEW.ready THEN PERFORM pg_advisory_xact_lock(817421);
                 END IF; RETURN NEW; END; $$;
                 CREATE TRIGGER wait_before_visible BEFORE UPDATE OF ready ON projects FOR EACH ROW EXECUTE FUNCTION before_visible();""")
             with subprocess.Popen(["psql","-XAtq",db],env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True) as lock:
@@ -70,7 +70,7 @@ def exercise(root,env,fixture):
                         time.sleep(.03)
                     else:raise AssertionError("project never reached publication")
                     assert smoke.api(base,"/api/v4/projects/alice%2Fpolicy",creds["alice"])[0]==404
-                    uuid=sql("SELECT id FROM projects WHERE name='policy' AND NOT ready")
+                    uuid=sql("SELECT storage_id FROM projects WHERE owner='alice' AND path='policy' AND NOT ready")
                     repo=root/"repos"/(uuid+".git")
                     config=repo/"forge-protected-branches.json"
                     saved=config.read_bytes()
@@ -82,7 +82,7 @@ def exercise(root,env,fixture):
                     lock.stdin.close()
             config.write_bytes(b"{}")
             assert b"differs from the reserved import" in load("policy",False).stderr
-            assert sql("SELECT ready FROM projects WHERE name='policy'")=="f"
+            assert sql("SELECT ready FROM projects WHERE owner='alice' AND path='policy'")=="f"
             config.write_bytes(saved)
             with ThreadPoolExecutor(2) as pool:
                 assert all(r.returncode==0 for r in pool.map(lambda _:load("policy"),range(2)))

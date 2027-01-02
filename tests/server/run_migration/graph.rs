@@ -141,8 +141,8 @@ fn restored_graph_rejects_changed_heads_extra_refs_and_corrupt_historical_lfs() 
     };
     verify("restored.json");
     let repo = |query: &str| repos.join(format!("{}.git", sql(&target.db, query)));
-    let project = repo("SELECT id FROM projects WHERE api_id=43");
-    let fork = repo("SELECT id FROM projects WHERE api_id=44");
+    let project = repo("SELECT id FROM public.forge_projects WHERE api_id=43");
+    let fork = repo("SELECT id FROM public.forge_projects WHERE api_id=44");
     let wiki = project.join("forge-wiki.git");
     let snippet = repo("SELECT repo_id FROM snippets WHERE id=7");
     let asset = project.join("forge-lfs").join(&oid[..2]).join(&oid[2..]);
@@ -161,7 +161,7 @@ fn restored_graph_rejects_changed_heads_extra_refs_and_corrupt_historical_lfs() 
         );
         sql(
             &target.db,
-            &format!("UPDATE projects SET default_branch='{name}' WHERE api_id=44"),
+            &format!("UPDATE public.forge_projects SET default_branch='{name}' WHERE api_id=44"),
         );
     };
     select("topic");

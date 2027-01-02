@@ -120,7 +120,7 @@ async fn advanced(
     let (parent_archived,subgroups,projects,scheduled):(bool,i64,i64,NaiveDate)=sqlx::query_as(
         "SELECT coalesce(forge_group_archived($1),false),
             (SELECT count(*) FROM namespaces WHERE $2=ANY(traversal_ids) AND id<>$2),
-            (SELECT count(*) FROM projects p JOIN namespaces n ON n.id=p.namespace_id WHERE $2=ANY(n.traversal_ids)),
+            (SELECT count(*) FROM forge_projects p JOIN namespaces n ON n.id=p.namespace_id WHERE $2=ANY(n.traversal_ids)),
             (statement_timestamp() AT TIME ZONE 'UTC')::date + forge_deletion_days()"
     ).bind(g.parent_id).bind(g.id).fetch_one(conn).await.map_err(internal)?;
     let date = g.permanent_deletion_date.unwrap_or(scheduled);

@@ -50,7 +50,7 @@ async fn resolve(
     }
     let suffix = label.rsplit_once('-').map(|(_, x)| x);
     let sites = sqlx::query_as::<_, Site>(&format!(
-        "SELECT {} FROM projects p
+        "SELECT {} FROM forge_projects p
         WHERE p.ready AND p.deletion_marked_at IS NULL AND p.pages_access_level<>'disabled'
         AND (split_part(p.owner,'/',1)=$1 OR p.pages_suffix=$2)
         AND EXISTS(SELECT FROM pages_deployments d WHERE d.project_id=p.id AND d.status='active')

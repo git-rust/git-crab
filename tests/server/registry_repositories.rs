@@ -500,7 +500,7 @@ fn registry_repository_sidecar_preserves_ids_and_sequence() {
 
     let new_repository = |name| {
         sql(&format!(
-            "INSERT INTO {repos}(project_id,name) SELECT id,'{name}' FROM projects WHERE name='demo' RETURNING id"
+            "INSERT INTO {repos}(project_id,name) SELECT id,'{name}' FROM public.forge_projects WHERE name='demo' RETURNING id"
         ))
     };
     assert_eq!(new_repository("local"), "115");

@@ -248,7 +248,7 @@ impl Target {
         // Independent root namespaces never need to wait for each other's DNS.
         sqlx::query(
             "SELECT pg_advisory_xact_lock(734904,hashtext(traversal_ids[1]::text||':'||$3))
-             FROM namespaces WHERE id=coalesce($2,(SELECT namespace_id FROM projects WHERE id=$1))",
+             FROM namespaces WHERE id=coalesce($2,(SELECT namespace_id FROM forge_projects WHERE id=$1))",
         )
         .bind(self.project)
         .bind(self.group)
@@ -271,7 +271,7 @@ impl Target {
 
     async fn parent(self, db: &mut PgConnection, slug: &str) -> WebResult<Setting> {
         let group: Option<i64> = sqlx::query_scalar(
-            "SELECT coalesce((SELECT namespace_id FROM projects WHERE id=$1),
+            "SELECT coalesce((SELECT namespace_id FROM forge_projects WHERE id=$1),
                         (SELECT parent_id FROM namespaces WHERE id=$2))",
         )
         .bind(self.project)
@@ -422,7 +422,7 @@ pub(super) async fn project_form(
         events
     };
     let parent: Option<Setting> = sqlx::query_as(
-        "SELECT * FROM integration_sources(NULL,(SELECT namespace_id FROM projects WHERE id=$1))
+        "SELECT * FROM integration_sources(NULL,(SELECT namespace_id FROM forge_projects WHERE id=$1))
          WHERE slug=$2 AND active",
     )
     .bind(project)

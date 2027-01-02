@@ -36,7 +36,7 @@ pub(crate) async fn repository(
         return Ok(None);
     };
     sqlx::query_scalar(&format!(
-        "SELECT p.id FROM projects p JOIN namespaces n ON n.id=p.namespace_id
+        "SELECT p.id FROM forge_projects p JOIN namespaces n ON n.id=p.namespace_id
         JOIN deploy_tokens t ON t.project_id=p.id OR t.namespace_id=ANY(n.traversal_ids)
         WHERE {ACTIVE} AND p.id=forge_project_for_route($3,$4) AND p.ready
         AND 'read_repository'=ANY(t.scopes) AND forge_repository_code_enabled(p.id)"
@@ -64,7 +64,7 @@ impl Registry {
     pub(crate) async fn contains(&self, db: &mut PgConnection, project: Uuid) -> WebResult<bool> {
         sqlx::query_scalar(
             "SELECT ($1 IS NOT NULL AND p.id=$1) OR ($2 IS NOT NULL AND $2=ANY(n.traversal_ids))
-            FROM projects p JOIN namespaces n ON n.id=p.namespace_id WHERE p.id=$3",
+            FROM forge_projects p JOIN namespaces n ON n.id=p.namespace_id WHERE p.id=$3",
         )
         .bind(self.project_id)
         .bind(self.namespace_id)
@@ -82,7 +82,7 @@ impl Registry {
             "SELECT EXISTS(SELECT FROM namespaces n
              WHERE n.kind='group' AND (n.id=$1 OR n.full_path=$2)
              AND (n.visibility='public' OR $3=ANY(n.traversal_ids)
-                  OR EXISTS(SELECT FROM projects p JOIN namespaces pn ON pn.id=p.namespace_id
+                  OR EXISTS(SELECT FROM forge_projects p JOIN namespaces pn ON pn.id=p.namespace_id
                             WHERE p.id=$4 AND p.ready AND n.id=ANY(pn.traversal_ids))))",
         )
         .bind(group.parse::<i64>().ok())

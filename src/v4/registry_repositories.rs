@@ -51,7 +51,7 @@ struct RegistryRepository {
 async fn visible_project(tx: &mut sqlx::PgConnection, actor: &str, id: &str) -> WebResult<Project> {
     let project = find_from_connection(&mut *tx, actor, id, VISIBLE_PROJECTS).await?;
     let (active, level): (bool, super::ci_visibility::Level) =
-        sqlx::query_as("SELECT deletion_marked_at IS NULL AND NOT forge_group_pending_deletion(namespace_id),container_registry_access_level FROM projects WHERE id=$1")
+        sqlx::query_as("SELECT deletion_marked_at IS NULL AND NOT forge_group_pending_deletion(namespace_id),container_registry_access_level FROM forge_projects WHERE id=$1")
             .bind(project.id)
             .fetch_one(&mut *tx)
             .await

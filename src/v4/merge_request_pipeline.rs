@@ -236,7 +236,7 @@ pub(super) async fn may_create(
         return Ok(false);
     }
     let level: Option<ci_visibility::Level> =
-        sqlx::query_scalar("SELECT builds_access_level FROM projects WHERE id=$1")
+        sqlx::query_scalar("SELECT builds_access_level FROM forge_projects WHERE id=$1")
             .bind(repo.id)
             .fetch_one(db)
             .await
@@ -263,7 +263,7 @@ pub(super) async fn can_create_in_target(
     if fork {
         return sqlx::query_scalar(
             "SELECT ci_allow_fork_pipelines_to_run_in_parent_project
-            FROM projects WHERE id=$1 FOR SHARE",
+            FROM forge_projects WHERE id=$1 FOR SHARE",
         )
         .bind(repo.id)
         .fetch_one(db)
@@ -457,9 +457,9 @@ async fn load(
             p.api_id project_id,p.owner||'/'||p.name project_path,source.id source_uuid,
             source.api_id source_project_id,source.owner||'/'||source.name source_project_path,
             diff.id diff_id,diff.base_commit_sha diff_base
-         FROM review_details r JOIN projects p ON p.id=r.project_id
+         FROM review_details r JOIN forge_projects p ON p.id=r.project_id
          LEFT JOIN review_sources f ON f.review_id=r.id
-         JOIN projects source ON source.id=coalesce(f.source_project_id,r.project_id)
+         JOIN forge_projects source ON source.id=coalesce(f.source_project_id,r.project_id)
          JOIN LATERAL (
             SELECT v.id,v.base_commit_sha FROM review_diff_versions v
             LEFT JOIN gitlab_review_external_diffs d ON d.version_id=v.id

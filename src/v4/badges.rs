@@ -223,7 +223,7 @@ async fn list(
     // Only lists include inherited group badges. Individual operations always
     // require the owning group or project, even for a maintainer of both.
     let scope="FROM badges WHERE (project_id=$1 OR group_id=$2 OR group_id IN (
-        SELECT unnest(n.traversal_ids) FROM projects p JOIN namespaces n ON n.id=p.namespace_id WHERE p.id=$1
+        SELECT unnest(n.traversal_ids) FROM forge_projects p JOIN namespaces n ON n.id=p.namespace_id WHERE p.id=$1
     )) AND ($3::text IS NULL OR name=$3)";
     let total: i64 = sqlx::query_scalar(&format!("SELECT count(*) {scope}"))
         .bind(source.project)

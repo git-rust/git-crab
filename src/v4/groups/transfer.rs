@@ -246,7 +246,7 @@ async fn run(app: &App, id: i64) -> WebResult<()> {
             require_two_factor_authentication=n.require_two_factor_authentication AND root.allow_mfa_for_subgroups
             FROM namespaces p JOIN namespaces root ON root.id=p.traversal_ids[1] WHERE p.id=$2 AND $1=ANY(n.traversal_ids)")
             .bind(id).bind(destination).execute(&mut *tree.tx).await.map_err(internal)?;
-        sqlx::query("UPDATE projects p SET visibility=forge_project_visibility_for(n.full_path,p.visibility)
+        sqlx::query("UPDATE forge_projects p SET visibility=forge_project_visibility_for(n.full_path,p.visibility)
             FROM namespaces n WHERE n.id=p.namespace_id AND $1=ANY(n.traversal_ids)")
             .bind(id).execute(&mut *tree.tx).await.map_err(internal)?;
     } else {

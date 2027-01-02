@@ -339,7 +339,7 @@ pub(crate) async fn worker(app: App) {
 async fn run_pending(app: &App) -> Result<()> {
     let candidates = sqlx::query_as::<_, Candidate>(
         "SELECT c.project_id,j.pipeline_id,j.id AS job_id,coalesce(j.retry_actor,c.actor) AS actor
-         FROM ci_jobs j JOIN ci_pipelines c ON c.id=j.pipeline_id JOIN projects p ON p.id=c.project_id
+         FROM ci_jobs j JOIN ci_pipelines c ON c.id=j.pipeline_id JOIN forge_projects p ON p.id=c.project_id
          WHERE j.bridge_includes IS NOT NULL AND j.status='pending' AND NOT j.retried
          AND j.downstream_pipeline_id IS NULL AND ci_resource_available(j.resource_group_id,j.pipeline_id)
          AND p.ready AND NOT p.archived AND p.deletion_marked_at IS NULL AND NOT forge_group_pending_deletion(p.namespace_id)
@@ -527,7 +527,7 @@ async fn destination_access(
         DestinationMode::Inspect => {
             if repo.permission < Permission::Write
                 || !sqlx::query_scalar::<_, bool>(
-                    "SELECT NOT archived AND deletion_marked_at IS NULL AND NOT forge_group_pending_deletion(namespace_id) FROM projects WHERE id=$1",
+                    "SELECT NOT archived AND deletion_marked_at IS NULL AND NOT forge_group_pending_deletion(namespace_id) FROM forge_projects WHERE id=$1",
                 )
                 .bind(repo.id)
                 .fetch_optional(&mut *db)
@@ -624,7 +624,7 @@ async fn launch_project(
             // and then reports its failure. Role denials keep the bridge permission reason.
             let restricted_role = error.1 == pipeline_variables::POLICY_DENIAL
                 && sqlx::query_scalar::<_, bool>(
-                    "SELECT pipeline_variable_role<>'no_one_allowed' FROM projects WHERE id=$1",
+                    "SELECT pipeline_variable_role<>'no_one_allowed' FROM forge_projects WHERE id=$1",
                 )
                 .bind(repo.id)
                 .fetch_one(&mut *db)

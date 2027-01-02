@@ -173,7 +173,7 @@ pub(in crate::v4) async fn load(app: &App, project: &Project) -> WebResult<Optio
     let spec =
         catalog::spec(&row.slug, false, false).map_err(|_| internal("Missing issue tracker"))?;
     let internal_disabled =
-        sqlx::query_scalar("SELECT issues_access_level='disabled' FROM projects WHERE id=$1")
+        sqlx::query_scalar("SELECT issues_access_level='disabled' FROM forge_projects WHERE id=$1")
             .bind(project.id)
             .fetch_one(&app.db)
             .await

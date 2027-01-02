@@ -243,7 +243,7 @@ pub async fn backup(db: &PgPool, dsn: &str, repos: &Path, destination: &Path) ->
     separate_paths(repos, destination)?;
     let _lock = lock_storage(repos)?;
     let mut registered: Vec<(Uuid, bool)> =
-        sqlx::query_as("SELECT id,ready FROM projects ORDER BY id")
+        sqlx::query_as("SELECT storage_id,ready FROM public.projects ORDER BY storage_id")
             .fetch_all(db)
             .await?;
     let (current, legacy): (bool, bool) = sqlx::query_as(
@@ -262,6 +262,11 @@ pub async fn backup(db: &PgPool, dsn: &str, repos: &Path, destination: &Path) ->
         registered.extend(snippets);
         registered.sort_unstable_by_key(|(id, _)| *id);
     }
+    let expected_ci_key: Option<String> = sqlx::query_scalar(
+        "SELECT encode(fingerprint,'hex') FROM public.ci_variable_key_state WHERE singleton",
+    )
+    .fetch_optional(db)
+    .await?;
     create_private_dir(destination)?;
     let archives = destination.join("repositories");
     create_private_dir(&archives)?;
@@ -333,23 +338,11 @@ pub async fn backup(db: &PgPool, dsn: &str, repos: &Path, destination: &Path) ->
         destination,
         "ci-variable-key",
     )?;
-    // Older databases can be backed up offline before their first migration.
-    let has_key_table: bool =
-        sqlx::query_scalar("SELECT to_regclass('public.ci_variable_key_state') IS NOT NULL")
-            .fetch_one(db)
-            .await?;
-    if has_key_table {
-        let expected: Option<String> = sqlx::query_scalar(
-            "SELECT encode(fingerprint,'hex') FROM ci_variable_key_state WHERE singleton",
-        )
-        .fetch_optional(db)
-        .await?;
-        if let Some(expected) = expected {
-            ensure!(
-                ci_key_sha256.as_ref() == Some(&expected),
-                "CI variable key missing or mismatched in backup"
-            );
-        }
+    if let Some(expected) = expected_ci_key {
+        ensure!(
+            ci_key_sha256.as_ref() == Some(&expected),
+            "CI variable key missing or mismatched in backup"
+        );
     }
     let database_schema =
         sqlx::query_scalar("SELECT max(version) FROM _sqlx_migrations WHERE success")
@@ -642,17 +635,18 @@ pub async fn restore(
     require_empty(db).await?;
     separate_paths(source, repos)?;
     let snapshot = read_manifest(source)?;
-    if let Some(schema) = snapshot.database_schema {
-        let latest = gitcrab_schema::migrator()
-            .iter()
-            .map(|migration| migration.version)
-            .max()
-            .unwrap_or(0);
-        ensure!(
-            schema <= latest,
-            "snapshot database schema {schema} needs a newer GitCrab server"
-        );
-    }
+    let schema = snapshot
+        .database_schema
+        .context("missing snapshot database schema")?;
+    let migrator = gitcrab_schema::migrator();
+    ensure!(
+        migrator.iter().any(|migration| migration.version >= schema),
+        "snapshot database schema {schema} needs a newer GitCrab server"
+    );
+    ensure!(
+        migrator.iter().any(|migration| migration.version == schema),
+        "unsupported snapshot database schema {schema}"
+    );
     let guard = if resume {
         ensure!(
             fs::symlink_metadata(repos)?.is_dir(),

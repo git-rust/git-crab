@@ -79,7 +79,7 @@ async fn branch_options(
     let names: Vec<String> = sqlx::query_scalar(
         "SELECT CASE WHEN $4 THEN r.source_branch ELSE r.target_branch END AS branch
          FROM forge_visible_projects($1) v JOIN reviews r ON r.project_id=v.id
-         JOIN namespaces n ON n.id=v.namespace_id JOIN projects p ON p.id=v.id
+         JOIN namespaces n ON n.id=v.namespace_id JOIN forge_projects p ON p.id=v.id
          WHERE ($2::bigint IS NULL OR v.api_id=$2)
            AND ($3::bigint IS NULL OR $3=ANY(n.traversal_ids))
            AND p.deletion_marked_at IS NULL AND NOT forge_group_pending_deletion(n.id)
@@ -160,7 +160,7 @@ pub(super) async fn labels(
     let actor = crate::access::identify_v4(&app.db, &headers).await?;
     let rows: Vec<(i64,String,String,Option<i64>)> = sqlx::query_as(
         "SELECT DISTINCT l.id,l.name,l.color,p.api_id
-         FROM project_labels l LEFT JOIN projects p ON p.id=l.project_id
+         FROM project_labels l LEFT JOIN forge_projects p ON p.id=l.project_id
          WHERE NOT l.archived AND strpos(lower(l.name),lower($2))>0 AND EXISTS (
              SELECT FROM forge_visible_projects($1) v WHERE forge_planning_scope(v.id,l.project_id,l.group_id)
                  AND forge_issues_available(v.id,$1))

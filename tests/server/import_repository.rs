@@ -121,17 +121,39 @@ fn imports_bare_git_repositories_with_read_only_previews_and_safe_retries() {
     let load = |name| import(&source, &storage, name, dsn).output().unwrap();
     let path = "/api/v4/projects/alice%2Farchived";
     let project_exists = || request(&base, path, &owner_auth).0;
-    let project_count = || sql(dsn, "SELECT count(*) FROM projects WHERE name='archived'");
+    let project_count = || {
+        sql(
+            dsn,
+            "SELECT count(*) FROM public.forge_projects WHERE name='archived'",
+        )
+    };
 
     sql(
         dsn,
         "CREATE ROLE import_preview LOGIN;\
               ALTER ROLE import_preview SET default_transaction_read_only TO on;\
               GRANT USAGE ON SCHEMA public TO import_preview;\
-              GRANT SELECT ON namespaces,projects,_sqlx_migrations TO import_preview",
+              GRANT SELECT ON namespaces,public.forge_projects,_sqlx_migrations TO import_preview",
     );
     let mut reader_dsn = dsn.clone();
     reader_dsn.set_username("import_preview").unwrap();
+    assert!(
+        Command::new("psql")
+            .args([
+                "-XAtq",
+                "-v",
+                "ON_ERROR_STOP=1",
+                "-v",
+                "VERBOSITY=verbose",
+                reader_dsn.as_str(),
+                "-c",
+                "SELECT id FROM public.forge_projects LIMIT 1",
+            ])
+            .output()
+            .is_ok_and(|out| !out.status.success()
+                && String::from_utf8_lossy(&out.stderr).contains("42501"))
+    );
+    sql(dsn, "GRANT SELECT ON public.projects TO import_preview");
     let fresh_storage = root.join("missing-storage-parent/repos");
     let plan = |storage: &Path| -> Value {
         let response = checked(import(&source, storage, "archived", &reader_dsn).arg("--dry-run"));
@@ -279,7 +301,10 @@ fn imports_bare_git_repositories_with_read_only_previews_and_safe_retries() {
         source_refs
     );
     checked(owner.git(&clone).args(["fsck", "--full"]));
-    let uuid = sql(dsn, "SELECT id FROM projects WHERE name='archived'");
+    let uuid = sql(
+        dsn,
+        "SELECT storage_id FROM public.projects WHERE path='archived'",
+    );
     let repository = storage.join(format!("{uuid}.git"));
     assert_eq!(refs(&repository), original_refs);
     assert!(!repository.join("hooks/local-example").exists());
@@ -299,8 +324,16 @@ fn imports_bare_git_repositories_with_read_only_previews_and_safe_retries() {
             .contains("refs/forge/private-local-copy")
     );
 
-    sql(dsn, "UPDATE projects SET ready=false WHERE name='archived'");
-    let ready = || sql(dsn, "SELECT ready FROM projects WHERE name='archived'");
+    sql(
+        dsn,
+        "UPDATE public.forge_projects SET ready=false WHERE name='archived'",
+    );
+    let ready = || {
+        sql(
+            dsn,
+            "SELECT ready FROM public.forge_projects WHERE name='archived'",
+        )
+    };
     assert_eq!(project_exists(), 404);
     let preview = plan(&storage);
     assert_eq!(preview["action"], "resume");

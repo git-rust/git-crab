@@ -206,7 +206,7 @@ pub(super) async fn transfer(
     groups::lock(&mut tx).await?;
     let (old_owner, old_slug) = id.rsplit_once('/').unwrap_or(("", ""));
     let (project,old_namespace,slug,display,role):(Uuid,i64,String,String,String)=sqlx::query_as(
-        "SELECT p.id,p.namespace_id,p.name,a.display_name,a.role FROM projects p JOIN project_access a ON a.id=p.id
+        "SELECT p.id,p.namespace_id,p.name,a.display_name,a.role FROM forge_projects p JOIN project_access a ON a.id=p.id
         WHERE a.actor=$1 AND (p.api_id=$2 OR p.id=forge_project_for_route($3,$4)) FOR UPDATE OF p")
         .bind(&actor).bind(id.parse::<i64>().ok()).bind(old_owner).bind(old_slug).fetch_optional(&mut *tx).await
         .map_err(internal)?.ok_or_else(missing)?;
@@ -232,7 +232,7 @@ pub(super) async fn transfer(
     }
     super::admin_accounts::require_project_creation(&mut tx, &path, None).await?;
     ensure_registry_path_can_change(&mut tx, project).await?;
-    let collision:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM projects WHERE namespace_id=$1 AND (name=$2 OR coalesce(display_name,name)=$3))")
+    let collision:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM forge_projects WHERE namespace_id=$1 AND (name=$2 OR coalesce(display_name,name)=$3))")
         .bind(destination).bind(&slug).bind(display).fetch_one(&mut *tx).await.map_err(internal)?;
     if collision {
         return Err(WebError(
@@ -266,7 +266,7 @@ pub(super) async fn transfer(
     .await
     .map_err(internal)?;
     sqlx::query(
-        "UPDATE projects p SET owner=$2,
+        "UPDATE forge_projects p SET owner=$2,
             shared_runners_enabled=p.shared_runners_enabled AND
                 (n.shared_runners_enabled OR n.allow_descendants_override_disabled_shared_runners)
          FROM namespaces n WHERE p.id=$1 AND n.id=$3",

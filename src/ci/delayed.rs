@@ -141,7 +141,7 @@ async fn enqueue(app: &App, pipeline: DuePipeline) -> Result<()> {
         Ok(permission) => {
             let enabled: bool = sqlx::query_scalar(
                 "SELECT builds_access_level IS DISTINCT FROM 'disabled' AND forge_repository_code_readable(id,$2)
-                 FROM projects WHERE id=$1 FOR SHARE",
+                 FROM forge_projects WHERE id=$1 FOR SHARE",
             )
             .bind(repo.id).bind(&repo.actor).fetch_one(&mut *tx).await?;
             enabled

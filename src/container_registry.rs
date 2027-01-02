@@ -230,7 +230,7 @@ async fn project(
             (a.role IN ('reader','writer','maintainer','owner')
                 OR (p.container_registry_access_level='enabled' AND
                      (p.visibility='public' OR (p.visibility='internal' AND forge_can_read_internal($1))))) IS TRUE AS readable
-        FROM namespace_routes r JOIN projects p ON p.id=r.project_id JOIN namespaces n ON n.id=p.namespace_id
+        FROM namespace_routes r JOIN forge_projects p ON p.id=r.project_id JOIN namespaces n ON n.id=p.namespace_id
         LEFT JOIN project_access a ON a.id=p.id AND a.actor=$1
         WHERE r.full_path=ANY($2) AND p.ready AND p.deletion_marked_at IS NULL AND NOT forge_group_pending_deletion(p.namespace_id) AND p.container_registry_access_level<>'disabled'
         ORDER BY length(r.full_path) DESC LIMIT 1 FOR SHARE OF p")
@@ -427,7 +427,7 @@ async fn issue(app: &App, headers: &HeaderMap, query: &str) -> WebResult<String>
             "INSERT INTO container_registry_repositories(project_id,name)
              SELECT input.project_id,input.name
              FROM unnest($1::uuid[],$2::text[]) AS input(project_id,name)
-             JOIN projects p ON p.id=input.project_id
+             JOIN forge_projects p ON p.id=input.project_id
              WHERE p.ready AND NOT p.archived AND p.deletion_marked_at IS NULL AND NOT forge_group_pending_deletion(p.namespace_id)
              ON CONFLICT(project_id,name) DO NOTHING",
         )

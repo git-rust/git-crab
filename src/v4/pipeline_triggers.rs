@@ -351,7 +351,7 @@ async fn available_job<'c>(
             coalesce(j.deadline_at>clock_timestamp(),false) AS unexpired,
             p.ready AND p.deletion_marked_at IS NULL AND NOT forge_group_pending_deletion(p.namespace_id) AS project_available
          FROM ci_jobs j JOIN ci_pipelines c ON c.id=j.pipeline_id
-         JOIN projects p ON p.id=c.project_id WHERE j.job_token_digest=$1 {lock}"
+         JOIN forge_projects p ON p.id=c.project_id WHERE j.job_token_digest=$1 {lock}"
     ))
     .bind(digest)
     .fetch_optional(db)
@@ -494,7 +494,7 @@ async fn start_pipeline(
     // Take the project lock before its allowlist rows, the same order used by allowlist edits.
     let builds_enabled: bool = sqlx::query_scalar(
         "SELECT builds_access_level IS DISTINCT FROM 'disabled'
-         FROM projects WHERE id=$1 AND ready FOR SHARE",
+         FROM forge_projects WHERE id=$1 AND ready FOR SHARE",
     )
     .bind(repo.id)
     .fetch_optional(&mut *tx)

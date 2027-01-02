@@ -239,7 +239,7 @@ pub(super) async fn response(
         });
     let write = writer(ctx)
         && sqlx::query_scalar::<_, bool>(
-            "SELECT NOT archived AND deletion_marked_at IS NULL AND NOT forge_group_pending_deletion(namespace_id) FROM projects WHERE id=$1",
+            "SELECT NOT archived AND deletion_marked_at IS NULL AND NOT forge_group_pending_deletion(namespace_id) FROM forge_projects WHERE id=$1",
         )
         .bind(ctx.project.id)
         .fetch_one(&mut *tx)

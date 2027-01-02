@@ -376,7 +376,7 @@ pub(super) async fn allows(
                      WHERE m.actor=$1 AND m.namespace_id=ANY(n.traversal_ids)),coalesce(n.kind='user' AND n.personal_owner=$1,false),
                      EXISTS(SELECT FROM project_membership m WHERE m.actor=$1 AND m.id=p.id),
                      p.visibility='public' AND forge_repository_code_readable(p.id,'')
-                 FROM projects p JOIN namespaces n ON n.id=p.namespace_id
+                 FROM forge_projects p JOIN namespaces n ON n.id=p.namespace_id
                  WHERE p.ready AND (p.api_id=$2 OR p.id=forge_project_for_route($3,$4))",
             ).bind(actor).bind(key.parse::<i64>().ok()).bind(owner).bind(name)
             .fetch_optional(&mut *db).await.map_err(internal)?;

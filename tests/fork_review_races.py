@@ -43,7 +43,7 @@ exec {shlex.quote(shutil.which("git"))} "$@"
             upstream=gl["author"].projects.get(parent.id)
             fork=gl["author"].projects.get(upstream.forks.create({"path":"fork"}).id)
             def repo(project):
-                ident=smoke.run("psql","-XAtq",db,"-c",f"SELECT id FROM projects WHERE api_id={project.id}",env=env).stdout.decode().strip()
+                ident=smoke.run("psql","-XAtq",db,"-c",f"SELECT storage_id FROM projects WHERE id={project.id}",env=env).stdout.decode().strip()
                 return root/"repos"/(ident+".git")
             source,target=repo(fork),repo(parent)
             clone=root/"checkout"

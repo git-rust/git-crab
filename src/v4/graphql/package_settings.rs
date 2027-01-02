@@ -90,7 +90,7 @@ async fn membership<'c>(
         }
         SettingsScope::Project { id, parent } => {
             sqlx::query_scalar(
-                "SELECT EXISTS(SELECT FROM project_access a JOIN projects p ON p.id=a.id
+                "SELECT EXISTS(SELECT FROM project_access a JOIN forge_projects p ON p.id=a.id
                WHERE a.id=$1 AND a.actor=$2 AND p.namespace_id=$3
                  AND greatest(a.direct_level,a.group_level)>=40
                  AND p.packages_enabled AND p.package_registry_level<>'disabled'
@@ -191,7 +191,7 @@ pub(super) async fn update(ctx: &Context<'_>, input: SettingsInput) -> Result<Se
         .map_err(graphql_error)?;
     let route: Option<(i64, Option<Uuid>)> = sqlx::query_as(
         "SELECT coalesce(r.namespace_id,p.namespace_id),p.id
-         FROM namespace_routes r LEFT JOIN projects p ON p.id=r.project_id
+         FROM namespace_routes r LEFT JOIN forge_projects p ON p.id=r.project_id
          WHERE r.full_path=$1 AND (r.namespace_id IS NOT NULL OR p.ready)",
     )
     .bind(input.namespace_path.as_str())

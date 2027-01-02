@@ -892,7 +892,7 @@ impl ProjectObject {
         }
         let request = ctx.data::<ApiRequest>()?;
         let upstream: Option<i64> = sqlx::query_scalar(
-            "SELECT p.api_id FROM project_forks f JOIN projects p ON p.id=f.parent_id
+            "SELECT p.api_id FROM project_forks f JOIN forge_projects p ON p.id=f.parent_id
              WHERE f.project_id=$1 AND (NOT $2 OR
                (p.merge_requests_access_level<>'disabled' AND
                 array_position(ARRAY['private','internal','public'],p.visibility)
@@ -1635,7 +1635,7 @@ impl ProjectObject {
                 .any(|field| fields.field(field).exists())
         {
             sqlx::query_scalar(
-                "SELECT EXISTS(SELECT FROM project_membership m JOIN projects p ON p.id=m.id
+                "SELECT EXISTS(SELECT FROM project_membership m JOIN forge_projects p ON p.id=m.id
                  WHERE m.id=$1 AND m.actor=$2 AND greatest(m.direct_level,m.group_level)>=$3
                  AND NOT p.archived AND p.deletion_marked_at IS NULL
                  AND NOT forge_group_archived(p.namespace_id) AND NOT forge_group_pending_deletion(p.namespace_id))",
@@ -4188,7 +4188,7 @@ async fn project_for_schedule(request: &ApiRequest, id: &ScheduleId) -> Result<S
         return Err(Error::new(DENIED));
     }
     let project: i64 = sqlx::query_scalar(
-        "SELECT p.api_id FROM ci_pipeline_schedules s JOIN projects p ON p.id=s.project_id WHERE s.id=$1",
+        "SELECT p.api_id FROM ci_pipeline_schedules s JOIN forge_projects p ON p.id=s.project_id WHERE s.id=$1",
     )
     .bind(id.0)
     .fetch_optional(&request.app.db)
@@ -4244,7 +4244,7 @@ async fn stop_environment(
     }
     let number = input.id.0;
     let project: i64 = sqlx::query_scalar(
-        "SELECT p.api_id FROM ci_environments e JOIN projects p ON p.id=e.project_id WHERE e.id=$1",
+        "SELECT p.api_id FROM ci_environments e JOIN forge_projects p ON p.id=e.project_id WHERE e.id=$1",
     )
     .bind(number)
     .fetch_optional(&request.app.db)

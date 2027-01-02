@@ -529,7 +529,7 @@ impl RepositoryObject {
         let (archived, can_edit, can_push) = if actions_requested {
             let request = ctx.data::<ApiRequest>()?;
             let (archived, scheduled_for_deletion): (bool, bool) = sqlx::query_as(
-                "SELECT archived, deletion_marked_at IS NOT NULL OR forge_group_pending_deletion(namespace_id) FROM projects WHERE id=$1",
+                "SELECT archived, deletion_marked_at IS NOT NULL OR forge_group_pending_deletion(namespace_id) FROM forge_projects WHERE id=$1",
             )
             .bind(self.repo.id)
             .fetch_optional(&request.app.db)

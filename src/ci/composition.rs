@@ -428,7 +428,7 @@ pub(super) async fn include_variables(
 ) -> Result<BTreeMap<&'static str, String>> {
     let query = sqlx::query_as::<_, (i64, String, String, String, String, String, i64)>(
         "SELECT api_id,owner,name,display_name,visibility,default_branch,namespace_id
-         FROM projects WHERE id=$1",
+         FROM forge_projects WHERE id=$1",
     )
     .bind(repo.id);
     let (id, namespace, name, title, visibility, default_branch, namespace_id) =

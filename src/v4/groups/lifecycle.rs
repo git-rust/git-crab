@@ -54,7 +54,7 @@ pub(super) struct Tree {
 // Project transitions and Git writes acquire their repository lock before the
 // grant lock. Retry if a concurrent create or transfer changed this snapshot.
 pub(super) async fn lock_tree(app: &App, id: i64) -> WebResult<Tree> {
-    const IDS: &str = "SELECT p.id FROM projects p JOIN namespaces n ON n.id=p.namespace_id
+    const IDS: &str = "SELECT p.id FROM forge_projects p JOIN namespaces n ON n.id=p.namespace_id
         WHERE $1=ANY(n.traversal_ids) AND p.ready ORDER BY p.id";
     for _ in 0..3 {
         let projects: Vec<Uuid> = sqlx::query_scalar(IDS)
@@ -150,7 +150,7 @@ pub(super) async fn edit(tree: &mut Tree, group: &Namespace, input: &EditGroup) 
                 THEN 'is not allowed since the parent group has a '||(SELECT visibility FROM namespaces WHERE id=$2)||' visibility.'
                 WHEN EXISTS(SELECT FROM namespaces WHERE parent_id=$1 AND visibility<>$3 AND ($3='private' OR visibility='public'))
                 THEN 'is not allowed since there are sub-groups with higher visibility.'
-                WHEN EXISTS(SELECT FROM projects WHERE namespace_id=$1 AND visibility<>$3 AND ($3='private' OR visibility='public'))
+                WHEN EXISTS(SELECT FROM forge_projects WHERE namespace_id=$1 AND visibility<>$3 AND ($3='private' OR visibility='public'))
                 THEN 'is not allowed since this group contains projects with higher visibility.'
             END")
             .bind(group.id).bind(group.parent_id).bind(level).fetch_one(&mut *tree.tx).await.map_err(internal)?;
@@ -373,7 +373,7 @@ async fn expire(app: &App, id: i64) -> WebResult<()> {
             // A failed initialization may leave a reserved route with no Git
             // directory. Lock those unpublished rows against a concurrent retry.
             let reserved: Vec<Uuid> = sqlx::query_scalar(
-                "SELECT p.id FROM projects p
+                "SELECT p.id FROM forge_projects p
                 JOIN namespaces n ON n.id=p.namespace_id WHERE $1=ANY(n.traversal_ids)
                 AND NOT p.ready ORDER BY p.id FOR UPDATE OF p",
             )

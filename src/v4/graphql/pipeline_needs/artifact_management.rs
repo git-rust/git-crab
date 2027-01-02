@@ -218,7 +218,7 @@ pub(in crate::v4::graphql) async fn jobs(
     let statuses = values(filter.statuses);
     let sources = values(filter.sources);
     let predicate = "FROM ci_jobs j JOIN ci_pipelines c ON c.id=j.pipeline_id
-        JOIN projects p ON p.id=c.project_id
+        JOIN forge_projects p ON p.id=c.project_id
         WHERE c.project_id=$1
           AND ($3::boolean IS NULL OR (j.artifact_access<=$2 AND $3=(
               EXISTS(SELECT FROM ci_job_artifacts a WHERE a.job_id=j.id)
@@ -543,7 +543,7 @@ pub(in crate::v4::graphql) async fn job_artifacts(
 async fn project_for_job(request: &ApiRequest, job: i64) -> Result<String> {
     let project: i64 = sqlx::query_scalar(
         "SELECT p.api_id FROM ci_jobs j JOIN ci_pipelines c ON c.id=j.pipeline_id
-         JOIN projects p ON p.id=c.project_id WHERE j.id=$1",
+         JOIN forge_projects p ON p.id=c.project_id WHERE j.id=$1",
     )
     .bind(job)
     .fetch_optional(&request.app.db)
@@ -573,7 +573,7 @@ async fn deletion(
     }
     ci_visibility::existing_reader(&mut *tx, &project).await?;
     let active: bool = sqlx::query_scalar(
-        "SELECT NOT archived AND deletion_marked_at IS NULL AND NOT forge_group_pending_deletion(namespace_id) FROM projects WHERE id=$1 FOR SHARE",
+        "SELECT NOT archived AND deletion_marked_at IS NULL AND NOT forge_group_pending_deletion(namespace_id) FROM forge_projects WHERE id=$1 FOR SHARE",
     )
     .bind(project.id)
     .fetch_one(&mut *tx)

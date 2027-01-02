@@ -79,7 +79,7 @@ pub(in crate::v4) struct Links {
 // gaining administrator access to the integration or to other endpoints.
 pub(in crate::v4) async fn links(app: &App, project: &Project, actor: &str) -> WebResult<Links> {
     let (builtin,issues)=sqlx::query_as("SELECT wiki_access_level='enabled' OR (wiki_access_level='private'
-          AND EXISTS(SELECT FROM project_access WHERE id=$1 AND actor=$2)),forge_issues_available($1,$2) FROM projects WHERE id=$1")
+          AND EXISTS(SELECT FROM project_access WHERE id=$1 AND actor=$2)),forge_issues_available($1,$2) FROM forge_projects WHERE id=$1")
         .bind(project.id).bind(actor).fetch_optional(&app.db).await.map_err(internal)?.ok_or_else(missing)?;
     let mut result = Links {
         tracker: super::tracker::load(app, project).await?,
@@ -87,7 +87,7 @@ pub(in crate::v4) async fn links(app: &App, project: &Project, actor: &str) -> W
         pages: app.pages.is_some()
             && matches!(project.role.as_str(), "maintainer" | "owner")
             && sqlx::query_scalar(
-                "SELECT pages_access_level<>'disabled' FROM projects WHERE id=$1",
+                "SELECT pages_access_level<>'disabled' FROM forge_projects WHERE id=$1",
             )
             .bind(project.id)
             .fetch_one(&app.db)

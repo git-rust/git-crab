@@ -439,7 +439,12 @@ fn repository_object_format_matches_storage_for_projects_and_forks() {
             "-d",
             db.dsn.as_str(),
             "-c",
-            &format!("SELECT id FROM projects WHERE ready AND api_id={id}"),
+            &format!(
+                "SELECT p.storage_id FROM public.projects p JOIN public.forge_projects f
+                      ON f.api_id=p.id AND f.id=p.storage_id AND f.name=p.path
+                      AND f.display_name IS NOT DISTINCT FROM p.name
+                      WHERE p.ready AND p.id={id}"
+            ),
         ]));
         let uuid = uuid::Uuid::parse_str(std::str::from_utf8(&db_id).unwrap().trim()).unwrap();
         let repo = root.path().join("repos").join(format!("{uuid}.git"));
@@ -534,7 +539,7 @@ fn full_project_reports_saved_update_time_after_description_and_visibility_chang
     let check = |response: &Value| {
         let sql = format!(
             r#"SELECT to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
-                FROM projects WHERE api_id={id}"#
+                FROM public.projects WHERE id={id}"#
         );
         let saved = checked(Command::new("psql").args([
             "-XAtqw",

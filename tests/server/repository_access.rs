@@ -895,7 +895,7 @@ fn repository_feature_access_controls_code_without_hiding_project_metadata() {
         postgres.dsn.as_str(),
         "-Atq",
         "-c",
-        &format!("UPDATE projects SET repository_access_level=NULL WHERE api_id={project_id}"),
+        &format!("UPDATE public.forge_projects SET repository_access_level=NULL WHERE api_id={project_id}"),
     ]));
     check_state("legacy", false);
     assert_eq!(
@@ -946,7 +946,7 @@ fn default_branch_git_head_recovers_after_database_commit_failure_and_restart() 
         ]))
     };
     let id = String::from_utf8(sql(&format!(
-        "SELECT id FROM projects WHERE api_id={number}"
+        "SELECT id FROM public.forge_projects WHERE api_id={number}"
     )))
     .unwrap();
     let git_dir = root.join("repos").join(format!("{}.git", id.trim()));
@@ -967,7 +967,7 @@ fn default_branch_git_head_recovers_after_database_commit_failure_and_restart() 
     sql(
         "CREATE FUNCTION reject_default_branch_commit() RETURNS trigger LANGUAGE plpgsql AS $$
             BEGIN RAISE EXCEPTION 'test commit failure'; END $$;
-         CREATE CONSTRAINT TRIGGER reject_default_branch_commit AFTER UPDATE ON projects
+         CREATE CONSTRAINT TRIGGER reject_default_branch_commit AFTER UPDATE ON public.projects
             DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
             WHEN (OLD.default_branch IS DISTINCT FROM NEW.default_branch)
             EXECUTE FUNCTION reject_default_branch_commit()",
@@ -991,7 +991,7 @@ fn default_branch_git_head_recovers_after_database_commit_failure_and_restart() 
     assert_eq!(read(&base, &scope), "main");
     assert_eq!(git(&["symbolic-ref", "HEAD"]), b"refs/heads/main\n");
     assert!(!pending.exists());
-    sql("DROP TRIGGER reject_default_branch_commit ON projects");
+    sql("DROP TRIGGER reject_default_branch_commit ON public.projects");
 
     // Model loss of the database connection after Git published and before SQL committed.
     std::fs::write(&pending, []).unwrap();

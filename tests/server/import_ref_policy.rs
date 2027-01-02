@@ -132,16 +132,19 @@ fn protects_imported_refs_before_visibility_and_enforces_them_after_retries() {
             !import("bad").output().unwrap().status.success(),
             "unsupported rule accepted: {payload}"
         );
-        assert_eq!(sql("SELECT count(*) FROM projects WHERE name='bad'"), "0");
+        assert_eq!(
+            sql("SELECT count(*) FROM public.forge_projects WHERE name='bad'"),
+            "0"
+        );
     }
     fs::write(&branches, &original_branch).unwrap();
     // Block the publication transaction so the repo is observable on disk
     // while the API still hides the project.
     sql(
         "CREATE FUNCTION before_visible() RETURNS trigger LANGUAGE plpgsql AS $$\n\
-BEGIN IF NEW.name='policy' AND NEW.ready THEN PERFORM pg_advisory_xact_lock(817421);\n\
+BEGIN IF NEW.path='policy' AND NEW.ready THEN PERFORM pg_advisory_xact_lock(817421);\n\
 END IF; RETURN NEW; END; $$;\n\
-CREATE TRIGGER wait_before_visible BEFORE UPDATE OF ready ON projects FOR EACH ROW EXECUTE FUNCTION before_visible();",
+CREATE TRIGGER wait_before_visible BEFORE UPDATE OF ready ON public.projects FOR EACH ROW EXECUTE FUNCTION before_visible();",
     );
     let mut session = Command::new("psql")
         .args(["-XAtq", postgres.dsn.as_str()])
@@ -183,7 +186,7 @@ CREATE TRIGGER wait_before_visible BEFORE UPDATE OF ready ON projects FOR EACH R
     }
     assert_eq!(waiting, "1", "the import never reached publication");
     api.expect("GET", "/api/v4/projects/alice%2Fpolicy", None, 404);
-    let uuidval = sql("SELECT id FROM projects WHERE name='policy' AND NOT ready");
+    let uuidval = sql("SELECT id FROM public.forge_projects WHERE name='policy' AND NOT ready");
     let repo = root.join("repos").join(format!("{uuidval}.git"));
     let config = repo.join("forge-protected-branches.json");
     let saved = fs::read(&config).unwrap();
@@ -203,7 +206,10 @@ CREATE TRIGGER wait_before_visible BEFORE UPDATE OF ready ON projects FOR EACH R
     let output = import("policy").output().unwrap();
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("differs from the reserved import"));
-    assert_eq!(sql("SELECT ready FROM projects WHERE name='policy'"), "f");
+    assert_eq!(
+        sql("SELECT ready FROM public.forge_projects WHERE name='policy'"),
+        "f"
+    );
     fs::write(&config, &saved).unwrap();
     let reports = thread::scope(|pool| {
         let attempt = || import("policy").output().unwrap();

@@ -44,5 +44,5 @@ pub(super) const FIELDS: &str = "i.*, p.owner || '/' || p.name AS project_path, 
     (greatest(p.direct_level,p.group_level,0)>=50 OR (i.author=$1 AND greatest(p.direct_level,p.group_level,0)>0)) AS deletable,
     (greatest(p.direct_level,p.group_level,0)>=20 AND NOT project.archived AND project.deletion_marked_at IS NULL AND NOT forge_group_pending_deletion(project.namespace_id)) AS linkable";
 pub(super) const VISIBLE: &str = "JOIN forge_visible_projects($1) p ON p.id=raw.project_id
-    JOIN projects project ON project.id=p.id
+    JOIN forge_projects project ON project.id=p.id
     JOIN LATERAL forge_readable_issues($1,p.id) i ON i.id=raw.id";

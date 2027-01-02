@@ -141,7 +141,7 @@ pub(in crate::v4) async fn resend(
     // namespace. Preserve its idempotency key and use the normal FIFO worker.
     let queued=sqlx::query("INSERT INTO integration_deliveries(integration_id,project_id,event_type,event_id,payload,manual_retry)
         SELECT h.integration_id,h.project_id,h.event_type,h.event_id,h.payload,true
-        FROM integration_hook_logs h JOIN projects p ON p.id=h.project_id
+        FROM integration_hook_logs h JOIN forge_projects p ON p.id=h.project_id
         WHERE h.project_id=$1 AND h.integration_id=$2 AND h.id=$3
         AND h.created_at BETWEEN CURRENT_DATE-7 AND CURRENT_TIMESTAMP
         AND h.payload#>>'{project,path_with_namespace}' = p.owner||'/'||p.name

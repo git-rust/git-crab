@@ -20,7 +20,7 @@ pub(crate) enum Policy {
 
 impl Policy {
     pub(crate) async fn load(conn: &mut PgConnection, project: Uuid) -> WebResult<Self> {
-        sqlx::query_scalar("SELECT squash_option FROM projects WHERE id=$1")
+        sqlx::query_scalar("SELECT squash_option FROM forge_projects WHERE id=$1")
             .bind(project)
             .fetch_one(conn)
             .await

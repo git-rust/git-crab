@@ -1,28 +1,98 @@
 use super::{Postgres, checked, database, rejected, sql};
 use sqlx::{Connection, PgConnection};
-use sqlx_core::migrate::{Migrate, Migration, MigrationType};
+use sqlx_core::migrate::{Migrate, MigrateError, Migration, MigrationType};
 
-async fn populate_383(db: &Postgres) -> anyhow::Result<()> {
-    let mut older = gitcrab_schema::migrator();
-    older.migrations.to_mut().retain(|m| m.version <= 383);
-    let mut connection = PgConnection::connect(db.dsn.as_str()).await?;
-    older.run(&mut connection).await?;
-    connection.close().await?;
+#[tokio::test]
+#[ignore = "requires local PostgreSQL executables"]
+async fn rejects_untracked_schema_with_or_without_empty_ledger() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let db = Postgres::start(root.path());
     sql(
-        db,
-        "INSERT INTO accounts(username,token_digest) VALUES('owner',sha256('owner'::bytea));
-         INSERT INTO projects(id,name,owner,ready) VALUES(gen_random_uuid(),'existing','owner',true)",
+        &db,
+        "CREATE TABLE foreign_data (id bigint PRIMARY KEY);
+         INSERT INTO foreign_data VALUES (42)",
     );
+    for with_ledger in [false, true] {
+        if with_ledger {
+            let mut connection = PgConnection::connect(db.dsn.as_str()).await?;
+            connection.ensure_migrations_table().await?;
+            connection.close().await?;
+            assert_eq!(sql(&db, "SELECT count(*) FROM _sqlx_migrations"), "0");
+        }
+        refuses_without_changes(
+            &db,
+            "incompatible schema: GitCrab baseline requires an empty schema",
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables"]
+fn rejects_nonempty_public_behind_empty_tenant() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let db = Postgres::start(root.path());
+    sql(
+        &db,
+        "CREATE SCHEMA tenant;
+         CREATE TABLE public.unrelated (id bigint PRIMARY KEY);
+         INSERT INTO public.unrelated VALUES (42);
+         ALTER DATABASE postgres SET search_path = tenant, public",
+    );
+    assert_eq!(sql(&db, "SELECT current_schemas(false)"), "{tenant,public}");
+    let reason = "incompatible schema: GitCrab requires public as the current schema";
+    refuses_without_changes(&db, reason)?;
+    let before = database(&db);
+    let commands = super::read_only_commands(root.path());
+    rejected(&db.forge().args(&commands[0]).output()?, reason);
+    assert!(database(&db) == before, "preview changed the target");
+    assert_eq!(
+        sql(
+            &db,
+            "SELECT to_regclass('tenant._sqlx_migrations') IS NULL
+                AND to_regclass('public._sqlx_migrations') IS NULL",
+        ),
+        "t"
+    );
+    Ok(())
+}
+
+pub(super) async fn apply_through(db: &Postgres, end: i64) -> anyhow::Result<()> {
+    let mut prefix = gitcrab_schema::migrator();
+    prefix.migrations.to_mut().retain(|m| m.version <= end);
+    let mut connection = PgConnection::connect(db.dsn.as_str()).await?;
+    prefix.run(&mut connection).await?;
+    connection.close().await?;
+    Ok(())
+}
+
+fn refuses_without_changes(db: &Postgres, reason: &str) -> anyhow::Result<()> {
+    let before = database(db);
+    for _ in 0..2 {
+        let output = db.forge().args(["create-user", "alice"]).output()?;
+        rejected(&output, reason);
+        assert!(database(db) == before, "create-user changed the target");
+    }
     Ok(())
 }
 
 #[tokio::test]
 #[ignore = "requires local PostgreSQL executables"]
-async fn rejects_foreign_388_before_applying_pending_migrations() -> anyhow::Result<()> {
+async fn rejects_prebaseline_383_and_388_without_reinitializing_data() -> anyhow::Result<()> {
     let root = tempfile::tempdir()?;
     let db = Postgres::start(root.path());
-    populate_383(&db).await?;
+    let mut connection = PgConnection::connect(db.dsn.as_str()).await?;
+    connection.ensure_migrations_table().await?;
+    sql(
+        &db,
+        "CREATE TABLE projects(id uuid PRIMARY KEY);
+         INSERT INTO projects VALUES(gen_random_uuid());
+         INSERT INTO _sqlx_migrations(version,description,success,checksum,execution_time)
+         VALUES(383,'legacy',true,'\\x00',0)",
+    );
+    refuses_without_changes(&db, &MigrateError::VersionMissing(383).to_string())?;
 
+    sql(&db, "DELETE FROM _sqlx_migrations WHERE version=383");
     // 7ed5876d, migrations/0388_ci_skip_branch_pipelines_for_mrs.sql
     let foreign = Migration::new(
         388,
@@ -31,40 +101,190 @@ async fn rejects_foreign_388_before_applying_pending_migrations() -> anyhow::Res
         "ALTER TABLE projects ADD COLUMN ci_skip_branch_pipelines_for_mrs boolean NOT NULL DEFAULT false;\n".into(),
         false,
     );
-    let mut connection = PgConnection::connect(db.dsn.as_str()).await?;
     connection.apply(&foreign).await?;
     connection.close().await?;
     sql(
         &db,
         "UPDATE projects SET ci_skip_branch_pipelines_for_mrs=true",
     );
+    refuses_without_changes(&db, &MigrateError::VersionMissing(388).to_string())
+}
+
+#[tokio::test]
+#[ignore = "requires local PostgreSQL executables"]
+async fn rejects_a_gap_and_checks_later_migrations_before_applying_anything() -> anyhow::Result<()>
+{
+    let root = tempfile::tempdir()?;
+    let db = Postgres::start(root.path());
+    apply_through(&db, 403).await?;
+    sql(&db, "DELETE FROM _sqlx_migrations WHERE version=402");
+    refuses_without_changes(
+        &db,
+        "non-contiguous migration history: missing migration 402 before 403",
+    )?;
+    sql(
+        &db,
+        "UPDATE _sqlx_migrations SET checksum='\\x00' WHERE version=403",
+    );
+    refuses_without_changes(&db, &MigrateError::VersionMismatch(403).to_string())?;
+    sql(
+        &db,
+        "UPDATE _sqlx_migrations SET success=false WHERE version=403",
+    );
+    refuses_without_changes(&db, &MigrateError::Dirty(403).to_string())
+}
+
+fn rejects_project_view(change: impl FnOnce(&Postgres, &str) -> String) -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let db = Postgres::start(root.path());
+    checked(db.forge().args(["create-user", "owner"]));
+    let original = sql(
+        &db,
+        "SELECT pg_get_viewdef('public.forge_projects'::regclass, true)",
+    );
+    let changed = change(&db, original.trim_end_matches(';'));
+    sql(
+        &db,
+        &format!(
+            "CREATE OR REPLACE VIEW public.forge_projects WITH (security_invoker=true) AS {changed}"
+        ),
+    );
+    let reason = "incompatible schema: GitCrab project identity mapping is missing or invalid";
+    refuses_without_changes(&db, reason)?;
     let before = database(&db);
-    for _ in 0..2 {
-        let output = db.forge().args(["create-user", "alice"]).output()?;
-        assert_eq!(
-            sql(
-                &db,
-                "SELECT version FROM _sqlx_migrations WHERE version > 383 ORDER BY version"
-            ),
-            "388"
-        );
-        assert!(database(&db) == before, "create-user changed the target");
-        rejected(&output, "migration 388");
-        assert!(String::from_utf8_lossy(&output.stderr).contains("modified"));
-    }
+    let commands = super::read_only_commands(root.path());
+    rejected(&db.forge().args(&commands[0]).output()?, reason);
+    assert!(database(&db) == before, "preview changed the target");
     Ok(())
 }
 
-fn migrate_and_check_new_project(db: &Postgres) {
+#[test]
+#[ignore = "requires local PostgreSQL executables"]
+fn rejects_swapped_project_columns_on_an_empty_table() -> anyhow::Result<()> {
+    rejects_project_view(|db, definition| {
+        assert_eq!(sql(db, "SELECT count(*) FROM public.projects"), "0");
+        definition
+            .replace("path AS name", "name AS name")
+            .replace("name AS display_name", "path AS display_name")
+    })
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables"]
+fn rejects_project_view_hiding_rows() -> anyhow::Result<()> {
+    rejects_project_view(|db, definition| {
+        sql(
+            db,
+            "INSERT INTO public.projects(storage_id,owner,path,ready)
+                 VALUES(gen_random_uuid(),'owner','demo',true)",
+        );
+        format!("{definition} WHERE false")
+    })
+}
+
+#[tokio::test]
+#[ignore = "requires local PostgreSQL executables"]
+async fn project_storage_and_issue_authors_keep_numeric_ids_on_reopen() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let db = Postgres::start(root.path());
     checked(db.forge().args(["create-user", "alice"]));
     assert_eq!(
-        sql(db, "SELECT count(*) FROM _sqlx_migrations WHERE success"),
-        gitcrab_schema::migrator().migrations.len().to_string()
+        sql(
+            &db,
+            "SELECT table_name,column_name,udt_name FROM information_schema.columns
+             WHERE table_schema='public' AND ((table_name='projects' AND column_name IN ('id','storage_id','name','path'))
+                OR (table_name='issues' AND column_name='author_id'))
+             ORDER BY table_name,column_name",
+        ),
+        "issues|author_id|int8\nprojects|id|int8\nprojects|name|varchar\nprojects|path|varchar\nprojects|storage_id|uuid"
     );
     assert_eq!(
         sql(
+            &db,
+            "SELECT pg_get_constraintdef(oid) FROM pg_constraint
+             WHERE conrelid='public.projects'::regclass AND contype='p'",
+        ),
+        "PRIMARY KEY (id)"
+    );
+    assert_eq!(
+        sql(
+            &db,
+            "SELECT column_default LIKE 'nextval(%' FROM information_schema.columns
+             WHERE table_schema='public' AND table_name='projects' AND column_name='id'",
+        ),
+        "t"
+    );
+    assert_eq!(
+        sql(
+            &db,
+            "SELECT pg_catalog.pg_get_serial_sequence('public.projects','id')",
+        ),
+        "public.projects_id_seq"
+    );
+    sql(
+        &db,
+        "SELECT setval(pg_get_serial_sequence('public.projects','id')::regclass,2147483649,false)",
+    );
+    let storage = sql(
+        &db,
+        "INSERT INTO public.forge_projects(id,owner,name,display_name,ready)
+         VALUES(gen_random_uuid(),'alice','demo','Demo title',true) RETURNING id",
+    );
+    sql(
+        &db,
+        "INSERT INTO public.issues(project_id,iid,title,author)
+         SELECT storage_id,1,'First','alice' FROM public.projects WHERE id=2147483649",
+    );
+    let check = || {
+        assert_eq!(
+            sql(
+                &db,
+                "SELECT storage_id,path,name FROM public.projects WHERE id=2147483649"
+            ),
+            format!("{storage}|demo|Demo title")
+        );
+        assert_eq!(
+            sql(
+                &db,
+                "SELECT id,name,display_name FROM public.forge_projects WHERE api_id=2147483649"
+            ),
+            format!("{storage}|demo|Demo title")
+        );
+        assert_eq!(
+            sql(
+                &db,
+                "SELECT i.author,i.author_id=a.api_id FROM public.issues i
+                      JOIN public.projects p ON i.project_id=p.storage_id
+                      JOIN public.accounts a ON a.username=i.author
+                      WHERE p.id=2147483649 AND i.iid=1"
+            ),
+            "alice|t"
+        );
+    };
+    check();
+    checked(db.forge().args(["create-user", "bob"]));
+    check();
+    let mut connection = PgConnection::connect(db.dsn.as_str()).await?;
+    let result = sqlx::query(
+        "UPDATE public.issues SET author='alice',
+         author_id=(SELECT api_id FROM public.accounts WHERE username='bob') WHERE iid=1",
+    )
+    .execute(&mut connection)
+    .await;
+    let Err(sqlx::Error::Database(error)) = result else {
+        anyhow::bail!("expected a conflicting issue author to fail");
+    };
+    assert_eq!(error.code().as_deref(), Some("23503"));
+    connection.close().await?;
+    check();
+    Ok(())
+}
+
+fn check_new_project(db: &Postgres) {
+    assert_eq!(
+        sql(
             db,
-            "INSERT INTO projects(id,name,owner,ready) VALUES(gen_random_uuid(),'new','alice',true)
+            "INSERT INTO forge_projects(id,name,owner,ready) VALUES(gen_random_uuid(),'new','alice',true)
              RETURNING remove_source_branch_after_merge,skip_branch_pipelines_for_mrs,group_runners_enabled",
         ),
         "t|f|t"
@@ -73,27 +293,75 @@ fn migrate_and_check_new_project(db: &Postgres) {
 
 #[tokio::test]
 #[ignore = "requires local PostgreSQL executables"]
-async fn upgrades_populated_383_preserving_existing_project_defaults() -> anyhow::Result<()> {
+async fn repeated_startup_preserves_project_and_instance_settings() -> anyhow::Result<()> {
     let root = tempfile::tempdir()?;
     let db = Postgres::start(root.path());
-    populate_383(&db).await?;
-    migrate_and_check_new_project(&db);
+    let mut connection = PgConnection::connect(db.dsn.as_str()).await?;
+    connection.ensure_migrations_table().await?;
+    connection.close().await?;
+    checked(db.forge().args(["create-user", "owner"]));
+    sql(
+        &db,
+        "UPDATE ci_artifact_settings SET keep_latest_artifact=false;
+         UPDATE instance_settings SET signup_enabled=false;
+         INSERT INTO forge_projects(id,name,owner,ready,remove_source_branch_after_merge)
+         VALUES(gen_random_uuid(),'existing','owner',true,false)",
+    );
+    checked(db.forge().args(["create-user", "alice"]));
     assert_eq!(
         sql(
             &db,
             "SELECT remove_source_branch_after_merge,skip_branch_pipelines_for_mrs,group_runners_enabled
-             FROM projects WHERE name='existing' AND owner='owner' AND ready",
+             FROM forge_projects WHERE name='existing' AND owner='owner' AND ready",
         ),
         "f|f|t"
     );
+    assert_eq!(
+        sql(
+            &db,
+            "SELECT keep_latest_artifact,signup_enabled FROM ci_artifact_settings CROSS JOIN instance_settings"
+        ),
+        "f|f"
+    );
+    check_new_project(&db);
     Ok(())
 }
 
-#[test]
+#[tokio::test]
 #[ignore = "requires local PostgreSQL executables"]
-fn installs_current_schema_on_an_empty_database() -> anyhow::Result<()> {
+async fn installs_current_schema_on_an_empty_database() -> anyhow::Result<()> {
     let root = tempfile::tempdir()?;
     let db = Postgres::start(root.path());
-    migrate_and_check_new_project(&db);
+    checked(db.forge().args(["create-user", "alice"]));
+    check_new_project(&db);
+    let expected: Vec<_> = gitcrab_schema::migrator()
+        .iter()
+        .filter(|m| m.migration_type.is_up_migration())
+        .map(|m| (m.version, true, m.checksum.to_vec()))
+        .collect();
+    let mut connection = PgConnection::connect(db.dsn.as_str()).await?;
+    let actual: Vec<(i64, bool, Vec<u8>)> =
+        sqlx::query_as("SELECT version, success, checksum FROM _sqlx_migrations ORDER BY version")
+            .fetch_all(&mut connection)
+            .await?;
+    assert_eq!(actual, expected);
+    assert_eq!(
+        sql(
+            &db,
+            "SELECT c.singleton,c.keep_latest_artifact,c.default_artifacts_expire_in,
+                    i.singleton,i.signup_enabled,i.can_create_group,i.top_level_group_creation_enabled,
+                    i.default_projects_limit,i.minimum_password_length,i.deletion_adjourned_period,
+                    i.default_syntax_highlighting_theme
+             FROM ci_artifact_settings c CROSS JOIN instance_settings i",
+        ),
+        "t|t|30 days|t|t|t|t|100000|8|30|1"
+    );
+    let before = database(&db);
+    gitcrab_schema::migrator().run(&mut connection).await?;
+    connection.close().await?;
+    assert!(
+        database(&db) == before,
+        "repeat migration changed the target"
+    );
     Ok(())
 }

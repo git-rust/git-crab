@@ -102,7 +102,7 @@ pub(in crate::v4) async fn flags(
 ) -> async_graphql::Result<(bool, bool)> {
     let app = &ctx.data::<ApiRequest>()?.app;
     sqlx::query_as(
-        "SELECT pages_unique_domain_enabled,pages_https_only AND $2 FROM projects WHERE id=$1",
+        "SELECT pages_unique_domain_enabled,pages_https_only AND $2 FROM forge_projects WHERE id=$1",
     )
     .bind(project.id)
     .bind(app.pages.as_deref().is_some_and(|cfg| cfg.https))
@@ -207,7 +207,7 @@ pub(in crate::v4) async fn transition(
 ) -> async_graphql::Result<Option<DeploymentPayload>> {
     let req = ctx.data::<ApiRequest>()?;
     let id = id.0;
-    let project:i64=sqlx::query_scalar("SELECT p.api_id FROM projects p JOIN pages_deployments d ON d.project_id=p.id WHERE d.id=$1")
+    let project:i64=sqlx::query_scalar("SELECT p.api_id FROM forge_projects p JOIN pages_deployments d ON d.project_id=p.id WHERE d.id=$1")
         .bind(id).fetch_optional(&req.app.db).await.map_err(error)?.ok_or_else(||graphql_error(missing()))?;
     let mut auth = authorize(&req.app, &req.headers, &project.to_string())
         .await

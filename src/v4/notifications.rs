@@ -128,7 +128,7 @@ pub(super) async fn set_review_subscription(
     groups::lock_shared(&mut tx).await?;
     let project =
         super::find_from_connection(&mut *tx, &actor, path, super::READABLE_PROJECTS).await?;
-    sqlx::query("SELECT FROM projects WHERE id=$1 AND ready FOR SHARE")
+    sqlx::query("SELECT FROM forge_projects WHERE id=$1 AND ready FOR SHARE")
         .bind(project.id)
         .fetch_optional(&mut *tx)
         .await

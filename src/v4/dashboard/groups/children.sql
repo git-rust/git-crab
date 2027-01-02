@@ -22,7 +22,7 @@ WITH visible_groups AS MATERIALIZED (
         greatest(p.direct_level,p.group_level) AS permission_integer,
         g.full_name||' / '||p.display_name AS full_name,pr.last_activity_at,
         (SELECT count(*) FROM project_stars WHERE project_id=p.id) AS star_count
-    FROM forge_visible_projects($1) p JOIN projects pr ON pr.id=p.id
+    FROM forge_visible_projects($1) p JOIN forge_projects pr ON pr.id=p.id
     JOIN visible_groups g ON g.id=p.namespace_id
 ), children AS (
     SELECT g.*,NULL::timestamptz AS last_activity_at,0::bigint AS star_count,'group' AS type,

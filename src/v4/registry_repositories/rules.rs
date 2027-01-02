@@ -160,7 +160,7 @@ pub(super) async fn write_project(
     let mut db = app.db.begin().await.map_err(internal)?;
     groups::lock_shared(&mut db).await?;
     lock_token(&mut db, &actor, &digest).await?;
-    let role: String = sqlx::query_scalar("SELECT a.role FROM projects p JOIN project_access a ON a.id=p.id
+    let role: String = sqlx::query_scalar("SELECT a.role FROM forge_projects p JOIN project_access a ON a.id=p.id
         WHERE p.id=$1 AND a.actor=$2 AND p.container_registry_access_level<>'disabled' FOR UPDATE OF p")
         .bind(project.id).bind(&actor).fetch_optional(&mut *db).await.map_err(internal)?.ok_or_else(missing)?;
     if Permission::from_role(&role)? < minimum {

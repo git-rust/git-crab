@@ -566,7 +566,7 @@ async fn bulk_deletion_rechecks_a_demotion_while_waiting_for_the_account() {
         .unwrap();
     let changed = sqlx::query(
         "UPDATE members SET role='reader' WHERE username='editor' AND role='maintainer'
-         AND project_id=(SELECT id FROM projects WHERE api_id=$1)",
+         AND project_id=(SELECT id FROM public.forge_projects WHERE api_id=$1)",
     )
     .bind(lab.main.number)
     .execute(&mut *demotion)

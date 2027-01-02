@@ -91,7 +91,7 @@ async fn save(app: &App, actor: &str, visit: Visit) -> WebResult<()> {
         .map_err(internal)?;
     let kind = visit.kind.name();
     let pid: Uuid = sqlx::query_scalar(
-        "SELECT p.id FROM projects p WHERE p.api_id=$1
+        "SELECT p.id FROM forge_projects p WHERE p.api_id=$1
       AND ($3<>'issue' OR forge_issues_available(p.id,$2))
       AND ($3<>'review' OR forge_merge_requests_available(p.id,$2))
       AND EXISTS (SELECT FROM forge_recent_item($2,p.id,$3,$4))",

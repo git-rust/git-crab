@@ -421,7 +421,7 @@ pub(crate) async fn on_push(
             "SELECT string_agg(reference,',' ORDER BY iid) FROM (
                 SELECT p.owner||'/'||p.name||'!'||r.iid reference,r.iid
                 FROM review_diff_versions d JOIN reviews r ON r.id=d.review_id
-                JOIN projects p ON p.id=r.project_id
+                JOIN forge_projects p ON p.id=r.project_id
                 LEFT JOIN review_sources f ON f.review_id=r.id
                 WHERE d.event_id=$1 AND coalesce(f.source_project_id,r.project_id)=$2 AND r.source_branch=$3
                 AND NOT coalesce(f.detached,false) AND EXISTS(SELECT FROM forge_readable_projects($4) p WHERE p.id=r.project_id)
@@ -434,7 +434,7 @@ pub(crate) async fn on_push(
     };
     if open_merge_requests.is_some()
         && sqlx::query_scalar::<_, bool>(
-            "SELECT skip_branch_pipelines_for_mrs FROM projects WHERE id=$1",
+            "SELECT skip_branch_pipelines_for_mrs FROM forge_projects WHERE id=$1",
         )
         .bind(repo.id)
         .fetch_one(&mut *db)
@@ -713,7 +713,7 @@ async fn insert(
         merge_request_id,merge_request_ref,merge_request_variables,open_merge_requests,keep_latest_artifact)
         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,
           (SELECT p.keep_latest_artifact AND s.keep_latest_artifact
-           FROM projects p CROSS JOIN ci_artifact_settings s WHERE p.id=$2)) RETURNING id").bind(iid).bind(repo.id).bind(revision.push_receipt)
+           FROM forge_projects p CROSS JOIN ci_artifact_settings s WHERE p.id=$2)) RETURNING id").bind(iid).bind(repo.id).bind(revision.push_receipt)
         .bind(checkout_id).bind(source).bind(revision.tag)
         .bind(revision.sha).bind(revision.before).bind(revision.name).bind(revision.actor).bind(status).bind(error).bind(revision.protected).bind(child_depth)
         .bind(revision.merge_request.map(|merge_request| merge_request.id))
@@ -935,7 +935,7 @@ pub(crate) async fn advance(db: &mut PgConnection, pipeline: i64) -> sqlx::Resul
     ) {
         sqlx::query(
             "INSERT INTO ci_junit_history_queue(pipeline_id)
-             SELECT c.id FROM ci_pipelines c JOIN projects p ON p.id=c.project_id
+             SELECT c.id FROM ci_pipelines c JOIN forge_projects p ON p.id=c.project_id
              WHERE c.id=$1 AND NOT c.tag AND c.branch=p.default_branch
                AND EXISTS(SELECT FROM ci_jobs j JOIN ci_job_artifacts a
                     ON a.job_id=j.id AND a.file_type='junit'

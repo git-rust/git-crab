@@ -430,7 +430,7 @@ pub(crate) async fn submit(
             "Write access required in the source project",
         ));
     }
-    let number: i64 = sqlx::query_scalar("SELECT api_id FROM projects WHERE id=$1")
+    let number: i64 = sqlx::query_scalar("SELECT id FROM projects WHERE storage_id=$1")
         .bind(repo.id)
         .fetch_one(&app.db)
         .await
@@ -588,7 +588,7 @@ async fn record_closing_candidates(
     sqlx::query(
         "WITH visible AS MATERIALIZED (
             SELECT i.id FROM reviews r
-            JOIN projects p ON p.id=r.project_id AND p.default_branch=r.target_branch
+            JOIN forge_projects p ON p.id=r.project_id AND p.default_branch=r.target_branch
             JOIN review_activity a ON a.review_id=r.id AND a.action='opened'
             JOIN issues i ON i.project_id=p.id
             WHERE r.id=$1 AND r.project_id=$2 AND i.iid=ANY($4)
@@ -625,13 +625,13 @@ async fn insert_record(
         .initial(q.squash);
     let remove_source = match q.remove_source_branch {
         Some(choice) => choice,
-        None => {
-            sqlx::query_scalar("SELECT remove_source_branch_after_merge FROM projects WHERE id=$1")
-                .bind(source_project)
-                .fetch_one(&mut *conn)
-                .await
-                .map_err(internal)?
-        }
+        None => sqlx::query_scalar(
+            "SELECT remove_source_branch_after_merge FROM forge_projects WHERE id=$1",
+        )
+        .bind(source_project)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(internal)?,
     };
     let title = title_for(conn, &q.title, q.draft).await?;
     q.metadata.lock_labels(conn, repo.id).await?;
@@ -1579,7 +1579,7 @@ pub(crate) async fn mergeability_for(
             "discussions_not_resolved"
         } else if let Some(tips) = &tips {
             let method: Option<crate::merge_method::Method> =
-                sqlx::query_scalar("SELECT merge_method FROM projects WHERE id=$1")
+                sqlx::query_scalar("SELECT merge_method FROM forge_projects WHERE id=$1")
                     .bind(repo.id)
                     .fetch_one(&app.db)
                     .await

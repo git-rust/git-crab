@@ -37,7 +37,7 @@ pub(super) fn source_findings(
 const LIVE_DIFFERENCES: &str = "
     WITH target_projects AS (
         SELECT p.id,'project '||p.api_id AS place,n.personal_owner
-        FROM projects p JOIN namespaces n ON n.id=p.namespace_id WHERE p.api_id=ANY($1)
+        FROM forge_projects p JOIN namespaces n ON n.id=p.namespace_id WHERE p.api_id=ANY($1)
     ), target_groups AS (
         SELECT g.namespace_id AS id,'group '||g.source_group AS place,
                g.namespace_id=g.root_namespace_id AS root
@@ -73,7 +73,7 @@ const LIVE_DIFFERENCES: &str = "
 const RECEIPTS: &str = "
     SELECT 'project '||p.api_id AS place,x.source_container,x.source_member,x.source_user,
            x.username,x.access_level,x.expires_at,x.source_created_at
-    FROM gitlab_member_imports x JOIN projects p ON p.id=x.project_id WHERE p.api_id=ANY($1)
+    FROM gitlab_member_imports x JOIN forge_projects p ON p.id=x.project_id WHERE p.api_id=ANY($1)
     UNION ALL
     SELECT 'group '||g.source_group,x.source_container,x.source_member,x.source_user,
            x.username,x.access_level,x.expires_at,x.group_source_created_at

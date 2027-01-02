@@ -223,7 +223,7 @@ async fn editable(
     let mut tx = app.db.begin().await.map_err(internal)?;
     groups::lock_shared(&mut tx).await?;
     lifecycle::writable(&mut tx, repo.id).await?;
-    sqlx::query("SELECT FROM projects WHERE id=$1 AND ready FOR SHARE")
+    sqlx::query("SELECT FROM forge_projects WHERE id=$1 AND ready FOR SHARE")
         .bind(repo.id)
         .fetch_optional(&mut *tx)
         .await

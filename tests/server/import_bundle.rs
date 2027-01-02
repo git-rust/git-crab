@@ -76,7 +76,7 @@ fn imports_bundles_with_explicit_default_branch_and_excludes_private_objects() {
         );
     }
     assert_eq!(
-        sql("SELECT count(*) FROM projects WHERE name='ambiguous'"),
+        sql("SELECT count(*) FROM public.forge_projects WHERE name='ambiguous'"),
         "0"
     );
     let preview = load(
@@ -92,7 +92,7 @@ fn imports_bundles_with_explicit_default_branch_and_excludes_private_objects() {
     let pin = plan["snapshot_sha256"].as_str().unwrap();
     assert_eq!(pin.len(), 64);
     assert_eq!(
-        sql("SELECT count(*) FROM projects WHERE name='copied'"),
+        sql("SELECT count(*) FROM public.forge_projects WHERE name='copied'"),
         "0"
     );
     thread::scope(|scope| {
@@ -120,7 +120,7 @@ fn imports_bundles_with_explicit_default_branch_and_excludes_private_objects() {
         alice_api.get(&format!("{prefix}/repository/tags/release"))["commit"]["id"],
         json!(base_sha)
     );
-    let uuid = sql("SELECT id FROM projects WHERE name='copied'");
+    let uuid = sql("SELECT id FROM public.forge_projects WHERE name='copied'");
     let repo = storage.join(format!("{uuid}.git"));
     let stored_format = String::from_utf8(checked(
         alice
@@ -187,7 +187,7 @@ fn imports_bundles_with_explicit_default_branch_and_excludes_private_objects() {
         .success()
     );
     assert_eq!(
-        sql("SELECT count(*) FROM projects WHERE name IN ('incomplete', 'broken')"),
+        sql("SELECT count(*) FROM public.forge_projects WHERE name IN ('incomplete', 'broken')"),
         "0"
     );
     assert!(!fs::read_dir(&storage).unwrap().any(|entry| {
@@ -429,7 +429,10 @@ fn imports_ce_project_archive_with_protection_and_review() {
         "{}",
         String::from_utf8_lossy(&mismatch.stderr)
     );
-    assert_eq!(sql("SELECT count(*) FROM projects WHERE name='real'"), "0");
+    assert_eq!(
+        sql("SELECT count(*) FROM public.forge_projects WHERE name='real'"),
+        "0"
+    );
     let imported = load(&[
         "--source-project",
         "62",

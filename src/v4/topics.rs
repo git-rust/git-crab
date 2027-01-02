@@ -34,7 +34,7 @@ struct Filter {
 // Match GraphQL visibility. The ID registry alone must never expose names,
 // counts from hidden projects or previously detached topics.
 const VISIBLE: &str = "FROM forge_visible_projects($1) v
-    JOIN projects p ON p.id=v.id
+    JOIN forge_projects p ON p.id=v.id
     CROSS JOIN LATERAL unnest(p.topics) a(name)
     JOIN project_topic_ids t ON t.name=a.name";
 const ENTITY: &str = "jsonb_build_object('id',t.id,'name',t.name,'title',t.name,

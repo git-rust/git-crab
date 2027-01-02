@@ -92,7 +92,7 @@ pub(super) async fn generic_duplicates_allowed(
 ) -> WebResult<bool> {
     let policy: Option<(bool, String)> = sqlx::query_as(
         "SELECT s.generic_duplicates_allowed,s.generic_duplicate_exception_regex
-         FROM projects p JOIN namespace_package_settings s ON s.namespace_id=p.namespace_id
+         FROM forge_projects p JOIN namespace_package_settings s ON s.namespace_id=p.namespace_id
          WHERE p.id=$1 FOR SHARE OF s",
     )
     .bind(project)
@@ -247,7 +247,7 @@ pub(crate) async fn save_flags(
              WHERE (($2 AND s.lock_npm_package_requests_forwarding) OR
                     ($3 AND s.lock_pypi_package_requests_forwarding)) AND (
                  s.namespace_id IN (SELECT id FROM namespaces WHERE id<>$1 AND $1=ANY(traversal_ids))
-                 OR s.project_id IN (SELECT p.id FROM projects p JOIN namespaces n ON n.id=p.namespace_id
+                 OR s.project_id IN (SELECT p.id FROM forge_projects p JOIN namespaces n ON n.id=p.namespace_id
                                      WHERE $1=ANY(n.traversal_ids)))",
         )
         .bind(namespace)

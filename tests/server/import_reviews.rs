@@ -300,7 +300,7 @@ fn imports_live_reviews_for_exact_branch_history_with_lock_retries_and_restore()
     ]);
     command.arg(&milestone);
     checked(&mut command);
-    let uuid = sql("SELECT id FROM projects WHERE name='reviews'");
+    let uuid = sql("SELECT id FROM public.forge_projects WHERE name='reviews'");
     let repo_dir = root.join("repos").join(format!("{uuid}.git"));
     // After a push returns, the server still records its event and holds the
     // repository lock meanwhile, during which imports are rejected as busy.

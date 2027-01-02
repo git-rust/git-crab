@@ -109,7 +109,7 @@ async fn read_groups(
                 'access',CASE m.role WHEN 'owner' THEN 'Owner' WHEN 'maintainer' THEN 'Maintainer'
                     WHEN 'writer' THEN 'Developer' WHEN 'reader' THEN 'Reporter'
                     WHEN 'planner' THEN 'Planner' WHEN 'guest' THEN 'Guest' END)
-              FROM projects pr
+              FROM forge_projects pr
               LEFT JOIN issue_edit_events e ON e.id=n.id AND e.issue_id=n.issue_id
               LEFT JOIN issue_review_mentions mr ON mr.id=n.id AND mr.issue_id=n.issue_id
               LEFT JOIN project_membership m ON m.id=pr.id AND m.actor=n.author

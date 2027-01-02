@@ -661,7 +661,7 @@ pub(super) async fn change(
     let mut previous_path = None;
     if changing_identity {
         let current: Option<(String, String)> = sqlx::query_as(
-            "SELECT p.owner,p.name FROM projects p JOIN project_access a ON a.id=p.id
+            "SELECT p.owner,p.name FROM forge_projects p JOIN project_access a ON a.id=p.id
              WHERE p.id=$1 AND a.actor=$2 AND a.role IN ('owner','maintainer') FOR UPDATE OF p",
         )
         .bind(project.id)
@@ -676,7 +676,7 @@ pub(super) async fn change(
         }
         if let Some(name) = input.name.as_deref() {
             let taken: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT FROM projects WHERE namespace_id=(SELECT namespace_id FROM projects WHERE id=$1)
+                "SELECT EXISTS(SELECT FROM forge_projects WHERE namespace_id=(SELECT namespace_id FROM forge_projects WHERE id=$1)
                  AND id<>$1 AND coalesce(display_name,name)=$2)",
             )
             .bind(project.id)
@@ -688,7 +688,7 @@ pub(super) async fn change(
                 return Err(bad_request("Project name is already in use").into());
             }
         }
-        sqlx::query("UPDATE projects SET name=coalesce($2,name),display_name=coalesce($3,display_name,name) WHERE id=$1")
+        sqlx::query("UPDATE forge_projects SET name=coalesce($2,name),display_name=coalesce($3,display_name,name) WHERE id=$1")
             .bind(project.id)
             .bind(input.path.as_deref())
             .bind(input.name.as_deref())
@@ -709,7 +709,7 @@ pub(super) async fn change(
         // Keep namespace and effective ownership checks in the settings transaction.
         let allowed: Option<bool> = sqlx::query_scalar(
             "SELECT forge_project_visibility_for(p.owner,$3)=$3
-             FROM projects p JOIN project_access a ON a.id=p.id
+             FROM forge_projects p JOIN project_access a ON a.id=p.id
              WHERE p.id=$1 AND a.actor=$2 AND a.role='owner'
              FOR UPDATE OF p",
         )
@@ -728,7 +728,7 @@ pub(super) async fn change(
             }
             Some(true) => {}
         }
-        sqlx::query("UPDATE projects SET visibility=$2 WHERE id=$1")
+        sqlx::query("UPDATE forge_projects SET visibility=$2 WHERE id=$1")
             .bind(project.id)
             .bind(visibility)
             .execute(&mut *tx)
@@ -736,7 +736,7 @@ pub(super) async fn change(
             .map_err(internal)?;
     }
     type UpdatedSettings = (String, Option<Level>, Option<Level>, Option<Level>);
-    let updated: Option<UpdatedSettings> = sqlx::query_as("UPDATE projects SET wiki_access_level=coalesce($10,wiki_access_level),require_resolved_discussions=coalesce($2,require_resolved_discussions),
+    let updated: Option<UpdatedSettings> = sqlx::query_as("UPDATE forge_projects SET wiki_access_level=coalesce($10,wiki_access_level),require_resolved_discussions=coalesce($2,require_resolved_discussions),
         squash_option=coalesce($3,squash_option),merge_method=coalesce($5,merge_method),topics=coalesce($6,topics),
         pipeline_variable_role=coalesce($7,pipeline_variable_role),packages_enabled=coalesce($8,packages_enabled),
         package_registry_level=coalesce($9,CASE WHEN $8::boolean=false THEN 'disabled' WHEN $8::boolean=true THEN
@@ -825,7 +825,7 @@ pub(super) async fn change(
     }
     // Build the event from the final settings after all changes pass validation.
     sqlx::query(
-        "SELECT forge_enqueue_system_project_snapshot(p,$2,$3) FROM projects p WHERE p.id=$1",
+        "SELECT forge_enqueue_system_project_snapshot(p,$2,$3) FROM public.projects p WHERE p.storage_id=$1",
     )
     .bind(project.id)
     .bind(if previous_path.is_some() {

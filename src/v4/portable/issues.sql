@@ -67,5 +67,5 @@ SELECT jsonb_build_object(
                 WHERE e.version_id=v.id ORDER BY d.id))
         FROM issue_design_versions v JOIN accounts a ON a.username=v.author
         WHERE v.issue_id=i.id ORDER BY v.id))
-FROM issue_details i JOIN projects p ON p.id=i.project_id
+FROM issue_details i JOIN forge_projects p ON p.id=i.project_id
 WHERE p.id=$1 ORDER BY i.iid

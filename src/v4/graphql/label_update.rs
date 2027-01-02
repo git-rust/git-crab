@@ -47,7 +47,7 @@ async fn set_archived(request: &ApiRequest, gid: &str, archived: bool) -> WebRes
     let app = &request.app;
     let (parent, group): (String, bool) = sqlx::query_as(
         "SELECT coalesce(l.group_id,p.api_id)::text,l.group_id IS NOT NULL
-         FROM project_labels l LEFT JOIN projects p ON p.id=l.project_id WHERE l.id=$1",
+         FROM project_labels l LEFT JOIN forge_projects p ON p.id=l.project_id WHERE l.id=$1",
     )
     .bind(id)
     .fetch_optional(&app.db)

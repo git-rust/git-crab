@@ -117,7 +117,7 @@ pub(super) async fn body(
             "SELECT (coalesce(deletion_marked_at,now()) AT TIME ZONE 'UTC')::date + forge_deletion_days(),
                 EXISTS(SELECT FROM project_forks WHERE project_id=$1),
                 (SELECT count(*) FROM reviews WHERE project_id=$1 AND forge_merge_requests_available($1,$2))
-                FROM projects WHERE id=$1"
+                FROM forge_projects WHERE id=$1"
         ).bind(p.id).bind(actor).fetch_one(&app.db).await.map_err(internal)?;
         if marked {
             owner.push_str(&format!(

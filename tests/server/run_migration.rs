@@ -446,20 +446,20 @@ impl<'a> Target<'a> {
     fn state(&self) -> String {
         let rows = sql(
             &self.db,
-            "SELECT 'project',api_id::text,owner,name,visibility,ready::text FROM projects
+            "SELECT 'project',api_id::text,owner,name,visibility,ready::text FROM public.forge_projects
              UNION ALL SELECT 'member',p.api_id::text,m.username,m.role,'','' FROM members m
-                 JOIN projects p ON p.id=m.project_id
+                 JOIN public.forge_projects p ON p.id=m.project_id
              UNION ALL SELECT 'group',full_path,kind,'','','' FROM namespaces
              UNION ALL SELECT 'grant',n.full_path,g.username,g.access_level::text,'','' FROM group_members g
                  JOIN namespaces n ON n.id=g.namespace_id
              UNION ALL SELECT 'issue',p.api_id::text,x.source_issue::text,i.iid::text,i.title,i.author
-                 FROM issues i JOIN projects p ON p.id=i.project_id
+                 FROM issues i JOIN public.forge_projects p ON p.id=i.project_id
                  JOIN gitlab_issue_imports x ON x.issue_id=i.id
              UNION ALL SELECT 'review',p.api_id::text,x.source_review::text,r.iid::text,r.title,r.author
-                 FROM reviews r JOIN projects p ON p.id=r.project_id
+                 FROM reviews r JOIN public.forge_projects p ON p.id=r.project_id
                  JOIN gitlab_review_imports x ON x.review_id=r.id
              UNION ALL SELECT 'fork',c.api_id::text,p.api_id::text,'','','' FROM project_forks f
-                 JOIN projects c ON c.id=f.project_id JOIN projects p ON p.id=f.parent_id
+                 JOIN public.forge_projects c ON c.id=f.project_id JOIN public.forge_projects p ON p.id=f.parent_id
              UNION ALL SELECT 'link',r.iid::text,l.name,'','','' FROM review_labels x
                  JOIN project_labels l ON l.id=x.label_id
                  JOIN reviews r ON r.project_id=x.project_id AND r.iid=x.review_iid
@@ -470,7 +470,7 @@ impl<'a> Target<'a> {
             .map(|project| {
                 let id = sql(
                     &self.db,
-                    &format!("SELECT id FROM projects WHERE api_id={project}"),
+                    &format!("SELECT id FROM public.forge_projects WHERE api_id={project}"),
                 );
                 let refs = checked(
                     Command::new("git")
@@ -637,7 +637,10 @@ fn refuses_to_resume_on_changed_inputs_or_targets() {
         "UPDATE issues i SET title='Issue '||r.source_issue FROM gitlab_issue_imports r
          WHERE r.issue_id=i.id",
     );
-    let repository = sql(&target.db, "SELECT id FROM projects WHERE api_id=44");
+    let repository = sql(
+        &target.db,
+        "SELECT id FROM public.forge_projects WHERE api_id=44",
+    );
     let repository = target.root.join(format!("repos/{repository}.git"));
     let git = |args: &[&str]| {
         checked(
@@ -651,15 +654,15 @@ fn refuses_to_resume_on_changed_inputs_or_targets() {
     refuses("the repository of project 44 changed");
     git(&["update-ref", "-d", "refs/heads/extra"]);
 
-    let link = "(SELECT id FROM projects WHERE api_id=42)";
+    let link = "(SELECT id FROM public.forge_projects WHERE api_id=42)";
     sql(&target.db, "DELETE FROM project_forks");
     refuses("the fork link of project 44 was changed or removed");
-    let other_parent = "(SELECT id FROM projects WHERE api_id=43)";
+    let other_parent = "(SELECT id FROM public.forge_projects WHERE api_id=43)";
     let relink = |parent: &str| {
         format!(
             "DELETE FROM project_forks;
              INSERT INTO project_forks(project_id,parent_id,creator,copied_repository)
-             SELECT id,{parent},'bob',false FROM projects WHERE api_id=44"
+             SELECT id,{parent},'bob',false FROM public.forge_projects WHERE api_id=44"
         )
     };
     sql(&target.db, &relink(other_parent));
@@ -753,7 +756,7 @@ fn refuses_to_resume_on_unexpected_access_or_a_lost_source_project() {
         &target.db,
         "DELETE FROM migration_checkpoints WHERE stage='merge_requests'",
     );
-    let project = |id: i64| format!("(SELECT id FROM projects WHERE api_id={id})");
+    let project = |id: i64| format!("(SELECT id FROM public.forge_projects WHERE api_id={id})");
     let group = |path: &str| format!("(SELECT id FROM namespaces WHERE full_path='{path}')");
     let member = |id: i64, name: &str| {
         let project = project(id);
@@ -1180,7 +1183,7 @@ fn stops_on_an_occupied_project_id_and_prints_a_plan_offline() {
     checked(target.db.forge().args(["create-user", "local"]));
     sql(
         &target.db,
-        "INSERT INTO projects(id,owner,name,default_branch,api_id) OVERRIDING SYSTEM VALUE
+        "INSERT INTO public.projects(storage_id,owner,path,default_branch,id) OVERRIDING SYSTEM VALUE
          VALUES(gen_random_uuid(),'local','taken','main',43)",
     );
     target.refuses(
@@ -1197,7 +1200,12 @@ fn stops_on_an_occupied_project_id_and_prints_a_plan_offline() {
         .collect();
     assert_eq!(failed, [json!(43)]);
     assert_eq!(
-        sql(&target.db, "SELECT name FROM projects WHERE api_id=43"),
+        sql(
+            &target.db,
+            "SELECT f.name FROM public.forge_projects f
+             JOIN public.projects p ON p.storage_id=f.id AND p.path=f.name AND p.id=f.api_id
+             WHERE p.id=43 AND p.owner='local'"
+        ),
         "taken"
     );
 

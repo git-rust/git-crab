@@ -53,7 +53,7 @@ fn deployment_actions_follow_the_project_forward_deployment_settings() {
     let new_sha = commit["id"].as_str().unwrap();
     let fixture = format!(
         r#"WITH project AS (
-            SELECT id FROM projects WHERE api_id={project_id}
+            SELECT id FROM public.forge_projects WHERE api_id={project_id}
          ), environment AS (
             INSERT INTO ci_environments(project_id,name,slug,tier)
             SELECT id,'production','production','production' FROM project RETURNING id,project_id

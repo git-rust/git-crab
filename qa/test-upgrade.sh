@@ -1,23 +1,19 @@
 #!/usr/bin/env bash
-# Rehearse a packaged upgrade and independent rollback. Never mount host data.
+# Rehearse a fresh installation, restart and independent recovery. Never mount host data.
 set -Eeuo pipefail
 umask 077
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 source qa/upgrade-fixture.sh
 source qa/upgrade-registry.sh
 
-previous=ruthercode/gitcrab@sha256:c54e23e1c279bab88533397b9c0da5a7d163692bba55ff2b800353b0793106dd
 postgres=postgres@sha256:1b1eb5b6a5814539681da4115da7c68dba070af277f94e0a771b05d3b2ff4b3a
 registry_image=registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
 # Resolve a locally built image once. All subsequent launches use immutable IDs.
 candidate=$(docker image inspect --format '{{.Id}}' "${GITCRAB_IMAGE:?Build or pull a candidate first}")
-for ref in "$previous" "$postgres" "$registry_image"; do
+for ref in "$postgres" "$registry_image"; do
     docker image inspect "$ref" >/dev/null 2>&1 || docker pull "$ref"
 done
-old=$(docker image inspect --format '{{.Id}}' "$previous")
-[[ $candidate != "$old" ]] || { echo "Expected a distinct candidate" >&2; exit 1; }
-echo "Base $previous"
-docker image inspect --format '{{.Architecture}} {{.Id}} {{index .Config.Labels "org.opencontainers.image.revision"}}' "$old" "$candidate"
+docker image inspect --format '{{.Architecture}} {{.Id}} {{index .Config.Labels "org.opencontainers.image.revision"}}' "$candidate"
 
 lab="upgrade-$(openssl rand -hex 10)"
 work=$(mktemp -d)
@@ -51,7 +47,7 @@ new_stack() {
         -v "$stack-db:/var/lib/postgresql/data" "$postgres" >/dev/null
     docker run --rm --network none --user 0 --entrypoint sh \
         -v "$stack-repos:/data" -v "$stack-issuer:/issuer" -v "$stack-store:/store" \
-        "$old" -ec 'chown 10001 /data /issuer /store'
+        "$candidate" -ec 'chown 10001 /data /issuer /store'
     for _ in {1..90}; do
         if docker exec "$stack-db" pg_isready -q -h 127.0.0.1 -U gitcrab; then break; fi
         sleep 1
@@ -69,7 +65,7 @@ external_files() {
     if [[ $1 == -i ]]; then stdin=(-i); shift; fi
     docker run --rm "${stdin[@]}" --network none --entrypoint "$1" \
         -v "$stack-issuer:/issuer" -v "$stack-store:/store" \
-        -v "$lab-backup:/backup:$backup_mode" "$old" "${@:2}"
+        -v "$lab-backup:/backup:$backup_mode" "$candidate" "${@:2}"
 }
 
 # Docker can reset a connection before the service starts listening. Retry only
@@ -82,7 +78,7 @@ startup_probe() {
 }
 
 start() {
-    docker run -d --stop-signal SIGINT --name "$stack-app" "${serve[@]}" -p 127.0.0.1::3030 "$1" >/dev/null
+    docker run -d --stop-signal SIGINT --name "$stack-app" "${serve[@]}" -p 127.0.0.1::3030 "$candidate" >/dev/null
     base="http://$(docker port "$stack-app" 3030/tcp)"
     startup_probe "$base/health/ready" 200 "$work/ready"
     jq -e '.database == true and .storage == true' "$work/ready" >/dev/null
@@ -121,19 +117,19 @@ reject() {
     fi
 }
 
-phase='seed alpha.1'
+phase='seed fresh candidate database'
 echo "$phase"
 backup_mode=rw
-docker run --rm --network none --user 0 --entrypoint chown -v "$lab-backup:/backup" "$old" 10001 /backup
+docker run --rm --network none --user 0 --entrypoint chown -v "$lab-backup:/backup" "$candidate" 10001 /backup
 new_stack live
 make_issuer
 for user in owner reader outsider; do
-    token=$(docker run --rm "${app[@]}" "$old" create-user "$user")
+    token=$(docker run --rm "${app[@]}" "$candidate" create-user "$user")
     [[ -n $token ]]
     printf 'Authorization: Basic %s\n' "$(printf '%s:%s' "$user" "$token" | base64 -w0)" > "$work/$user"
 done
 unset token
-start "$old"
+start
 seed_fixture
 seed_registry
 identity > "$work/fingerprint"
@@ -143,9 +139,10 @@ stop
 phase='offline backup'
 echo "$phase"
 migrations > "$work/before"
+[[ $(head -n 3 "$work/before" | cut -d'|' -f1) == $'401\n402\n403' ]]
 schema=$(sql 'SELECT max(version) FROM _sqlx_migrations')
 begin=$(now)
-docker run --rm "${app[@]}" -v "$lab-backup:/backup" "$old" backup --destination /backup/snapshot
+docker run --rm "${app[@]}" -v "$lab-backup:/backup" "$candidate" backup --destination /backup/snapshot
 external_files sh -ec '
     cd /backup
     tar -cf registry.tar -C / issuer store
@@ -154,37 +151,33 @@ external_files sh -ec '
 backup_ms=$(( $(now) - begin ))
 backup_mode=ro
 snapshot=(-v "$lab-backup:/backup:ro")
-docker run --rm --network none "${snapshot[@]}" "$old" verify-backup --source /backup/snapshot --git-fsck |
+docker run --rm --network none "${snapshot[@]}" "$candidate" verify-backup --source /backup/snapshot --git-fsck |
     jq -e --argjson version "$schema" '.database_schema == $version and .repositories > 0
         and .ssh_host_key and .ci_variable_key and .git_fsck' >/dev/null
 bytes=$(external_files du -sb /backup | cut -f1)
 echo "Backup bytes=$bytes elapsed_ms=$backup_ms schema=$schema migrations=$(wc -l < "$work/before")"
 
-phase='candidate upgrade'
+phase='restart candidate'
 echo "$phase"
-start "$candidate"
-migrations > "$work/after"
-# A newer candidate may append migrations. Every original checksum must survive.
-head -n "$(wc -l < "$work/before")" "$work/after" | cmp "$work/before" -
-echo "Candidate schema=$(sql 'SELECT max(version) FROM _sqlx_migrations') migrations=$(wc -l < "$work/after")"
+start
+migrations | cmp "$work/before" -
 check_data
 fixture_http owner /api/v4/projects --json '{"name":"after-snapshot","visibility":"private"}' >/dev/null
 stop
-later="SELECT count(*) FROM projects WHERE name='after-snapshot'"
+later="SELECT count(*) FROM projects WHERE path='after-snapshot'"
 [[ $(sql "$later") == 1 ]]
 
-phase='refuse incompatible downgrade'
-# Force this case even for two consecutive builds with the same schema.
-if cmp -s "$work/before" "$work/after"; then
-    sql "INSERT INTO _sqlx_migrations(version,description,success,checksum,execution_time)
-         VALUES (999999,'synthetic future schema',true,decode('00','hex'),1)"
-fi
-reject 'previously applied but is missing' docker run --rm "${serve[@]}" --entrypoint timeout \
-    "$old" 30 gitcrab serve
-if cmp -s "$work/before" "$work/after"; then
-    sql 'DELETE FROM _sqlx_migrations WHERE version=999999'
-fi
-migrations | cmp "$work/after" -
+phase='refuse future migration'
+future=$((schema + 1))
+sql "INSERT INTO _sqlx_migrations(version,description,success,checksum,execution_time)
+     VALUES ($future,'synthetic future schema',true,decode(repeat('00',48),'hex'),1)"
+migrations > "$work/future"
+reject "migration $future was previously applied but is missing" docker run --rm "${serve[@]}" --entrypoint timeout \
+    "$candidate" 30 gitcrab serve
+migrations | cmp "$work/future" -
+[[ $(sql "$later") == 1 ]]
+sql "DELETE FROM _sqlx_migrations WHERE version=$future"
+migrations | cmp "$work/before" -
 docker stop "$stack-db" >/dev/null
 
 phase='independent recovery'
@@ -194,7 +187,7 @@ echo "$phase"
 new_stack fallback
 restore=(restore --source /backup/snapshot --repos /data/repos)
 reject 'No space left on device' docker run --rm "${app[@]}" "${snapshot[@]}" \
-    --tmpfs /scratch:rw,size=4096,mode=1777 "$old" restore --source /backup/snapshot --repos /scratch/repos
+    --tmpfs /scratch:rw,size=4096,mode=1777 "$candidate" restore --source /backup/snapshot --repos /scratch/repos
 empty="SELECT count(*) FROM pg_tables WHERE schemaname='public'"
 [[ $(sql "$empty") == 0 ]]
 
@@ -202,7 +195,7 @@ phase='interrupted restore'
 recovery_start=$(now)
 # As in tests/restore_interruption.py, pause only the real SQL load. Let the
 # archive validation finish first so GitCrab has already published the files.
-docker run -d --name "$stack-restore" "${app[@]}" "${snapshot[@]}" --entrypoint sh "$old" -ec '
+docker run -d --name "$stack-restore" "${app[@]}" "${snapshot[@]}" --entrypoint sh "$candidate" -ec '
     cat > /tmp/pg_restore <<EOF
 #!/bin/sh
 case "\$1" in --file=*) exec /usr/bin/pg_restore "\$@" ;; esac
@@ -221,7 +214,7 @@ docker exec "$stack-restore" test -f /tmp/ready
 docker kill "$stack-restore" >/dev/null
 docker rm -v "$stack-restore" >/dev/null
 [[ $(sql "$empty") == 0 ]]
-reject 'destination repository directory already exists' docker run --rm "${app[@]}" "${snapshot[@]}" "$old" "${restore[@]}"
+reject 'destination repository directory already exists' docker run --rm "${app[@]}" "${snapshot[@]}" "$candidate" "${restore[@]}"
 
 phase='missing external store'
 restore_registry() {
@@ -239,28 +232,28 @@ reject 'missing registry archive' restore_registry /backup/snapshot
 phase='resume and verify keys'
 begin=$(now)
 restore_registry /backup
-docker run --rm "${app[@]}" "${snapshot[@]}" "$old" "${restore[@]}" --resume
+docker run --rm "${app[@]}" "${snapshot[@]}" "$candidate" "${restore[@]}" --resume
 restore_ms=$(( $(now) - begin ))
 migrations | cmp "$work/before" -
 [[ $(sql "$later") == 0 ]]
-docker run --rm --network none -v "$stack-repos:/data" --entrypoint sh "$old" -ec '
+docker run --rm --network none -v "$stack-repos:/data" --entrypoint sh "$candidate" -ec '
     cd /data/repos
     mv .forge-ci-variable-key correct
     umask 077
     head -c 32 /dev/urandom > .forge-ci-variable-key
 '
 reject 'CI variable key does not match this database' docker run --rm "${serve[@]}" --entrypoint timeout \
-    "$old" 30 gitcrab serve
-docker run --rm --network none -v "$stack-repos:/data" --entrypoint sh "$old" -ec \
+    "$candidate" 30 gitcrab serve
+docker run --rm --network none -v "$stack-repos:/data" --entrypoint sh "$candidate" -ec \
     'cd /data/repos && mv correct .forge-ci-variable-key'
 
 phase='restored access and first write'
-start "$old"
+start
 check_data
 fixture_http owner /api/v4/projects --json '{"name":"after-recovery","visibility":"private"}' |
     jq -e '.path == "after-recovery"' >/dev/null
 write_ms=$(( $(now) - recovery_start ))
 restored_bytes=$(docker run --rm --network none -v "$stack-repos:/data:ro" -v "$stack-store:/store:ro" \
-    -v "$stack-issuer:/issuer:ro" --entrypoint du "$old" -sbc /data /store /issuer | awk 'END {print $1}')
+    -v "$stack-issuer:/issuer:ro" --entrypoint du "$candidate" -sbc /data /store /issuer | awk 'END {print $1}')
 echo "Restore bytes=$(( restored_bytes + $(sql 'SELECT pg_database_size(current_database())') )) resume_ms=$restore_ms recovery_to_authenticated_write_ms=$write_ms"
-echo "PASS: independently restored alpha.1, with later candidate writes isolated"
+echo "PASS: independently restored the candidate snapshot with later writes isolated"

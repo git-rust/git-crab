@@ -332,9 +332,14 @@ async fn interrupted_imports_resume_and_restore_to_an_independent_instance() {
         let pin = plan["snapshot_sha256"].as_str().unwrap();
         sql(&db, "CREATE FUNCTION pause_publication() RETURNS trigger LANGUAGE plpgsql AS $$
             BEGIN PERFORM pg_advisory_xact_lock(196245); RETURN NEW; END; $$;
-            CREATE TRIGGER pause_publication BEFORE UPDATE OF ready ON projects
-            FOR EACH ROW WHEN (NEW.name='archive' AND NEW.ready) EXECUTE FUNCTION pause_publication();");
-        let project_id = || sql(&db, "SELECT id FROM projects WHERE name='archive'");
+            CREATE TRIGGER pause_publication BEFORE UPDATE OF ready ON public.projects
+            FOR EACH ROW WHEN (NEW.path='archive' AND NEW.ready) EXECUTE FUNCTION pause_publication();");
+        let project_id = || {
+            sql(
+                &db,
+                "SELECT id FROM public.forge_projects WHERE name='archive'",
+            )
+        };
         interrupt(
             &db,
             import().args(["--expect-snapshot", pin]),
@@ -369,7 +374,7 @@ async fn interrupted_imports_resume_and_restore_to_an_independent_instance() {
             },
         )
         .await;
-        sql(&db, "DROP TRIGGER pause_publication ON projects");
+        sql(&db, "DROP TRIGGER pause_publication ON public.projects");
         let pending_id = project_id();
         assert_eq!(request(&base, PROJECT, &["--header", &owner.basic]).0, 404);
         checked(import().args(["--expect-snapshot", pin]));

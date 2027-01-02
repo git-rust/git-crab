@@ -61,10 +61,10 @@ enum Collection {
 }
 
 const ANCESTOR: &str =
-    "EXISTS(SELECT FROM projects p JOIN namespaces home ON home.id=p.namespace_id
+    "EXISTS(SELECT FROM forge_projects p JOIN namespaces home ON home.id=p.namespace_id
     WHERE p.api_id=$2 AND n.id=ANY(home.traversal_ids))";
 const INVITED: &str =
-    "EXISTS(SELECT FROM project_group_links l JOIN projects p ON p.id=l.project_id
+    "EXISTS(SELECT FROM project_group_links l JOIN forge_projects p ON p.id=l.project_id
     WHERE p.api_id=$2 AND l.group_id=n.id AND forge_membership_active(l.expires_at))";
 
 async fn list(
@@ -260,7 +260,7 @@ async fn remove_project(
     let group = super::lookup(&mut tx, &actor, &id, true).await?;
     require_owner(&group)?;
     let result = sqlx::query(
-        "DELETE FROM project_group_links l USING projects p
+        "DELETE FROM project_group_links l USING forge_projects p
         WHERE l.group_id=$1 AND p.id=l.project_id AND p.api_id=$2",
     )
     .bind(group.id)

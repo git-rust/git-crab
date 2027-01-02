@@ -46,6 +46,8 @@ For compatibility changes, run the same scenario on GitCrab and [GitLab FOSS CE 
 
 Keep permission checks close to the write and reuse existing checks. If a concurrent update could change the result, check again inside the transaction or while holding the lock. Verify that existing data still works and that users can retry failed operations safely.
 
+The [database baseline](docs/operations.md#database-requirements) starts with migrations 401–403. Add a new migration for each schema change. Editing an applied file breaks checksum verification. Test fresh initialization and restart with the same data and migration history.
+
 ## Rust checks
 
 From the repository root, run formatting checks, Clippy and the server test suite with the Rust version in [rust-toolchain.toml](rust-toolchain.toml). The default command checks `forge-server` without requiring a submodule.

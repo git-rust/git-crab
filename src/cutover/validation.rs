@@ -61,7 +61,7 @@ async fn project(
 ) -> WebResult<Json<Value>> {
     let actor = validation_actor(&state.db, &headers).await?;
     let path:String=sqlx::query_scalar("SELECT p.owner||'/'||p.name FROM forge_readable_projects($1) a
-       JOIN projects p ON p.id=a.id WHERE p.api_id=$2 AND p.ready AND forge_repository_code_readable(p.id,$1)")
+       JOIN forge_projects p ON p.id=a.id WHERE p.api_id=$2 AND p.ready AND forge_repository_code_readable(p.id,$1)")
         .bind(actor).bind(id).fetch_optional(&state.db).await.map_err(internal)?.ok_or_else(missing)?;
     let url = format!("{}{path}", state.origin);
     Ok(Json(

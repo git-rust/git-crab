@@ -80,7 +80,7 @@ pub async fn run(db: &sqlx::PgPool, options: MergeSettingsOptions) -> Result<()>
     // Take the same file lock as the settings API and before its DB locks. This
     // orders both writers with the final check and publication of a live merge.
     let id: uuid::Uuid =
-        sqlx::query_scalar("SELECT id FROM projects WHERE owner=$1 AND name=$2 AND ready")
+        sqlx::query_scalar("SELECT id FROM forge_projects WHERE owner=$1 AND name=$2 AND ready")
             .bind(&target.owner)
             .bind(&target.name)
             .fetch_optional(db)
@@ -140,13 +140,13 @@ pub async fn run(db: &sqlx::PgPool, options: MergeSettingsOptions) -> Result<()>
         return Ok(());
     }
     let (before_policy, before_discussions, before_method): (Policy, bool,Option<Method>) = sqlx::query_as(
-        "SELECT squash_option,require_resolved_discussions,merge_method FROM projects WHERE id=$1",
+        "SELECT squash_option,require_resolved_discussions,merge_method FROM forge_projects WHERE id=$1",
     )
     .bind(id)
     .fetch_one(&mut *tx)
     .await?;
     sqlx::query(
-        "UPDATE projects SET squash_option=coalesce($2,squash_option),
+        "UPDATE forge_projects SET squash_option=coalesce($2,squash_option),
         require_resolved_discussions=coalesce($3,require_resolved_discussions), merge_method=coalesce($4,merge_method) WHERE id=$1",
     )
     .bind(id)

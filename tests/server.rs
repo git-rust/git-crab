@@ -777,13 +777,13 @@ fn reports_independent_readiness_failures_and_exits_when_database_lease_is_lost(
             statement,
         ]));
     };
-    sql("ALTER TABLE projects RENAME TO offline_projects");
+    sql("ALTER TABLE public.projects RENAME TO offline_projects");
     assert_ready(&base, 503, &json!({"database": false, "storage": true}));
     assert_eq!(
         request(&base, "/-/health", &["--header", "Cookie: ignored=fixture"]),
         (200, "GitLab OK".to_owned())
     );
-    sql("ALTER TABLE offline_projects RENAME TO projects");
+    sql("ALTER TABLE public.offline_projects RENAME TO projects");
     assert_ready(&base, 200, &healthy);
 
     checked(&mut postgres.stop_command());

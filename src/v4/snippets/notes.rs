@@ -158,7 +158,7 @@ async fn create(
     groups::lock_shared(&mut tx).await?;
     let scope = readable(&mut tx, &actor, &project, id).await?;
     scope.writable(&mut tx).await?;
-    sqlx::query("SELECT FROM projects p JOIN snippets s ON s.project_id=p.id WHERE p.id=$1 AND s.id=$2 FOR SHARE")
+    sqlx::query("SELECT FROM forge_projects p JOIN snippets s ON s.project_id=p.id WHERE p.id=$1 AND s.id=$2 FOR SHARE")
         .bind(scope.id).bind(id).fetch_optional(&mut *tx).await.map_err(internal)?.ok_or_else(missing)?;
     lock_token(&mut tx, &actor, &token).await?;
     let scope = readable(&mut tx, &actor, &project, id).await?;

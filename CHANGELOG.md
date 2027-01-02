@@ -2,6 +2,10 @@
 
 Entries describe candidates until they appear in [GitHub Releases](https://github.com/git-rust/git-crab/releases).
 
+## Unreleased
+
+**New installation required.** Migrations 401–403 establish a [new database baseline](docs/operations.md#database-requirements). This version rejects earlier GitCrab databases. Start with an empty `public` schema in a new database and separate repository storage. Keep the original release, data and [verified backups](docs/operations.md#backup-and-restore) for recovery.
+
 ## 0.1.0-alpha.4
 
 This alpha adds opt-in Git over SSH for Compose installations, design discussions and more checks for imported history. Use an isolated GitCrab instance for migration rehearsals. **Keep GitLab CE on its existing server.** Full compatibility, recovery under load and a two-way migration still need verification.

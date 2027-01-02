@@ -27,7 +27,7 @@ WITH queued(destination,queue_id,part,source_id,object_kind,object_id,digest,sta
     UNION ALL
     SELECT 'schedule',s.id,0,s.id||'@'||extract(epoch FROM next_run_at)::text,'project',p.api_id,
            sha256(convert_to(row_to_json(s)::text,'UTF8')),'scheduled',NULL
-      FROM ci_pipeline_schedules s JOIN projects p ON p.id=s.project_id WHERE s.active
+      FROM ci_pipeline_schedules s JOIN forge_projects p ON p.id=s.project_id WHERE s.active
     UNION ALL
     SELECT 'job',j.id,0,j.id::text,'pipeline',j.pipeline_id,
            sha256(convert_to(row_to_json(j)::text,'UTF8')),

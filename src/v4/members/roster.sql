@@ -4,7 +4,7 @@ WITH grants AS (
     SELECT p.actor,p.direct_level AS level,true AS direct,
            m.expires_at,coalesce(m.created_at,project.created_at) AS granted,
            NULL::bigint AS ancestor,m.created_by_id
-    FROM project_membership p JOIN projects project ON project.id=p.id
+    FROM project_membership p JOIN forge_projects project ON project.id=p.id
     LEFT JOIN members m ON m.project_id=p.id AND m.username=p.actor
         AND forge_membership_active(m.expires_at) AND forge_project_member_level(m.role)=p.direct_level
     WHERE p.id=$1 AND p.direct_level IS NOT NULL
@@ -34,7 +34,7 @@ WITH grants AS (
            CASE WHEN $4 THEN (SELECT max(s.created_at)::date FROM browser_sessions s WHERE s.username=a.username) END AS last_sign_in,
            CASE WHEN $4 THEN (
                SELECT max(v.visited_at)::date FROM navigation_namespace_visits v
-               JOIN projects p ON p.id=v.project_id JOIN namespaces ns ON ns.id=p.namespace_id
+               JOIN forge_projects p ON p.id=v.project_id JOIN namespaces ns ON ns.id=p.namespace_id
                WHERE v.username=a.username AND (p.id=$1 OR ($1 IS NULL AND $2=ANY(ns.traversal_ids)))
            ) END AS last_activity
     FROM effective e JOIN accounts a ON a.username=e.actor

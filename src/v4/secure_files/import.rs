@@ -91,7 +91,7 @@ pub(crate) async fn run(db: &PgPool, opts: Options) -> Result<()> {
         .open(&opts.files)?;
     let mut tx = db.begin().await?;
     let project: Uuid = sqlx::query_scalar(
-        "SELECT id FROM projects WHERE ready AND owner=$1 AND name=$2 FOR SHARE",
+        "SELECT id FROM forge_projects WHERE ready AND owner=$1 AND name=$2 FOR SHARE",
     )
     .bind(opts.owner)
     .bind(opts.name)

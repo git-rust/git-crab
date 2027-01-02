@@ -33,7 +33,7 @@ pub(crate) async fn purge_projects(conn: &mut PgConnection, projects: &[Uuid]) -
     .await
     .map_err(internal)?;
     sqlx::query(
-        "WITH removed AS (DELETE FROM projects WHERE id=ANY($1) RETURNING id)
+        "WITH removed AS (DELETE FROM forge_projects WHERE id=ANY($1) RETURNING id)
         INSERT INTO pending_repository_removals(project_id) SELECT id FROM removed",
     )
     .bind(projects)
@@ -52,7 +52,7 @@ async fn remove_if_due(app: &App, id: Uuid) -> WebResult<()> {
     };
     // A restore, a new deletion mark or a change to the retention setting
     // may have happened between the scan and acquiring the locks.
-    let due: bool = sqlx::query_scalar(&format!("SELECT {DUE} FROM projects WHERE id=$1"))
+    let due: bool = sqlx::query_scalar(&format!("SELECT {DUE} FROM forge_projects WHERE id=$1"))
         .bind(id)
         .fetch_one(&mut *tx)
         .await
@@ -85,7 +85,7 @@ async fn remove_if_due(app: &App, id: Uuid) -> WebResult<()> {
 
 async fn sweep(app: &App) -> WebResult<()> {
     let projects: Vec<Uuid> = sqlx::query_scalar(&format!(
-        "SELECT id FROM projects WHERE {DUE}
+        "SELECT id FROM forge_projects WHERE {DUE}
         ORDER BY purge_requested DESC,deletion_marked_at LIMIT 32"
     ))
     .fetch_all(&app.db)
@@ -98,7 +98,7 @@ async fn sweep(app: &App) -> WebResult<()> {
     }
     let queued: Vec<Uuid> = sqlx::query_scalar(
         "SELECT q.project_id FROM pending_repository_removals q
-        WHERE NOT EXISTS(SELECT FROM projects WHERE id=q.project_id)
+        WHERE NOT EXISTS(SELECT FROM forge_projects WHERE id=q.project_id)
         AND NOT EXISTS(SELECT FROM snippets WHERE repo_id=q.project_id)
         ORDER BY queued_at LIMIT 64",
     )

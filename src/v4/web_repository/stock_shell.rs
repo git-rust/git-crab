@@ -550,7 +550,7 @@ async fn project(
             coalesce(builds_access_level,'enabled') <> 'disabled' AND NOT archived
             AND deletion_marked_at IS NULL AND NOT forge_group_pending_deletion(namespace_id)
             AND NOT forge_group_archived(namespace_id)
-         FROM projects WHERE id=$1",
+         FROM forge_projects WHERE id=$1",
     )
     .bind(project.id)
     .bind(actor)
@@ -904,7 +904,7 @@ async fn project(
                 NOT p.archived AND p.deletion_marked_at IS NULL AND NOT forge_group_pending_deletion(p.namespace_id)
                     AND NOT forge_group_archived(p.namespace_id) AS project_writable,
                 p.snippets_access_level<>'disabled' AS snippets_enabled
-             FROM accounts a CROSS JOIN instance_settings s CROSS JOIN projects p WHERE a.username=$1 AND p.id=$2",
+             FROM accounts a CROSS JOIN instance_settings s CROSS JOIN forge_projects p WHERE a.username=$1 AND p.id=$2",
         )
         .bind(actor)
         .bind(project.id)

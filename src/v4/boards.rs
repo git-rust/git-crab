@@ -137,7 +137,7 @@ async fn basic_project(app: &App, db: &mut PgConnection, project: &Project) -> W
     let metadata: ProjectMetadata = sqlx::query_as(
         "SELECT topics,created_at,last_activity_at,
             (SELECT count(*) FROM project_stars WHERE project_id=p.id) AS star_count
-         FROM projects p WHERE p.id=$1",
+         FROM forge_projects p WHERE p.id=$1",
     )
     .bind(project.id)
     .fetch_one(db)

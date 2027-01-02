@@ -646,7 +646,7 @@ pub(crate) async fn lock_git_repository(
         .execute(&mut *db)
         .await
         .map_err(internal)?;
-    sqlx::query("SELECT id FROM projects WHERE id=$1 AND ready FOR SHARE")
+    sqlx::query("SELECT id FROM forge_projects WHERE id=$1 AND ready FOR SHARE")
         .bind(project)
         .fetch_optional(db)
         .await

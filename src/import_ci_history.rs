@@ -719,7 +719,7 @@ async fn target(
     options: &CiHistoryOptions,
     lock: bool,
 ) -> Result<Option<Uuid>> {
-    let query = "SELECT p.id FROM projects p
+    let query = "SELECT p.id FROM forge_projects p
          JOIN gitlab_repository_import_projects r ON r.target_project=p.id
          WHERE p.owner=$1 AND p.name=$2 AND p.ready AND p.visibility='private' AND NOT p.archived
            AND p.deletion_marked_at IS NULL AND r.source_instance=$3 AND r.source_id=$4";

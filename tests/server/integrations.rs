@@ -450,7 +450,7 @@ fn wiki_links_follow_project_visibility_and_never_receive_events() {
         api(&base, route, &outsider, "GET", None, 404);
     }
     let none=checked(Command::new("psql").args(["-d",db.dsn.as_str(),"-Anqt","-c",
-        "SELECT count(*) FROM projects p CROSS JOIN LATERAL project_event_integrations(p.id,'push')"]));
+        "SELECT count(*) FROM public.forge_projects p CROSS JOIN LATERAL project_event_integrations(p.id,'push')"]));
     assert_eq!(none, b"0\n");
     api(&base, &cf, &owner, "DELETE", None, 204);
     assert_eq!(request(&base, page, &[]).0, 404);

@@ -65,9 +65,9 @@ impl Scope {
         // Acquire the stronger write lock up front so concurrent editors cannot deadlock
         // while upgrading shared locks on the same project.
         let query = if write {
-            "SELECT id FROM projects WHERE id=$1 AND ready FOR NO KEY UPDATE"
+            "SELECT id FROM forge_projects WHERE id=$1 AND ready FOR NO KEY UPDATE"
         } else {
-            "SELECT id FROM projects WHERE id=$1 AND ready FOR SHARE"
+            "SELECT id FROM forge_projects WHERE id=$1 AND ready FOR SHARE"
         };
         sqlx::query_scalar::<_, Uuid>(query)
             .bind(project.id)
@@ -95,7 +95,7 @@ impl Scope {
     async fn target(&mut self, api_id: i64) -> WebResult<(Uuid, bool)> {
         sqlx::query_as(
             "SELECT p.id,(p.visibility='public' OR a.id IS NOT NULL)
-             FROM projects p LEFT JOIN project_access a ON a.id=p.id AND a.actor=$2
+             FROM forge_projects p LEFT JOIN project_access a ON a.id=p.id AND a.actor=$2
              WHERE p.api_id=$1 AND p.ready",
         )
         .bind(api_id)
@@ -153,7 +153,7 @@ async fn list(
     let filter = "WHERE p.id=$1 OR EXISTS (
         SELECT FROM ci_job_token_project_allowlist a WHERE a.destination_id=$1 AND a.job_project_id=p.id
     )";
-    let count: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM projects p {filter}"))
+    let count: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM forge_projects p {filter}"))
         .bind(scope.project)
         .fetch_one(&mut *scope.tx)
         .await
@@ -174,7 +174,7 @@ async fn list(
                 'parent_id',n.parent_id,'full_path',n.full_path,'avatar_url',NULL)
          ) || CASE WHEN p.visibility='public' OR access.id IS NOT NULL
              THEN jsonb_build_object('default_branch',p.default_branch) ELSE '{{}}'::jsonb END
-         FROM projects p JOIN namespaces n ON n.id=p.namespace_id
+         FROM forge_projects p JOIN namespaces n ON n.id=p.namespace_id
          LEFT JOIN project_access access ON access.id=p.id AND access.actor=$5
          {filter} ORDER BY (p.id=$1) DESC,p.api_id LIMIT $2 OFFSET $3"
     );
@@ -285,7 +285,7 @@ pub(super) async fn require_link(
             SELECT FROM ci_job_token_project_allowlist
             WHERE destination_id=$1 AND job_project_id=$2 FOR SHARE
          ) OR EXISTS (
-            SELECT FROM projects job
+            SELECT FROM forge_projects job
             JOIN namespaces n ON n.id=job.namespace_id AND n.kind='group'
             JOIN ci_job_token_group_allowlist a ON a.group_id=ANY(n.traversal_ids)
             WHERE job.id=$2 AND job.ready AND a.destination_id=$1 FOR SHARE OF a

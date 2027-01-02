@@ -243,7 +243,7 @@ pub(super) async fn heartbeat_job(
     // CE caches every heartbeat and persists it after 40–55 minutes. GitCrab only stores contact in PostgreSQL.
     sqlx::query(
         "UPDATE ci_runner_managers m SET contacted_at=now(),ip_address=$3::text::inet
-         FROM ci_jobs j JOIN ci_pipelines c ON c.id=j.pipeline_id JOIN projects p ON p.id=c.project_id
+         FROM ci_jobs j JOIN ci_pipelines c ON c.id=j.pipeline_id JOIN forge_projects p ON p.id=c.project_id
          WHERE j.id=$1 AND j.job_token_digest=$2 AND j.status IN ('running','canceling')
            AND j.deadline_at>now()-make_interval(secs=>$4::integer) AND p.deletion_marked_at IS NULL AND NOT forge_group_pending_deletion(p.namespace_id)
            AND m.runner_id=j.runner_id AND m.system_id=j.manager_system_id

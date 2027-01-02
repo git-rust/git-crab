@@ -75,7 +75,7 @@ impl ProjectMap {
 
     pub(crate) async fn resolve(&self, conn: &mut PgConnection) -> Result<BTreeMap<i64, Uuid>> {
         let paths: Vec<_> = self.0.values().cloned().collect();
-        let rows:Vec<(String,Uuid)>=sqlx::query_as("SELECT p.owner||'/'||p.name,p.id FROM projects p WHERE p.ready AND (p.owner||'/'||p.name)=ANY($1)")
+        let rows:Vec<(String,Uuid)>=sqlx::query_as("SELECT p.owner||'/'||p.name,p.id FROM forge_projects p WHERE p.ready AND (p.owner||'/'||p.name)=ANY($1)")
             .bind(&paths).fetch_all(conn).await?;
         let by_path: BTreeMap<_, _> = rows.into_iter().collect();
         self.0

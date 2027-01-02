@@ -66,7 +66,7 @@ impl Metadata {
                EXISTS(SELECT FROM ci_catalog_versions WHERE project_id=p.id) AS is_published,
                p.issues_access_level,forge_issues_available(p.id,$2) AS issues_available,
                coalesce(p.merge_requests_access_level,'enabled') AS merge_requests_access_level
-             FROM projects p WHERE p.id=$1",
+             FROM forge_projects p WHERE p.id=$1",
         )
         .bind(project.id)
         .bind(&request.actor)

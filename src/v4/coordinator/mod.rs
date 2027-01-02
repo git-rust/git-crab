@@ -342,7 +342,7 @@ async fn claim(
     let mut tx = app.db.begin().await.map_err(internal)?;
     let runner = runners::contact(&mut tx, &input, peer.ip()).await?;
     // Lock the pipeline before a job in every transition. Other managers can claim independent pipelines.
-    let pipeline:Option<i64>=sqlx::query_scalar("SELECT c.id FROM ci_pipelines c JOIN projects p ON p.id=c.project_id AND NOT p.archived AND p.deletion_marked_at IS NULL AND NOT forge_group_pending_deletion(p.namespace_id) JOIN ci_project_runners r ON r.project_id=c.project_id
+    let pipeline:Option<i64>=sqlx::query_scalar("SELECT c.id FROM ci_pipelines c JOIN forge_projects p ON p.id=c.project_id AND NOT p.archived AND p.deletion_marked_at IS NULL AND NOT forge_group_pending_deletion(p.namespace_id) JOIN ci_project_runners r ON r.project_id=c.project_id
         WHERE r.id=$1 AND NOT r.paused AND (r.access_level='not_protected' OR c.protected_ref)
         AND NOT EXISTS(SELECT FROM accounts WHERE username=c.actor AND blocked)
         AND c.status IN ('pending','running') AND EXISTS(
@@ -363,7 +363,7 @@ async fn claim(
         j.cache,j.artifact_dotenv_paths,j.artifact_codequality_paths,j.artifact_coverage_format,j.artifact_coverage_path,j.artifact_annotations_paths,p.ci_separated_caches,p.jobs_cache_index,CASE WHEN p.ci_separated_caches AND jsonb_array_length(j.cache)>0 THEN EXISTS (
             SELECT FROM project_access a WHERE a.id=p.id AND a.actor=u.username AND a.role IN ('owner','maintainer')
         ) ELSE false END maintainer_cache
-        FROM ci_jobs j JOIN ci_pipelines c ON j.pipeline_id=c.id JOIN projects p ON p.id=c.project_id JOIN accounts u ON u.username=coalesce(j.retry_actor,c.actor)
+        FROM ci_jobs j JOIN ci_pipelines c ON j.pipeline_id=c.id JOIN forge_projects p ON p.id=c.project_id JOIN accounts u ON u.username=coalesce(j.retry_actor,c.actor)
         JOIN namespaces n ON n.id=p.namespace_id JOIN ci_project_runners r ON r.id=$2
         LEFT JOIN ci_environments e ON e.id=j.environment_id AND e.project_id=c.project_id
         WHERE c.id=$1 AND j.status='pending' AND j.bridge_includes IS NULL AND j.tags<@r.tags AND ci_resource_available(j.resource_group_id,j.pipeline_id) AND NOT u.blocked

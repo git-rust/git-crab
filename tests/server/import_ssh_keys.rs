@@ -331,16 +331,15 @@ async fn upgrades_fingerprint_only_keys_and_preserves_the_v4_shape() {
     let db = Postgres::start(root);
     let mut conn = PgConnection::connect(db.dsn.as_str()).await.unwrap();
     let mut older = gitcrab_schema::migrator();
-    older.migrations.to_mut().retain(|m| m.version < 48);
+    older.migrations.to_mut().retain(|m| m.version < 403);
     older.run(&mut conn).await.unwrap();
     let version: i64 =
         sqlx::query_scalar("SELECT max(version) FROM _sqlx_migrations WHERE success")
             .fetch_one(&mut conn)
             .await
             .unwrap();
-    assert_eq!(version, 47);
+    assert_eq!(version, 402);
 
-    // Before 0048 only the UUID, account, title and OpenSSH fingerprint were stored.
     let (private, public) = keypair(root, "legacy");
     let info = checked(
         Command::new("ssh-keygen")
@@ -353,21 +352,21 @@ async fn upgrades_fingerprint_only_keys_and_preserves_the_v4_shape() {
         .nth(1)
         .unwrap();
     sqlx::query(
-        "INSERT INTO accounts(username, token_digest) VALUES('owner', sha256('owner'::bytea))",
+        "INSERT INTO accounts(username,token_digest,projects_limit,can_create_group)
+         VALUES('owner',sha256('owner'::bytea),10,true)",
     )
     .execute(&mut conn)
     .await
     .unwrap();
-    let uuid: String = sqlx::query_scalar(
-        "INSERT INTO ssh_keys(id, username, title, fingerprint)
-         VALUES(gen_random_uuid(), 'owner', 'Legacy', $1) RETURNING id::text",
+    let (uuid, original_id): (String, i64) = sqlx::query_as(
+        "INSERT INTO ssh_keys(id, username, title, fingerprint, created_at)
+         VALUES(gen_random_uuid(), 'owner', 'Legacy', $1, NULL) RETURNING id::text, api_id",
     )
     .bind(fingerprint)
     .fetch_one(&mut conn)
     .await
     .unwrap();
 
-    // Use a normal write command to run the remaining migrations.
     let token = checked(db.forge().args(["rotate-token", "owner"]));
     let id: i64 = sqlx::query_scalar(
         "SELECT api_id FROM ssh_keys WHERE id::text=$1 AND username='owner' AND fingerprint=$2
@@ -379,6 +378,7 @@ async fn upgrades_fingerprint_only_keys_and_preserves_the_v4_shape() {
     .fetch_one(&mut conn)
     .await
     .unwrap();
+    assert_eq!(id, original_id);
     drop(conn);
     let (_app, base) = serve_with_args(db.forge(), root, &["--ssh-listen", "127.0.0.1:0"]);
     let token = std::str::from_utf8(&token).unwrap().trim();

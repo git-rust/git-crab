@@ -207,7 +207,10 @@ fn shared_history_and_private_lfs_survive_restore_and_revoke_separately() {
     for name in PROJECTS {
         let project_id = super::sql(
             &db,
-            &format!("SELECT id FROM projects WHERE api_id={}", ids[name]),
+            &format!(
+                "SELECT id FROM public.forge_projects WHERE api_id={}",
+                ids[name]
+            ),
         );
         let repo = restored.path().join(format!("repos/{project_id}.git"));
         assert!(!repo.join("objects/info/alternates").exists());

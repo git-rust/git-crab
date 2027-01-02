@@ -30,7 +30,7 @@ impl PackageId {
     }
 }
 pub(super) async fn lookup(req: &ApiRequest, id: i64, level: Permission) -> WebResult<auth::Grant> {
-    let project:i64=sqlx::query_scalar("SELECT pr.api_id FROM generic_packages p JOIN projects pr ON pr.id=p.project_id WHERE p.id=$1")
+    let project:i64=sqlx::query_scalar("SELECT pr.api_id FROM generic_packages p JOIN forge_projects pr ON pr.id=p.project_id WHERE p.id=$1")
         .bind(id).fetch_optional(&req.app.db).await.map_err(internal)?.ok_or_else(missing)?;
     auth::grant(&req.app, &req.headers, &project.to_string(), level).await
 }
@@ -46,7 +46,7 @@ pub(in crate::v4) async fn detail(ctx: &Context<'_>, id: PackageId) -> Result<No
         .map_err(graphql_error)?;
     let can_delete = access.role.is_some_and(|role| role >= Permission::Maintain);
     let public: bool = sqlx::query_scalar(
-        "SELECT visibility='public' AND package_registry_level='enabled' FROM projects WHERE id=$1",
+        "SELECT visibility='public' AND package_registry_level='enabled' FROM forge_projects WHERE id=$1",
     )
     .bind(row.project_id)
     .fetch_one(&mut *access.tx)

@@ -116,7 +116,7 @@ impl Params {
         };
         format!("WITH visible AS (
             SELECT v.*,p.last_activity_at,p.created_at,n.name AS namespace
-            FROM forge_visible_projects($1) v JOIN namespaces n ON n.id=v.namespace_id JOIN projects p ON p.id=v.id
+            FROM forge_visible_projects($1) v JOIN namespaces n ON n.id=v.namespace_id JOIN forge_projects p ON p.id=v.id
             WHERE ($3::bigint IS NULL OR $3=ANY(n.traversal_ids)) AND ($4::bigint IS NULL OR v.api_id=$4)
               AND ($5::boolean OR NOT (p.archived OR forge_group_archived(n.id)))
               AND p.deletion_marked_at IS NULL AND NOT forge_group_pending_deletion(n.id)

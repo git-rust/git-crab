@@ -268,7 +268,7 @@ async fn index(
         ));
     }
     let title: String =
-        sqlx::query_scalar("SELECT COALESCE(display_name,name) FROM projects WHERE id=$1")
+        sqlx::query_scalar("SELECT COALESCE(display_name,name) FROM forge_projects WHERE id=$1")
             .bind(access.project.id)
             .fetch_one(&mut *access.tx)
             .await
@@ -320,7 +320,7 @@ async fn versions(
         {
             return Err(absent);
         }
-        let namespace = sqlx::query_scalar("SELECT namespace_id FROM projects WHERE id=$1")
+        let namespace = sqlx::query_scalar("SELECT namespace_id FROM forge_projects WHERE id=$1")
             .bind(access.project.id)
             .fetch_one(&mut *access.tx)
             .await

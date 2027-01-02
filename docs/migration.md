@@ -2,7 +2,7 @@
 
 **Keep production traffic on GitLab CE.** GitCrab uses its own schema. A CE database cannot replace the GitCrab database directly. The importers cover selected data types, and a successful import alone does not establish compatibility or safe rollback.
 
-Start [GitLab FOSS CE 19.6.2](upstream.md) and GitCrab with separate databases, repositories, signing material and synthetic data. Use the same project structure, roles and workloads on both systems. Work in a private directory outside the checkout, set `umask 077` and use absolute paths to the checkout's `scripts/` directory if needed. Keep exports, credentials, encryption keys and logs outside version control.
+Start [GitLab FOSS CE 19.6.2](upstream.md) and GitCrab with separate databases, repositories, signing material and synthetic data. Initialize the [GitCrab target](operations.md#database-requirements) in a new database with an empty `public` schema. Use the same project structure, roles and workloads on both systems. Work in a private directory outside the checkout, set `umask 077` and use absolute paths to the checkout's `scripts/` directory if needed. Keep exports, credentials, encryption keys and logs outside version control.
 
 The examples use the installed `gitcrab` command. For a [local build](../CONTRIBUTING.md), substitute `target/debug/forge-server`. Set `DATABASE_URL` to the **target** PostgreSQL instance. The PostgreSQL services `ce_snapshot` and `ce_registry_snapshot` refer to separate, read-only connections to CE snapshots. Replace sample project `42`, instance `ce-lab`, owner `alice`, repository `demo` and branch `main` with your identifiers. Run `gitcrab --help` and the relevant subcommand's `--help` to check the options for your build.
 
@@ -224,15 +224,16 @@ Commands with `--dry-run` or `--verify-target`, `audit-project-export` and `chec
 
 | Target | What to do before a preview |
 | --- | --- |
-| Empty database | Create the target owner with `gitcrab create-user` or restore a backup |
-| Older schema | Back up the target, then start the current GitCrab version once. Use a restored copy to leave the original untouched |
+| Empty database | Create the target owner with `gitcrab create-user` or restore a backup from the same build |
+| GitCrab database from before migration 401 | Keep it with its original release and backups. Use a fresh target and separate repository storage |
+| Compatible history starting at 401 with pending migrations | Back up the target and start the current build on an isolated copy before previewing it |
 | Newer schema or a different migration checksum | Run the GitCrab version that applied it |
 
 A preview leaves rows, ID sequences, Git refs and the repository storage unchanged when it succeeds, fails or gets killed. It copies repositories into `TMPDIR`, which needs enough free space and must be outside the source and target storage. A killed preview can leave a `forge-preview-*` directory there. Remove it by hand.
 
 A merge request preview locks the review and comment tables until it finishes, so comments on a running server wait for it. Preview large imports with GitCrab offline.
 
-For `import-repository --dry-run`, grant the preview role `SELECT` on `namespaces`, `projects` and `_sqlx_migrations`. To preserve project IDs with `--preserve-source-instance` and `--preserve-source-project-id`, also grant `SELECT` on `gitlab_repository_import_projects`. The preview checks this table for existing ID reservations.
+For `import-repository --dry-run`, grant the preview role `SELECT` on `namespaces`, `projects`, `public.forge_projects` and `_sqlx_migrations`. To preserve project IDs with `--preserve-source-instance` and `--preserve-source-project-id`, also grant `SELECT` on `gitlab_repository_import_projects`. The preview checks this table for existing ID reservations.
 
 ## Preserve group IDs during a direct import
 
@@ -1079,7 +1080,7 @@ These commands supply no live access evidence.
 
 ## Rehearse cutover and rollback
 
-1. **Verify the restored target.** Run `verify-backup --git-fsck` and restore into a fresh PostgreSQL database and repository directory. Recheck IDs, paths, redirects, permissions, revoked credentials, Git refs, files and registry digests. Account for every skipped object. Stop if any mandatory item is missing.
+1. **Verify the restored target.** Run `verify-backup --git-fsck` and [restore with the release that created the snapshot](operations.md#backup-and-restore) into a fresh PostgreSQL database and repository directory. Recheck IDs, paths, redirects, permissions, revoked credentials, Git refs, files and registry digests. Account for every skipped object. Stop if any mandatory item is missing.
 2. **Freeze source writes.** Stop new writes over the UI, REST, GraphQL, Git HTTP and SSH, LFS, registries and packages. Pause Runner pickup, mail, schedules, webhooks and background writers. Drain or account for every request and job. Verify denials and stable final identifiers and checksums on two reads. Keep the final database snapshot, storage and decryption material together. Prevent concurrent writers.
 3. **Switch the test address with writes closed.** Check DNS, TLS, SSH host identity, clone URLs, OAuth callbacks and Registry origin. Isolate the old services and storage. Repeat the [browser and API checks](../tests/compat/README.md), Git reads, authorized file downloads and denied operations. Open controlled test writes on GitCrab only after these pass.
 4. **Roll back before any target write.** Block GitCrab access and prove it committed no writes. Reconcile IDs, refs and pending work before reopening CE. Test client reads and writes on CE.

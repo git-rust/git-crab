@@ -467,7 +467,7 @@ pub(super) async fn branch(
             // grant in the project's own hierarchy. A share also sets group_level.
             const INHERITED_PLANNER: &str = "FROM project_membership p
                 JOIN namespaces n ON n.id=p.namespace_id AND n.kind='group'
-                JOIN projects t ON t.id=p.id AND t.repository_access_level='enabled'
+                JOIN forge_projects t ON t.id=p.id AND t.repository_access_level='enabled'
                     AND p.visibility='private' AND p.group_level=15 AND p.direct_level IS NULL
                     AND EXISTS (SELECT FROM group_members m WHERE m.username=p.actor
                         AND m.namespace_id=ANY(n.traversal_ids) AND m.access_level=15

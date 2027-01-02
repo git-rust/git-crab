@@ -115,7 +115,7 @@ struct Site {
 impl Site {
     const COLUMNS: &str = "id,owner,name,visibility,pages_access_level,pages_unique_domain_enabled,pages_suffix,pages_https_only";
     async fn load(db: &mut PgConnection, id: Uuid) -> WebResult<Option<Self>> {
-        sqlx::query_as(&format!("SELECT {} FROM projects WHERE id=$1 AND ready AND deletion_marked_at IS NULL AND pages_access_level<>'disabled'",Self::COLUMNS))
+        sqlx::query_as(&format!("SELECT {} FROM forge_projects WHERE id=$1 AND ready AND deletion_marked_at IS NULL AND pages_access_level<>'disabled'",Self::COLUMNS))
             .bind(id).fetch_optional(db).await.map_err(internal)
     }
     fn url(&self, config: &Config) -> WebResult<Url> {
@@ -206,7 +206,7 @@ async fn authorize<'a>(app: &'a App, headers: &HeaderMap, id: &str) -> WebResult
         return Err(super::issues::forbidden());
     }
     access::lock_token(&mut tx, &actor, &digest).await?;
-    sqlx::query("SELECT id FROM projects WHERE id=$1 FOR NO KEY UPDATE")
+    sqlx::query("SELECT id FROM forge_projects WHERE id=$1 FOR NO KEY UPDATE")
         .bind(project.id)
         .execute(&mut *tx)
         .await
@@ -248,7 +248,7 @@ impl Authorized<'_> {
         if regenerate && !self.site.pages_unique_domain_enabled {
             return Err(super::issues::forbidden());
         }
-        self.site=sqlx::query_as(&format!("UPDATE projects SET pages_unique_domain_enabled=coalesce($2,pages_unique_domain_enabled),pages_https_only=coalesce($3,pages_https_only),pages_suffix=CASE WHEN $4 THEN left(replace(gen_random_uuid()::text,'-',''),12) ELSE pages_suffix END WHERE id=$1 RETURNING {}",Site::COLUMNS))
+        self.site=sqlx::query_as(&format!("UPDATE forge_projects SET pages_unique_domain_enabled=coalesce($2,pages_unique_domain_enabled),pages_https_only=coalesce($3,pages_https_only),pages_suffix=CASE WHEN $4 THEN left(replace(gen_random_uuid()::text,'-',''),12) ELSE pages_suffix END WHERE id=$1 RETURNING {}",Site::COLUMNS))
             .bind(self.site.id).bind(settings.pages_unique_domain_enabled).bind(settings.pages_https_only).bind(regenerate)
             .fetch_one(&mut *self.tx).await.map_err(internal)?;
         Ok(())

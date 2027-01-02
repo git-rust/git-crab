@@ -431,7 +431,7 @@ impl CiJob {
         let request = ctx.data::<ApiRequest>()?;
         let child: Option<(i64, i64, i64, String)> = sqlx::query_as(
             "SELECT p.api_id,c.id,c.iid,c.status FROM ci_jobs j
-             JOIN ci_pipelines c ON c.id=j.downstream_pipeline_id JOIN projects p ON p.id=c.project_id
+             JOIN ci_pipelines c ON c.id=j.downstream_pipeline_id JOIN forge_projects p ON p.id=c.project_id
              WHERE j.id=$1",
         )
         .bind(self.number)
@@ -743,7 +743,7 @@ pub(super) async fn pipeline_jobs(
     let source: Option<(i64, String, String, bool, bool)> = sqlx::query_as(
         "SELECT p.api_id,c.source,c.branch,c.tag,
                 NOT c.imported_history AND NOT p.archived AND p.deletion_marked_at IS NULL AND NOT forge_group_pending_deletion(p.namespace_id)
-         FROM ci_pipelines c JOIN projects p ON p.id=c.project_id WHERE c.id=$1",
+         FROM ci_pipelines c JOIN forge_projects p ON p.id=c.project_id WHERE c.id=$1",
     )
     .bind(pipeline)
     .fetch_optional(&request.app.db)
@@ -867,7 +867,7 @@ pub(super) async fn project_job(
         "SELECT c.source,c.branch,c.tag,
                 NOT c.imported_history AND NOT p.archived AND p.deletion_marked_at IS NULL AND NOT forge_group_pending_deletion(p.namespace_id),
                 c.id,c.iid,c.status,c.sha
-         FROM ci_jobs j JOIN ci_pipelines c ON c.id=j.pipeline_id JOIN projects p ON p.id=c.project_id
+         FROM ci_jobs j JOIN ci_pipelines c ON c.id=j.pipeline_id JOIN forge_projects p ON p.id=c.project_id
          WHERE j.id=$1 AND c.project_id=$2",
     )
     .bind(job.id)
@@ -938,7 +938,7 @@ async fn pipeline_links(
     incoming: bool,
 ) -> Result<(Vec<(Pipeline, CiJob)>, i32)> {
     let subject: Option<(i64, String)> = sqlx::query_as(
-        "SELECT p.api_id,c.source FROM ci_pipelines c JOIN projects p ON p.id=c.project_id WHERE c.id=$1",
+        "SELECT p.api_id,c.source FROM ci_pipelines c JOIN forge_projects p ON p.id=c.project_id WHERE c.id=$1",
     ).bind(pipeline).fetch_optional(&request.app.db).await.map_err(internal).map_err(graphql_error)?;
     let Some((project_id, subject_source)) = subject else {
         return Ok((Vec::new(), 0));
@@ -968,7 +968,7 @@ async fn pipeline_links(
             j.needs AS job_needs,j.retried AS job_retried,j.bridge_includes IS NOT NULL AS job_is_bridge,
             count(*) OVER () AS total
          FROM linked j JOIN ci_pipelines c ON c.id=j.linked_pipeline
-         JOIN projects p ON p.id=c.project_id JOIN project_access a ON a.id=p.id AND a.actor=$2
+         JOIN forge_projects p ON p.id=c.project_id JOIN project_access a ON a.id=p.id AND a.actor=$2
            AND greatest(a.direct_level,a.group_level)>=20 AND p.ready
            AND p.builds_access_level IS DISTINCT FROM 'disabled'
          ORDER BY j.id,c.id LIMIT $3",
@@ -1368,7 +1368,7 @@ pub(super) async fn guest_summary(
     let row: Option<(i64, String, bool, Level, i32)> = sqlx::query_as(
         "SELECT c.id,c.status,p.public_jobs,p.builds_access_level,
                 greatest(a.direct_level,a.group_level)
-         FROM ci_pipelines c JOIN projects p ON p.id=c.project_id
+         FROM ci_pipelines c JOIN forge_projects p ON p.id=c.project_id
          JOIN project_membership a ON a.id=p.id AND a.actor=$3 AND a.role='guest'
          WHERE c.project_id=$1 AND c.iid=$2 AND p.ready AND p.visibility='private'
            AND p.public_jobs IS NOT NULL AND p.builds_access_level IS NOT NULL",
@@ -1436,7 +1436,7 @@ pub(super) async fn pipeline_for(
            CASE WHEN $5 THEN NOT c.imported_history AND EXISTS(
                SELECT FROM ci_jobs WHERE pipeline_id=c.id AND NOT retried AND status IN ('failed','canceled')
            ) END retryable
-         FROM ci_pipelines c JOIN projects p ON p.id=c.project_id JOIN project_access a ON a.id=p.id
+         FROM ci_pipelines c JOIN forge_projects p ON p.id=c.project_id JOIN project_access a ON a.id=p.id
          WHERE c.project_id=$1 AND c.iid=$2 AND a.actor=$3
            AND greatest(a.direct_level,a.group_level)>=20",
     )
@@ -1477,7 +1477,7 @@ pub(super) async fn pipeline_for(
                 j.bridge_includes IS NOT NULL AS is_bridge,j.downstream_pipeline_id IS NOT NULL AS linked,
                 CASE WHEN a.id IS NOT NULL THEN '/' || p.owner || '/' || p.name || '/-/pipelines/' || c.id END AS downstream_path
              FROM ci_jobs j LEFT JOIN ci_pipelines c ON c.id=j.downstream_pipeline_id
-             LEFT JOIN projects p ON p.id=c.project_id AND p.ready AND p.builds_access_level IS DISTINCT FROM 'disabled'
+             LEFT JOIN forge_projects p ON p.id=c.project_id AND p.ready AND p.builds_access_level IS DISTINCT FROM 'disabled'
              LEFT JOIN project_access a ON a.id=p.id AND a.actor=$3 AND greatest(a.direct_level,a.group_level)>=20
              WHERE j.pipeline_id=$1 AND NOT j.retried
              ORDER BY j.stage_index,j.name COLLATE \"C\",j.id LIMIT $2",

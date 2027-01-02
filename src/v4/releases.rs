@@ -184,7 +184,7 @@ async fn lookup(db: &mut PgConnection, project: Uuid, tag: &str, lock: bool) -> 
     .ok_or_else(missing)
 }
 async fn level<'c>(db: impl sqlx::PgExecutor<'c>, id: Uuid) -> WebResult<Level> {
-    sqlx::query_scalar("SELECT releases_access_level FROM projects WHERE id=$1")
+    sqlx::query_scalar("SELECT releases_access_level FROM forge_projects WHERE id=$1")
         .bind(id)
         .fetch_optional(db)
         .await
@@ -357,7 +357,7 @@ async fn group_list(
     // Apply the same restrictions as readable_release_repository before counting or paging.
     let scope = format!(
         "{FROM} JOIN forge_visible_projects($1) p ON p.id=r.project_id
-        JOIN projects x ON x.id=p.id WHERE forge_project_in_group(p.id,$2)
+        JOIN forge_projects x ON x.id=p.id WHERE forge_project_in_group(p.id,$2)
         AND forge_repository_code_readable(p.id,$1)
         AND (x.releases_access_level='enabled' OR
           (x.releases_access_level='private' AND greatest(p.direct_level,p.group_level)>=10))"
@@ -1111,7 +1111,7 @@ pub(crate) async fn retire_pending(app: &App, repo: &Repo, id: Uuid) {
 }
 pub(crate) async fn recover(app: &App) -> anyhow::Result<()> {
     let rows: Vec<(Uuid,String,Uuid)> = sqlx::query_as(
-        "SELECT p.id,p.owner,j.release_id FROM release_pin_journal j JOIN projects p ON p.id=j.project_id ORDER BY p.id")
+        "SELECT p.id,p.owner,j.release_id FROM release_pin_journal j JOIN forge_projects p ON p.id=j.project_id ORDER BY p.id")
         .fetch_all(&app.db).await?;
     let mut previous = None;
     for (project, owner, id) in rows {

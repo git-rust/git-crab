@@ -54,7 +54,7 @@ fn web_comparison_exports_use_git_refs_and_repository_permissions() {
         postgres.dsn.as_str(),
         "-At",
         "-c",
-        &format!("SELECT id FROM projects WHERE api_id={id}"),
+        &format!("SELECT id FROM public.forge_projects WHERE api_id={id}"),
     ]));
     let bare = root.join("repos").join(format!(
         "{}.git",

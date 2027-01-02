@@ -42,7 +42,7 @@ pub(super) async fn search(
 ) -> Result<Topics> {
     let topics: Vec<String> = sqlx::query_scalar(
         "SELECT DISTINCT t.name FROM forge_visible_projects($1) v
-         JOIN projects p ON p.id=v.id CROSS JOIN LATERAL unnest(p.topics) t(name)
+         JOIN forge_projects p ON p.id=v.id CROSS JOIN LATERAL unnest(p.topics) t(name)
          WHERE strpos(lower(t.name),lower($2))>0 ORDER BY t.name LIMIT $3",
     )
     .bind(&request.actor)

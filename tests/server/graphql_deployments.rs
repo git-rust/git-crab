@@ -181,7 +181,7 @@ fn deploy(postgres: &Postgres, project: &Value, sha: &str) -> BTreeMap<i64, Stri
     let statement = format!(
         "ALTER TABLE ci_deployments ALTER COLUMN id RESTART WITH 1001;
          WITH project AS (
-            SELECT id FROM projects WHERE api_id={project}
+            SELECT id FROM public.forge_projects WHERE api_id={project}
          ), environments AS (
             INSERT INTO ci_environments (project_id,name,slug,tier)
             SELECT id,name,name,name FROM project CROSS JOIN (VALUES ('{PRODUCTION}'),('{STAGING}')) AS e(name)

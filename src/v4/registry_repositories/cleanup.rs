@@ -450,7 +450,7 @@ async fn schedule(app: &App) -> WebResult<()> {
     let mut tx = app.db.begin().await.map_err(internal)?;
     groups::lock_shared(&mut tx).await?;
     let item: Option<(Uuid, sqlx::types::Json<Policy>)> = sqlx::query_as(
-        "SELECT p.id,c.settings FROM container_registry_expiration_policies c JOIN projects p ON p.id=c.project_id
+        "SELECT p.id,c.settings FROM container_registry_expiration_policies c JOIN forge_projects p ON p.id=c.project_id
          WHERE c.settings->'enabled'='true'::jsonb AND c.next_run_at<=now() AND p.ready AND NOT p.archived AND NOT forge_group_archived(p.namespace_id)
          AND p.deletion_marked_at IS NULL AND NOT forge_group_pending_deletion(p.namespace_id) AND p.container_registry_access_level<>'disabled'
          ORDER BY c.next_run_at LIMIT 1 FOR UPDATE OF p SKIP LOCKED")
@@ -497,7 +497,7 @@ async fn work(app: &App) -> WebResult<()> {
             (p.ready AND NOT p.archived AND NOT forge_group_archived(p.namespace_id) AND p.deletion_marked_at IS NULL AND NOT forge_group_pending_deletion(p.namespace_id)
                 AND p.container_registry_access_level<>'disabled') AS writable
          FROM container_registry_cleanups c JOIN container_registry_repositories r ON r.id=c.repository_id
-         JOIN projects p ON p.id=r.project_id LEFT JOIN project_access a ON a.id=p.id AND a.actor=c.actor
+         JOIN forge_projects p ON p.id=r.project_id LEFT JOIN project_access a ON a.id=p.id AND a.actor=c.actor
          LEFT JOIN container_registry_expiration_policies live ON live.project_id=p.id
          WHERE c.run_at<=now() ORDER BY c.run_at LIMIT 1 FOR UPDATE OF p SKIP LOCKED")
         .fetch_optional(&mut *tx).await.map_err(internal)?;

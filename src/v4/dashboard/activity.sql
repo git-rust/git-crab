@@ -38,7 +38,7 @@ WITH visible AS MATERIALIZED (
         CASE WHEN NOT w.removed THEN w.slug END,e.id,'wiki'
     FROM visible p JOIN wiki_edits w ON w.project_id=p.id
     JOIN wiki_activity e ON e.seq=w.seq AND e.slug=w.slug
-    JOIN projects project ON project.id=p.id
+    JOIN forge_projects project ON project.id=p.id
     JOIN forge_readable_projects($1) readable ON readable.id=p.id
     WHERE ($2='project' OR $3::text IS NULL OR e.actor=$3)
       AND (project.wiki_access_level='enabled' OR
