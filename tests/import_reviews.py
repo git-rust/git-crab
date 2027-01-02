@@ -53,7 +53,7 @@ def exercise(root,env):
             write(record,info|{"title":"Wrong SHA","id":90,"iid":17,"target_branch_sha":new})
             assert b"does not match the exported SHA" in load(False).stderr and project.mergerequests.list()==[]
             write(record,*skipped)
-            uuid=smoke.run("psql","-XAtq",db,"-c","SELECT id FROM projects WHERE name='reviews'",env=env).stdout.decode().strip()
+            uuid=smoke.run("psql","-XAtq",db,"-c","SELECT storage_id FROM projects WHERE owner='alice' AND path='reviews'",env=env).stdout.decode().strip()
             fd=os.open(root/"repos"/(uuid+".git"),os.O_RDONLY)
             try:
                 fcntl.flock(fd,fcntl.LOCK_SH)

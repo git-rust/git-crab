@@ -85,7 +85,7 @@ def exercise(root, env):
                 return smoke.run("psql", dsn, "-AtX", "-c", statement, env=env).stdout.decode().strip()
             receipt = json.loads(sql(f"SELECT json_build_object('id', receipt, 'actor', actor, 'at', created_at, 'branch', branch, "
                                      f"'default', true, 'before', old_oid, 'after', new_oid, 'base', old_oid) FROM push_events WHERE new_oid='{tip}' AND branch='main'"))
-            project_id = sql("SELECT id FROM projects WHERE name='demo'")
+            project_id = sql("SELECT storage_id FROM projects WHERE path='demo'")
             pipelines = api("/pipelines?sha=" + tip)
             assert len(pipelines) == 1
             pipeline_jobs = "/pipelines/" + str(pipelines[0]["id"]) + "/jobs"
