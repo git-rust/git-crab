@@ -758,6 +758,86 @@ async fn issue_project_keys_survive_upgrade_and_reopen() -> anyhow::Result<()> {
     Ok(())
 }
 
+fn check_feature_gates(db: &Postgres) {
+    assert_eq!(
+        sql(
+            db,
+            "SELECT a.attname,format_type(a.atttypid,a.atttypmod),a.attnotnull,
+                    coalesce(pg_get_expr(d.adbin,d.adrelid),'-')
+             FROM pg_class c JOIN pg_attribute a ON c.oid=a.attrelid
+             LEFT JOIN pg_attrdef d ON d.adrelid=c.oid AND d.adnum=a.attnum
+             WHERE c.oid=to_regclass('public.feature_gates') AND c.relkind='r'
+               AND c.relpersistence='p' AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attnum",
+        ),
+        "id|bigint|t|nextval('feature_gates_id_seq'::regclass)\n\
+         feature_key|character varying|t|-\nkey|character varying|t|-\nvalue|character varying|f|-\n\
+         created_at|timestamp without time zone|t|-\nupdated_at|timestamp without time zone|t|-"
+    );
+    assert_eq!(
+        sql(
+            db,
+            "SELECT pg_get_constraintdef(oid) FROM pg_constraint
+             WHERE conrelid='public.feature_gates'::regclass AND contype='p';
+             SELECT pg_get_serial_sequence('public.feature_gates','id'),last_value,is_called
+             FROM public.feature_gates_id_seq;
+             SELECT seqtypid::regtype,seqincrement,seqstart,seqmin,seqmax,seqcache,seqcycle
+             FROM pg_catalog.pg_sequence WHERE seqrelid='public.feature_gates_id_seq'::regclass;
+             SELECT count(*) FROM public.feature_gates",
+        ),
+        "PRIMARY KEY (id)\npublic.feature_gates_id_seq|1|f\n\
+         bigint|1|1|1|9223372036854775807|1|f\n0"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires local PostgreSQL executables"]
+async fn feature_gates_upgrade_from_408_preserves_values_and_history() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let db = Postgres::start(root.path());
+    apply_through(&db, 408).await?;
+    assert_eq!(
+        sql(&db, "SELECT to_regclass('public.feature_gates') IS NULL"),
+        "t"
+    );
+    let baseline = || {
+        sql(
+            &db,
+            "SELECT jsonb_agg(m ORDER BY version) FROM _sqlx_migrations m WHERE version<=408",
+        )
+    };
+    let before = baseline();
+    assert!(!before.is_empty());
+    checked(db.forge().args(["create-user", "alice"]));
+    assert_eq!(baseline(), before);
+    check_feature_gates(&db);
+    assert_eq!(
+        sql(
+            &db,
+            "WITH inserted AS (
+                 INSERT INTO public.feature_gates(feature_key,key,value,created_at,updated_at)
+                 SELECT f,k,v,now(),now() FROM (VALUES
+                     ('one','actors','alice'),('one','actors','alice'),('one','actors','bob'),
+                     ('two','actors','alice'),('one','groups','alice'),
+                     ('one','actors',NULL),('one','actors',NULL)) AS gates(f,k,v)
+                 ON CONFLICT (feature_key,key,value) DO NOTHING RETURNING value
+             ) SELECT count(*),count(*) FILTER (WHERE value IS NULL) FROM inserted",
+        ),
+        "6|2"
+    );
+    let snapshot = || {
+        sql(
+            &db,
+            "SELECT to_jsonb(g) FROM public.feature_gates g ORDER BY id;
+             SELECT last_value,is_called FROM public.feature_gates_id_seq;
+             SELECT jsonb_agg(m ORDER BY version) FROM _sqlx_migrations m",
+        )
+    };
+    let inserted = snapshot();
+    checked(db.forge().args(["create-user", "bob"]));
+    assert_eq!(snapshot(), inserted);
+    Ok(())
+}
+
 #[tokio::test]
 #[ignore = "requires local PostgreSQL executables"]
 async fn installs_current_schema_on_an_empty_database() -> anyhow::Result<()> {
@@ -766,6 +846,7 @@ async fn installs_current_schema_on_an_empty_database() -> anyhow::Result<()> {
     checked(db.forge().args(["create-user", "alice"]));
     check_new_project(&db);
     check_application_settings(&db);
+    check_feature_gates(&db);
     let expected: Vec<_> = gitcrab_schema::migrator()
         .iter()
         .filter(|m| m.migration_type.is_up_migration())

@@ -1,6 +1,6 @@
 # Deploy GitCrab on a Linux host
 
-Use a dedicated test host and new volumes. A [fresh installation](../docs/operations.md#database-requirements) applies migrations 401–408 to an empty `public` schema in a new database. Use separate repository storage. Keep the old installation and its verified backups intact.
+Use a dedicated test host and new volumes. A [fresh installation](../docs/operations.md#database-requirements) applies migrations 401–409 to an empty `public` schema in a new database. Use separate repository storage. Keep the old installation and its verified backups intact.
 
 Use a [published image](../docs/releasing.md#rehearse-and-publish) for a tested commit on `main`. The host accepts one full commit ID on standard input. It checks the revision against a fresh clone, pulls the corresponding Docker Hub tag and checks its revision label. It pins the image digest in the release directory. Protect `main` and review changes to the Dockerfile, Compose configuration and deployment code. A change to those files can affect the entire host.
 
