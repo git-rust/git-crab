@@ -51,7 +51,7 @@ pub(in crate::v4) async fn issue(
     // Classify from the saved note and parent within the note mutation transaction.
     let (iid, confidential): (i64, bool) = sqlx::query_as(
         "SELECT i.iid,n.internal OR i.confidential FROM issue_notes n
-         JOIN issues i ON i.id=n.issue_id WHERE n.id=$1 AND i.project_id=$2",
+         JOIN forge_issues i ON i.id=n.issue_id WHERE n.id=$1 AND i.project_id=$2",
     )
     .bind(id)
     .bind(project)

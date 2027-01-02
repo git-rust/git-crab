@@ -2330,9 +2330,9 @@ pub(super) async fn related_issues(
     let mut numbers = crate::issue_closures::mentioned(&review.title);
     numbers.extend(crate::issue_closures::mentioned(&review.description));
     let linked: Vec<i64> = sqlx::query_scalar(
-        "SELECT i.iid FROM merge_closing_links l JOIN issues i ON i.id=l.issue_id
+        "SELECT i.iid FROM merge_closing_links l JOIN forge_issues i ON i.id=l.issue_id
          WHERE l.review_id=$1 AND i.project_id=$2
-         UNION SELECT i.iid FROM review_work_items w JOIN issues i ON i.id=w.issue_id
+         UNION SELECT i.iid FROM review_work_items w JOIN forge_issues i ON i.id=w.issue_id
          WHERE w.review_id=$1 AND i.project_id=$2",
     )
     .bind(review.id)
@@ -2373,7 +2373,7 @@ pub(super) async fn closes(
     } else if status.state == "merged" {
         crate::issue_closures::settle(&app, &repo, review.id).await?;
         sqlx::query_scalar(
-            "SELECT i.iid FROM merge_closing_links l JOIN issues i ON l.issue_id=i.id
+            "SELECT i.iid FROM merge_closing_links l JOIN forge_issues i ON l.issue_id=i.id
             WHERE l.review_id=$1 AND i.project_id=$2",
         )
         .bind(review.id)
@@ -2392,7 +2392,7 @@ pub(super) async fn closes(
     } else if status.state == "closed" {
         // CE keeps the saved closing links when a closed MR is retargeted.
         sqlx::query_scalar(
-            "SELECT i.iid FROM review_closing_candidates c JOIN issues i ON i.id=c.issue_id
+            "SELECT i.iid FROM review_closing_candidates c JOIN forge_issues i ON i.id=c.issue_id
              WHERE c.review_id=$1 AND i.project_id=$2",
         )
         .bind(review.id)
@@ -2408,7 +2408,7 @@ pub(super) async fn closes(
         && review.target_branch == project.default_branch
     {
         let explicit: Vec<i64> = sqlx::query_scalar(
-            "SELECT i.iid FROM review_work_items w JOIN issues i ON i.id=w.issue_id
+            "SELECT i.iid FROM review_work_items w JOIN forge_issues i ON i.id=w.issue_id
              WHERE w.review_id=$1 AND w.closes AND i.project_id=$2",
         )
         .bind(review.id)

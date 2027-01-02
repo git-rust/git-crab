@@ -161,7 +161,7 @@ async fn receive(
         super::groups::lock_shared(&mut tx).await?;
         Some(
             sqlx::query_scalar::<_, i64>(
-                "SELECT id FROM issues WHERE project_id=$1 AND iid=$2 FOR SHARE",
+                "SELECT id FROM forge_issues WHERE project_id=$1 AND iid=$2 FOR SHARE",
             )
             .bind(project.id)
             .bind(iid)

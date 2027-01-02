@@ -134,22 +134,25 @@ async fn rejects_a_gap_and_checks_later_migrations_before_applying_anything() ->
     refuses_without_changes(&db, &MigrateError::Dirty(403).to_string())
 }
 
-fn rejects_project_view(change: impl FnOnce(&Postgres, &str) -> String) -> anyhow::Result<()> {
+fn rejects_identity_view(
+    entity: &str,
+    change: impl FnOnce(&Postgres, &str) -> String,
+) -> anyhow::Result<()> {
     let root = tempfile::tempdir()?;
     let db = Postgres::start(root.path());
     checked(db.forge().args(["create-user", "owner"]));
+    let view = format!("public.forge_{entity}s");
     let original = sql(
         &db,
-        "SELECT pg_get_viewdef('public.forge_projects'::regclass, true)",
+        &format!("SELECT pg_get_viewdef('{view}'::regclass, true)"),
     );
     let changed = change(&db, original.trim_end_matches(';'));
     sql(
         &db,
-        &format!(
-            "CREATE OR REPLACE VIEW public.forge_projects WITH (security_invoker=true) AS {changed}"
-        ),
+        &format!("CREATE OR REPLACE VIEW {view} WITH (security_invoker=true) AS {changed}"),
     );
-    let reason = "incompatible schema: GitCrab project identity mapping is missing or invalid";
+    let reason =
+        &format!("incompatible schema: GitCrab {entity} identity mapping is missing or invalid");
     refuses_without_changes(&db, reason)?;
     let before = database(&db);
     let commands = super::read_only_commands(root.path());
@@ -161,7 +164,7 @@ fn rejects_project_view(change: impl FnOnce(&Postgres, &str) -> String) -> anyho
 #[test]
 #[ignore = "requires local PostgreSQL executables"]
 fn rejects_swapped_project_columns_on_an_empty_table() -> anyhow::Result<()> {
-    rejects_project_view(|db, definition| {
+    rejects_identity_view("project", |db, definition| {
         assert_eq!(sql(db, "SELECT count(*) FROM public.projects"), "0");
         definition
             .replace("path AS name", "name AS name")
@@ -172,7 +175,7 @@ fn rejects_swapped_project_columns_on_an_empty_table() -> anyhow::Result<()> {
 #[test]
 #[ignore = "requires local PostgreSQL executables"]
 fn rejects_project_view_hiding_rows() -> anyhow::Result<()> {
-    rejects_project_view(|db, definition| {
+    rejects_identity_view("project", |db, definition| {
         sql(
             db,
             "INSERT INTO public.projects(storage_id,owner,path,ready)
@@ -180,6 +183,30 @@ fn rejects_project_view_hiding_rows() -> anyhow::Result<()> {
         );
         format!("{definition} WHERE false")
     })
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables"]
+fn rejects_filtered_issue_view_on_an_empty_table() -> anyhow::Result<()> {
+    rejects_identity_view("issue", |db, definition| {
+        assert_eq!(sql(db, "SELECT count(*) FROM public.issues"), "0");
+        format!("{definition} WHERE false")
+    })
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables"]
+fn rejects_truncated_issue_view_on_an_empty_table() -> anyhow::Result<()> {
+    for fields in [
+        "project_storage_id AS project_id",
+        "id,project_storage_id AS project_id,iid",
+    ] {
+        rejects_identity_view("issue", |db, _| {
+            sql(db, "DROP VIEW public.forge_issues");
+            format!("SELECT {fields} FROM public.issues")
+        })?;
+    }
+    Ok(())
 }
 
 #[tokio::test]
@@ -193,10 +220,11 @@ async fn project_storage_and_issue_authors_keep_numeric_ids_on_reopen() -> anyho
             &db,
             "SELECT table_name,column_name,udt_name FROM information_schema.columns
              WHERE table_schema='public' AND ((table_name='projects' AND column_name IN ('id','storage_id','name','path'))
-                OR (table_name='issues' AND column_name='author_id'))
+                OR (table_name='issues' AND column_name IN ('author_id','project_id','project_storage_id')))
              ORDER BY table_name,column_name",
         ),
-        "issues|author_id|int8\nprojects|id|int8\nprojects|name|varchar\nprojects|path|varchar\nprojects|storage_id|uuid"
+        "issues|author_id|int8\nissues|project_id|int8\nissues|project_storage_id|uuid\n\
+         projects|id|int8\nprojects|name|varchar\nprojects|path|varchar\nprojects|storage_id|uuid"
     );
     assert_eq!(
         sql(
@@ -233,7 +261,7 @@ async fn project_storage_and_issue_authors_keep_numeric_ids_on_reopen() -> anyho
     sql(
         &db,
         "INSERT INTO public.issues(project_id,iid,title,author)
-         SELECT storage_id,1,'First','alice' FROM public.projects WHERE id=2147483649",
+         SELECT id,1,'First','alice' FROM public.projects WHERE id=2147483649",
     );
     let check = || {
         assert_eq!(
@@ -254,7 +282,7 @@ async fn project_storage_and_issue_authors_keep_numeric_ids_on_reopen() -> anyho
             sql(
                 &db,
                 "SELECT i.author,i.author_id=a.api_id FROM public.issues i
-                      JOIN public.projects p ON i.project_id=p.storage_id
+                      JOIN public.projects p ON i.project_id=p.id AND i.project_storage_id=p.storage_id
                       JOIN public.accounts a ON a.username=i.author
                       WHERE p.id=2147483649 AND i.iid=1"
             ),
@@ -651,6 +679,82 @@ async fn integrations_upgrade_preserves_406_project_and_group_settings() -> anyh
     }
     sql(&db, "DELETE FROM projects WHERE id=5000000001");
     assert!(settings("id").lines().eq(before.lines().skip(1)));
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires local PostgreSQL executables"]
+async fn issue_project_keys_survive_upgrade_and_reopen() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let db = Postgres::start(root.path());
+    apply_through(&db, 407).await?;
+    sql(
+        &db,
+        "INSERT INTO accounts(username,token_digest) VALUES('owner',sha256('owner'::bytea));
+         INSERT INTO namespaces(kind,path,name) VALUES('group','one','One'),('group','two','Two');
+         INSERT INTO projects(id,owner,path,ready) VALUES
+           (5000000001,'one','demo',true),(5000000002,'two','demo',true);
+         INSERT INTO issues(project_id,iid,author,title)
+           SELECT storage_id,1,'owner',owner FROM projects",
+    );
+    let before = sql(
+        &db,
+        "SELECT p.id,i.project_id,to_jsonb(i)-'project_id' FROM issues i
+         JOIN projects p ON p.storage_id=i.project_id ORDER BY p.id",
+    );
+    assert_eq!(before.lines().count(), 2);
+    let rows = || {
+        sql(
+            &db,
+            "SELECT project_id,project_storage_id,to_jsonb(i)-'project_id'-'project_storage_id'
+             FROM issues i WHERE iid=1 ORDER BY project_id",
+        )
+    };
+    for user in ["alice", "bob"] {
+        checked(db.forge().args(["create-user", user]));
+        assert_eq!(
+            sql(
+                &db,
+                "SELECT DISTINCT a.attname,a.atttypid::regtype,p.attname
+                 FROM pg_constraint k
+                 JOIN pg_attribute a ON a.attrelid=k.conrelid AND a.attnum=ANY(k.conkey)
+                 JOIN pg_attribute p ON p.attrelid=k.confrelid
+                   AND p.attnum=k.confkey[array_position(k.conkey,a.attnum)]
+                 WHERE k.conrelid='public.issues'::regclass AND k.confrelid='public.projects'::regclass
+                   AND k.convalidated AND a.attname IN ('project_id','project_storage_id') ORDER BY 1",
+            ),
+            "project_id|bigint|id\nproject_storage_id|uuid|storage_id"
+        );
+        assert_eq!(rows(), before);
+    }
+    sql(
+        &db,
+        "INSERT INTO issues(project_id,iid,author,title) VALUES(5000000001,2,'owner','Numeric');
+         INSERT INTO issues(project_storage_id,iid,author,title)
+           SELECT storage_id,2,'owner','Storage' FROM projects WHERE id=5000000002",
+    );
+    assert_eq!(
+        sql(
+            &db,
+            "SELECT p.id,i.title FROM issues i JOIN projects p
+               ON p.id=i.project_id AND p.storage_id=i.project_storage_id WHERE i.iid=2 ORDER BY p.id",
+        ),
+        "5000000001|Numeric\n5000000002|Storage"
+    );
+    let mut connection = PgConnection::connect(db.dsn.as_str()).await?;
+    let result = sqlx::query(
+        "INSERT INTO issues(project_id,project_storage_id,iid,author,title)
+         SELECT 5000000001,storage_id,3,'owner','Conflict' FROM projects WHERE id=5000000002",
+    )
+    .execute(&mut connection)
+    .await;
+    let Err(sqlx::Error::Database(error)) = result else {
+        anyhow::bail!("expected a conflicting issue project to fail");
+    };
+    assert_eq!(error.code().as_deref(), Some("23503"));
+    connection.close().await?;
+    sql(&db, "DELETE FROM projects WHERE id=5000000001");
+    assert!(rows().lines().eq(before.lines().skip(1)));
     Ok(())
 }
 

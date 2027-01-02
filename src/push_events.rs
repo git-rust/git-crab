@@ -356,7 +356,7 @@ async fn process(app: &App, repo: &Repo, path: &Path, event: Push) -> Result<()>
         let numbers: Vec<_> = issues.into_iter().collect();
         let closed = sqlx::query_as(
             "WITH targets AS MATERIALIZED (
-                SELECT id,updated_at FROM issues WHERE project_id=$3 AND iid=ANY($4)
+                SELECT id,updated_at FROM forge_issues WHERE project_id=$3 AND iid=ANY($4)
                   AND forge_issues_available($3,$1)
                   AND NOT is_closed AND created_at <= $2
                   AND (last_state_change IS NULL OR last_state_change <= $2)

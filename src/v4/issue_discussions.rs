@@ -488,7 +488,7 @@ pub(super) async fn insert_locked(
         destination => sqlx::query_scalar(
             "INSERT INTO issue_notes(issue_id,author,body,thread_id,internal)
              SELECT id,$3,$4,CASE WHEN $5 THEN forge_discussion_id() END,$6
-             FROM issues WHERE project_id=$1 AND iid=$2 RETURNING id",
+             FROM forge_issues WHERE project_id=$1 AND iid=$2 RETURNING id",
         )
         .bind(ctx.project.id)
         .bind(iid)

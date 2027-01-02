@@ -453,7 +453,7 @@ impl<'a> Target<'a> {
              UNION ALL SELECT 'grant',n.full_path,g.username,g.access_level::text,'','' FROM group_members g
                  JOIN namespaces n ON n.id=g.namespace_id
              UNION ALL SELECT 'issue',p.api_id::text,x.source_issue::text,i.iid::text,i.title,i.author
-                 FROM issues i JOIN public.forge_projects p ON p.id=i.project_id
+                 FROM issues i JOIN public.forge_projects p ON p.api_id=i.project_id
                  JOIN gitlab_issue_imports x ON x.issue_id=i.id
              UNION ALL SELECT 'review',p.api_id::text,x.source_review::text,r.iid::text,r.title,r.author
                  FROM reviews r JOIN public.forge_projects p ON p.id=r.project_id

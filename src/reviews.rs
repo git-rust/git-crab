@@ -590,7 +590,7 @@ async fn record_closing_candidates(
             SELECT i.id FROM reviews r
             JOIN forge_projects p ON p.id=r.project_id AND p.default_branch=r.target_branch
             JOIN review_activity a ON a.review_id=r.id AND a.action='opened'
-            JOIN issues i ON i.project_id=p.id
+            JOIN forge_issues i ON i.project_id=p.id
             WHERE r.id=$1 AND r.project_id=$2 AND i.iid=ANY($4)
               AND i.id IN (SELECT id FROM forge_readable_issues($3,$2) WHERE iid=ANY($4))
             ORDER BY i.id LIMIT 500 FOR KEY SHARE OF i

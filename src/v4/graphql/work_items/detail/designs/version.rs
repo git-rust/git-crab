@@ -84,7 +84,7 @@ impl DesignManagement {
         let req = ctx.data::<ApiRequest>()?;
         let row:Option<VersionRow>=sqlx::query_as(
             "SELECT v.id,v.sha,v.created_at,a.api_id,a.username,coalesce(a.display_name,a.username) AS name
-             FROM issue_designs d JOIN issues i ON i.id=d.issue_id
+             FROM issue_designs d JOIN forge_issues i ON i.id=d.issue_id
              JOIN issue_design_versions v ON v.issue_id=i.id JOIN accounts a ON a.username=v.author
              WHERE d.id=$1 AND v.id=$2 AND EXISTS (
                SELECT FROM forge_readable_issues($3,i.project_id) r WHERE r.id=i.id)")
@@ -110,7 +110,7 @@ impl Design {
         version: Option<i64>,
     ) -> Result<Self> {
         let (project, issue): (uuid::Uuid,i64) = sqlx::query_as(
-            "SELECT i.project_id,i.id FROM issue_designs d JOIN issues i ON i.id=d.issue_id WHERE d.id=$1")
+            "SELECT i.project_id,i.id FROM issue_designs d JOIN forge_issues i ON i.id=d.issue_id WHERE d.id=$1")
             .bind(id).fetch_optional(&req.app.db).await.map_err(internal).map_err(graphql_error)?
             .ok_or_else(||Error::new(DENIED))?;
         WorkItemWidgetDesigns { project, issue }

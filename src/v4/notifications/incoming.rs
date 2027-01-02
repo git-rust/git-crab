@@ -279,7 +279,7 @@ pub(super) async fn receive(
         return Ok(success());
     }
     if let Some(iid) = context.issue_iid {
-        sqlx::query("SELECT FROM issues WHERE project_id=$1 AND iid=$2 FOR UPDATE")
+        sqlx::query("SELECT FROM forge_issues WHERE project_id=$1 AND iid=$2 FOR UPDATE")
             .bind(ctx.project.id)
             .bind(iid)
             .fetch_optional(&mut *tx)

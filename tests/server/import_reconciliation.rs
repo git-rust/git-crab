@@ -674,9 +674,14 @@ fn strict_audit_notices_every_edited_or_added_detail() {
     }
     export.passes();
     let add_label = |record: &str, label: &str| {
+        let source = if record == "issue" {
+            "public.forge_issues"
+        } else {
+            "reviews"
+        };
         format!(
             "INSERT INTO {record}_labels(project_id,{record}_iid,label_id)
-             SELECT r.project_id,r.iid,l.id FROM {record}s r
+             SELECT r.project_id,r.iid,l.id FROM {source} r
              JOIN project_labels l ON l.project_id=r.project_id AND l.name='{label}'"
         )
     };

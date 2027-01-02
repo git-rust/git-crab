@@ -34,7 +34,7 @@ pub(super) use Thread::{
 pub(crate) mod webhook;
 
 pub(super) const IMPORTED_ISSUE: &str =
-    "EXISTS (SELECT FROM gitlab_issue_imports r JOIN issues i ON i.id=r.issue_id
+    "EXISTS (SELECT FROM gitlab_issue_imports r JOIN forge_issues i ON i.id=r.issue_id
              WHERE r.target_project=$1 AND i.project_id=$1 AND i.iid=$2)";
 
 pub(super) fn routes(thread: Thread) -> Router<App> {
@@ -67,7 +67,11 @@ impl Thread {
     }
 
     fn parent(self) -> &'static str {
-        if self.is_issue() { "issues" } else { "reviews" }
+        if self.is_issue() {
+            "forge_issues"
+        } else {
+            "reviews"
+        }
     }
 
     fn foreign_key(self) -> &'static str {
@@ -148,7 +152,7 @@ impl Thread {
         .await
         .map_err(internal)?
         .ok_or_else(missing)?;
-        let locked: bool = sqlx::query_scalar("SELECT discussion_locked IS TRUE FROM issues WHERE project_id=$1 AND iid=$2 FOR UPDATE")
+        let locked: bool = sqlx::query_scalar("SELECT discussion_locked IS TRUE FROM forge_issues WHERE project_id=$1 AND iid=$2 FOR UPDATE")
             .bind(ctx.project.id)
             .bind(iid)
             .fetch_optional(&mut *tx)
@@ -531,7 +535,7 @@ async fn create(
     };
     let statement = if thread.is_issue() {
         "INSERT INTO issue_notes(issue_id,author,body,internal)
-         SELECT p.id,$3,$4,$5 FROM issues p WHERE p.project_id=$1 AND p.iid=$2 RETURNING id"
+         SELECT p.id,$3,$4,$5 FROM forge_issues p WHERE p.project_id=$1 AND p.iid=$2 RETURNING id"
     } else {
         "INSERT INTO review_comments(review_id,author,body)
          SELECT p.id,$3,$4 FROM reviews p WHERE p.project_id=$1 AND p.iid=$2 RETURNING id"

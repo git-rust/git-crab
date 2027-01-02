@@ -96,7 +96,7 @@ struct Writer<'a> {
 impl<'a> Writer<'a> {
     async fn open(req: &'a ApiRequest, design: i64, creating: bool) -> WebResult<Self> {
         let (pid, iid, issue_id): (i64, i64, i64) = sqlx::query_as(
-            "SELECT p.api_id,i.iid,i.id FROM issue_designs d JOIN issues i ON i.id=d.issue_id
+            "SELECT p.api_id,i.iid,i.id FROM issue_designs d JOIN forge_issues i ON i.id=d.issue_id
              JOIN forge_projects p ON p.id=i.project_id WHERE d.id=$1",
         )
         .bind(design)

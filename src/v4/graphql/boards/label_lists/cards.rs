@@ -638,7 +638,7 @@ const ACCOUNT_JOINS: &str = "JOIN accounts author ON author.username=i.author
 pub(in crate::v4::graphql) async fn by_id(ctx: &Context<'_>, id: i64) -> Result<Option<Card>> {
     let request = ctx.data::<ApiRequest>()?;
     let row: Option<StoredCard> = sqlx::query_as(&format!(
-        "SELECT {FIELDS},NULL::bigint AS position FROM issues target
+        "SELECT {FIELDS},NULL::bigint AS position FROM forge_issues target
          JOIN forge_visible_projects($1) p ON p.id=target.project_id
          JOIN LATERAL forge_readable_issues($1,p.id) i ON i.id=target.id
          {ACCOUNT_JOINS} WHERE target.id=$2 AND forge_issues_available(p.id,$1)"

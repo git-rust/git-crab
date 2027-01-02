@@ -428,7 +428,7 @@ pub(super) async fn position_new(
     sqlx::query(
         "INSERT INTO board_issue_positions(board_id,issue_id,position)
          SELECT b.id,$2,coalesce(pos.position,0)-1 FROM project_boards b
-         JOIN issues a ON a.id=$3 AND NOT a.is_closed
+         JOIN forge_issues a ON a.id=$3 AND NOT a.is_closed
          JOIN LATERAL forge_readable_issues($1,a.project_id) i ON i.id=a.id
          LEFT JOIN board_issue_positions pos ON pos.board_id=b.id AND pos.issue_id=a.id
          WHERE (b.project_id=$4 AND b.project_id=a.project_id)

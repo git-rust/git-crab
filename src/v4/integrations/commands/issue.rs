@@ -133,7 +133,7 @@ pub(super) async fn execute(
         Action::Show(iid) | Action::Comment(iid, _) | Action::Close(iid) => iid,
     };
     if !matches!(action, Action::Show(_)) {
-        sqlx::query("SELECT id FROM issues WHERE project_id=$1 AND iid=$2 FOR UPDATE")
+        sqlx::query("SELECT id FROM forge_issues WHERE project_id=$1 AND iid=$2 FOR UPDATE")
             .bind(project.id)
             .bind(iid)
             .fetch_optional(&mut **tx)

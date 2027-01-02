@@ -219,7 +219,7 @@ pub(super) async fn current_source(
     let query = match delivery.event_type.as_str() {
         "push" => return Ok(true),
         "issue" | "confidential_issue" => sqlx::query_scalar(
-            "SELECT EXISTS(SELECT FROM issues
+            "SELECT EXISTS(SELECT FROM forge_issues
               WHERE project_id=$1 AND id=$2 AND iid=$3 AND confidential=$6
                 AND title=$4 AND description=$5)",
         )
@@ -244,7 +244,7 @@ pub(super) async fn current_source(
         "note" => {
             let query = match text(a, "noteable_type") {
                 "Issue" => sqlx::query_scalar(
-                    "SELECT EXISTS(SELECT FROM issue_notes n JOIN issues i ON i.id=n.issue_id
+                    "SELECT EXISTS(SELECT FROM issue_notes n JOIN forge_issues i ON i.id=n.issue_id
                       WHERE i.id=$1 AND i.project_id=$2 AND n.id=$3 AND n.body=$4
                         AND NOT n.internal AND NOT i.confidential)",
                 )
