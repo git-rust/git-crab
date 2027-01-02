@@ -164,8 +164,8 @@ const COLUMNS: &[Column] = &[
     Column {
         table: "integrations",
         field: "properties",
-        join: "",
-        project: "v.project_id",
+        join: "LEFT JOIN forge_projects p ON p.api_id=v.project_id",
+        project: "p.id",
         scope_id: "coalesce(v.group_id,0)",
         key: "v.slug",
         environment: "NULL::text",

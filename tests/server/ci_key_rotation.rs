@@ -324,6 +324,22 @@ fn rotates_pending_ci_values_and_imported_binary_files_across_projects() {
          VALUES('{queued}','{project}','{project}','{review}','alice','changes',repeat('a',40),true)"
     ));
 
+    let group: i64 = rotation_sql(
+        &postgres,
+        "INSERT INTO namespaces(kind,path,name) VALUES('group','rotation-team','Team') RETURNING id",
+    )
+    .parse()
+    .expect("numeric group ID");
+    let integration = |owner: Uuid, group: i64, id: i64| {
+        [
+            b"forge.integration.properties.v1\0".as_slice(),
+            owner.as_bytes(),
+            &group.to_be_bytes(),
+            &id.to_be_bytes(),
+            b"mattermost",
+        ]
+        .concat()
+    };
     let job_binding = job.to_be_bytes();
     let binding =
         |prefix: &[u8], id: &[u8], key: &[u8]| [prefix, project.as_bytes(), id, key].concat();
@@ -332,6 +348,8 @@ fn rotates_pending_ci_values_and_imported_binary_files_across_projects() {
         br#"{"MESSAGE":"job input rotation value"}"#,
         br#"{"BUILD_SECRET":"dotenv rotation value"}"#,
         br#"{"variables":[{"key":"QUEUED","value":"request rotation value"}],"inputs":null}"#,
+        br#"{"channel":"rotation-project"}"#,
+        br#"{"channel":"rotation-group"}"#,
     ];
     let aad = [
         binding(
@@ -346,6 +364,8 @@ fn rotates_pending_ci_values_and_imported_binary_files_across_projects() {
             queued.as_bytes(),
             b"payload",
         ),
+        integration(project, 0, 501),
+        integration(Uuid::nil(), group, 502),
     ];
     let before: Vec<_> = aad
         .iter()
@@ -358,14 +378,23 @@ fn rotates_pending_ci_values_and_imported_binary_files_across_projects() {
          UPDATE ci_jobs SET job_input_values={} WHERE id={job};
          INSERT INTO ci_job_dotenv_reports (job_id,filename,size,digest,encrypted_variables)
          VALUES({job},'fixture.env',31,decode(repeat('00',32),'hex'),{});
-         UPDATE ci_merge_request_pipeline_requests SET payload={} WHERE id='{queued}'",
-        binary(0), binary(1), binary(2), binary(3),
+         UPDATE ci_merge_request_pipeline_requests SET payload={} WHERE id='{queued}';
+         INSERT INTO integrations(id,project_id,group_id,slug,active,events,properties) VALUES
+          (501,{},NULL,'mattermost',true,'{{}}',{}),(502,NULL,{group},'mattermost',true,'{{}}',{})",
+        binary(0), binary(1), binary(2), binary(3), project_ids[0], binary(4), binary(5),
     ));
     let columns = [
         format!("encrypted_value FROM ci_manual_job_variables WHERE job_id={job}"),
         format!("job_input_values FROM ci_jobs WHERE id={job}"),
         format!("encrypted_variables FROM ci_job_dotenv_reports WHERE job_id={job}"),
         format!("payload FROM ci_merge_request_pipeline_requests WHERE id='{queued}'"),
+        format!(
+            "properties FROM integrations WHERE id=501 AND project_id={}",
+            project_ids[0]
+        ),
+        format!(
+            "properties FROM integrations WHERE id=502 AND group_id={group} AND project_id IS NULL"
+        ),
     ];
     let read = |column: &str| {
         let (field, table) = column.split_once(" FROM ").unwrap();
@@ -459,7 +488,12 @@ fn rotates_pending_ci_values_and_imported_binary_files_across_projects() {
     let secrets = [&plaintexts[..], &[token.as_bytes(), old_key.as_slice()]].concat();
     safe_output(&rotate(false), false, &secrets);
     assert!(pending.is_file() && fs::read(&active).unwrap() == old_key);
-    for (column, expected) in columns[..3].iter().zip(&before) {
+    for (index, column) in columns.iter().enumerate() {
+        let expected = if index == 3 {
+            &corrupted
+        } else {
+            &before[index]
+        };
         assert!(
             read(column) == *expected,
             "failed rotation partially rewrote another column"
@@ -477,7 +511,7 @@ fn rotates_pending_ci_values_and_imported_binary_files_across_projects() {
     assert!(current != old_key && !pending.exists());
     let secrets = [&secrets[..], &[current.as_slice()]].concat();
     safe_output(&rotated, true, &secrets);
-    assert!(String::from_utf8_lossy(&rotated.stdout).contains("re-encrypted 9 values"));
+    assert!(String::from_utf8_lossy(&rotated.stdout).contains("re-encrypted 11 values"));
     for (index, column) in columns.iter().enumerate() {
         let mut ciphertext = read(column);
         assert!(ciphertext != before[index]);
