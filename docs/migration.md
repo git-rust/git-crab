@@ -233,7 +233,7 @@ A preview leaves rows, ID sequences, Git refs and the repository storage unchang
 
 A merge request preview locks the review and comment tables until it finishes, so comments on a running server wait for it. Preview large imports with GitCrab offline.
 
-For `import-repository --dry-run`, grant the preview role `SELECT` on `namespaces`, `projects` and `_sqlx_migrations`. To preserve project IDs with `--preserve-source-instance` and `--preserve-source-project-id`, also grant `SELECT` on `gitlab_repository_import_projects`. The preview checks this table for existing ID reservations.
+For `import-repository --dry-run`, grant the preview role `SELECT` on `namespaces`, `projects`, `public.forge_projects` and `_sqlx_migrations`. To preserve project IDs with `--preserve-source-instance` and `--preserve-source-project-id`, also grant `SELECT` on `gitlab_repository_import_projects`. The preview checks this table for existing ID reservations.
 
 ## Preserve group IDs during a direct import
 

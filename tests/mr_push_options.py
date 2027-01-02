@@ -71,7 +71,7 @@ def exercise(root):
             commit("Developer push")
             push("HEAD:owner-topic","mr.title=Unauthorized edit",ssh=True)
             assert api(base,url_mrs+"/"+str(owner_review["iid"]))["title"]=="Owner review"
-            project_uuid=sql("SELECT id FROM projects WHERE name='options'")
+            project_uuid=sql("SELECT storage_id FROM projects WHERE path='options'")
             # Use a real recorded event, and replay a copy after shutdown to model loss of the filesystem acknowledgment.
             raw=sql("SELECT json_build_object('id',receipt,'actor',actor,'at',created_at,'branch',branch,'default',false,'before',old_oid,'after',new_oid,'base',old_oid) FROM push_events WHERE branch='topic' AND new_oid='"+second+"'")
             replay=json.loads(raw)
