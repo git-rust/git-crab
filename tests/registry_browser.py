@@ -69,7 +69,7 @@ def exercise(root, registry):
                 expect(page.get_by_label("Docker login command")).to_have_value("docker login registry.local")
                 image = smoke.run("psql", db, "-Atq", "-c",
                     "INSERT INTO container_registry_repositories(project_id,name) "
-                    f"SELECT id,'runner' FROM projects WHERE api_id={project} RETURNING id",
+                    f"SELECT storage_id,'runner' FROM projects WHERE id={project} RETURNING id",
                     env=env).stdout.decode().strip()
                 assert image.isdigit()
                 assert smoke.api(base, site + "/" + image, outsider)[0] == 404
