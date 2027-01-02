@@ -10,6 +10,43 @@ use std::{
 };
 
 #[test]
+#[ignore = "requires local PostgreSQL executables"]
+fn backup_rejects_a_modified_migration_before_creating_the_destination() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let db = Postgres::start(root.path());
+    let repos = root.path().join("repos");
+    let destination = root.path().join("snapshot");
+    fs::create_dir(&repos)?;
+    checked(db.forge().args(["create-user", "owner"]));
+    let changed = checked(Command::new("psql").args([
+        "-XAtq",
+        db.dsn.as_str(),
+        "-c",
+        "UPDATE _sqlx_migrations SET checksum=set_byte(checksum,0,get_byte(checksum,0) # 1)
+         WHERE version=401 RETURNING version",
+    ]));
+    assert_eq!(changed, b"401\n");
+
+    for _ in 0..2 {
+        let output = db
+            .forge()
+            .args(["backup", "--repos"])
+            .arg(&repos)
+            .arg("--destination")
+            .arg(&destination)
+            .output()?;
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "accepted a changed checksum");
+        assert!(
+            error.contains("migration 401 on the target database differs"),
+            "{error}"
+        );
+        assert!(!destination.try_exists()?);
+    }
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn verifies_snapshots_offline_and_restores_identical_history_after_rejections() {
     let temp = tempfile::Builder::new()
@@ -135,15 +172,6 @@ fn verifies_snapshots_offline_and_restores_identical_history_after_rejections() 
     let manifest = snapshot.join("manifest.json");
     let original = fs::read(&manifest).unwrap();
     let metadata: Value = serde_json::from_slice(&original).unwrap();
-    // A backup prepared by an older release has no schema field.
-    let mut legacy = metadata.as_object().unwrap().clone();
-    legacy.remove("database_schema");
-    fs::write(&manifest, Value::Object(legacy).to_string()).unwrap();
-    assert_eq!(
-        verify(&snapshot, false).get("database_schema"),
-        Some(&Value::Null)
-    );
-    fs::write(&manifest, &original).unwrap();
     let restored_db = Postgres::start(&restored);
     let destination = restored.join("repos");
     let restore = || {
@@ -180,11 +208,34 @@ fn verifies_snapshots_offline_and_restores_identical_history_after_rejections() 
             "SELECT count(*) FROM pg_tables WHERE schemaname='public'",
         ]);
         assert_eq!(String::from_utf8(checked(&mut psql)).unwrap().trim(), "0");
+        String::from_utf8_lossy(&output.stderr).into_owned()
     };
     let mut tampered = metadata.clone();
+    for (schema, reason) in [
+        (json!(400), "unsupported snapshot database schema 400"),
+        (Value::Null, "missing snapshot database schema"),
+    ] {
+        if schema.is_null() {
+            tampered
+                .as_object_mut()
+                .expect("snapshot manifest")
+                .remove("database_schema");
+        } else {
+            tampered["database_schema"] = schema.clone();
+        }
+        fs::write(&manifest, tampered.to_string()).expect("write legacy manifest");
+        assert_eq!(
+            verify(&snapshot, false).get("database_schema"),
+            Some(&schema)
+        );
+        for _ in 0..2 {
+            let error = rejected();
+            assert!(error.contains(reason), "expected {reason:?} in {error:?}");
+        }
+    }
     tampered["database_schema"] = json!(9999999);
     fs::write(&manifest, tampered.to_string()).unwrap();
-    rejected();
+    assert!(rejected().contains("needs a newer GitCrab server"));
     let mut repositories = metadata["repositories"].as_array().unwrap().to_vec();
     let doubled = repositories.clone();
     repositories.extend(doubled);
@@ -249,7 +300,7 @@ fn verifies_snapshots_offline_and_restores_identical_history_after_rejections() 
     checked(&mut restore_command);
     let mode = fs::metadata(&destination).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o700);
-    let (_restored_app, restored_base) = serve(restored_db.forge(), &restored);
+    let (restored_app, restored_base) = serve(restored_db.forge(), &restored);
     let account = GitAccount::with_token(&restored, &restored_base, "owner", &owner_token);
     let current = Api::new(&restored_base, &account).get(&format!("/api/v4/projects/{project_id}"));
     let remote = String::from_utf8(checked(account.git(root).args([
@@ -263,4 +314,27 @@ fn verifies_snapshots_offline_and_restores_identical_history_after_rejections() 
     .unwrap()
     .to_owned();
     assert_eq!(remote, oid);
+
+    drop(restored_app);
+    checked(Command::new("psql").args([
+        "-XAtq",
+        restored_db.dsn.as_str(),
+        "-c",
+        "DROP TABLE public.ci_variable_key_state",
+    ]));
+    let incomplete = root.join("missing-key-state");
+    for _ in 0..2 {
+        let output = restored_db
+            .forge()
+            .args(["backup", "--repos"])
+            .arg(&destination)
+            .arg("--destination")
+            .arg(&incomplete)
+            .output()
+            .expect("run backup on the restored copy");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "accepted a missing CI key table");
+        assert!(error.contains("ci_variable_key_state"), "{error}");
+        assert!(!incomplete.exists());
+    }
 }

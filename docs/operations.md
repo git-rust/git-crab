@@ -144,6 +144,8 @@ gitcrab verify-backup --source ./backup --git-fsck
 
 Protect snapshots as secrets. They include the database and repositories, plus the SSH host key and CI encryption key when present. Store a protected copy off the host. For an external Container Registry, stop registry writes at the same point, save the registry metadata database and blob storage together, and retain its signing configuration separately.
 
+`verify-backup` can check older snapshots even when `database_schema` is missing. Both `restore` and `restore --resume` require a manifest that declares a migration version included in this build. Keep the original manifest intact.
+
 Restore a trusted snapshot in isolation first, using the release that created it. Set `DATABASE_URL` to a new, empty database with `public` as the current schema. Choose a repository directory that does not exist.
 
 ```sh

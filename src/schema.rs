@@ -44,7 +44,7 @@ pub(crate) async fn prepare(db: &PgPool, access: Access) -> Result<()> {
                 .await?;
                 ensure!(
                     !bigint_projects,
-                    "incompatible schema: projects.id is bigint, GitCrab requires UUID"
+                    "incompatible schema: projects.id is bigint, GitCrab requires UUID storage_id and a verified migration history"
                 );
                 ensure!(
                     empty_schema(&mut tx).await?,
@@ -97,12 +97,31 @@ async fn has_public_ledger(conn: &mut PgConnection) -> Result<bool> {
 }
 
 async fn require_project_identity(conn: &mut PgConnection) -> Result<()> {
-    // Migration 401 installs both sides of the mapping before later constraints and defaults.
+    // Dependencies cover the entire view. Compare its deparsed projection too, so swapped
+    // columns and row filters are detected even when there are no projects.
     let valid: bool = sqlx::query_scalar(
-        "SELECT count(*) = 6
-         FROM (VALUES ('id','api_id','int8'), ('storage_id','id','uuid'),
-                      ('path','name','varchar'), ('name','display_name','varchar'),
-                      ('owner','owner','text'), ('ready','ready','bool')) AS cols(src,dst,kind)
+        "WITH cols(src,dst,kind) AS (
+             VALUES ('id','api_id','int8'), ('storage_id','id','uuid'),
+                    ('path','name','varchar'), ('name','display_name','varchar'),
+                    ('owner','owner','text'), ('ready','ready','bool')
+         ), projection AS (
+             SELECT 'SELECT ' || pg_catalog.string_agg(
+                 CASE WHEN cols.src <> cols.dst THEN pg_catalog.format('%I AS %I',cols.src,cols.dst)
+                      ELSE pg_catalog.quote_ident(a.attname) END, ', ' ORDER BY a.attnum
+             ) AS fields
+             FROM pg_catalog.pg_attribute a LEFT JOIN cols ON cols.dst = a.attname
+             WHERE a.attrelid = pg_catalog.to_regclass('public.forge_projects')
+               AND a.attnum > 0 AND NOT a.attisdropped
+         )
+         SELECT count(*) = 6 AND (
+             SELECT pg_catalog.regexp_replace(
+                 pg_catalog.btrim(pg_catalog.pg_get_viewdef(
+                     pg_catalog.to_regclass('public.forge_projects'), true)),
+                 '[[:space:]]+((public[.])?projects[.])?', ' ', 'g'
+             ) IN (fields || ' FROM projects;', fields || ' FROM public.projects;')
+             FROM projection
+         )
+         FROM cols
          JOIN pg_catalog.pg_attribute p ON p.attrelid = pg_catalog.to_regclass('public.projects')
               AND p.attname = cols.src AND p.atttypid = cols.kind::regtype
          JOIN pg_catalog.pg_attribute f ON f.attrelid = pg_catalog.to_regclass('public.forge_projects')
