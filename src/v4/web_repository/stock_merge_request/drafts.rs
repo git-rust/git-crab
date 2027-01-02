@@ -444,6 +444,14 @@ async fn publish_drafts(
     .execute(&mut *tx)
     .await
     .map_err(internal)?;
+    if !selected.is_empty() || summary.is_some() {
+        // PostgreSQL delivers one invalidation for the batch only after commit.
+        sqlx::query("SELECT pg_notify('forge_mr_notes', $1)")
+            .bind(view.row.api_id.to_string())
+            .execute(&mut *tx)
+            .await
+            .map_err(internal)?;
+    }
     tx.commit().await.map_err(internal)?;
     Ok(summary)
 }

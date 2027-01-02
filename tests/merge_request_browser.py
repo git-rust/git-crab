@@ -36,6 +36,40 @@ def pipeline_reports(page, api, api_root, url):
     assert widget["pipeline"]["active"] is False
     assert widget["pipeline"]["iid"] == pipeline["iid"]
     assert widget["pipeline"]["project_path"] == urlsplit(url).path.split("/-/")[0]
+    return review["iid"]
+
+
+def publish_review(page, api, api_root, url, iid):
+    """The open overview must pick up both published threads without a reload."""
+    review = f"{api_root}/merge_requests/{iid}"
+    assert page.goto(f"{url}/{iid}").ok
+    form = page.get_by_test_id("comment-form")
+    editor = form.locator("textarea:visible").and_(form.get_by_test_id("comment-field"))
+    switch = form.get_by_role("button", name="Switch to plain text editing")
+    expect(editor.or_(switch)).to_be_visible()
+    if not editor.is_visible():
+        switch.click()
+
+    def submit(button, suffix):
+        with page.expect_response(lambda r: r.request.method == "POST" and
+                                  urlsplit(r.url).path.removesuffix(".json").endswith(suffix)) as sent:
+            button.click()
+        assert sent.value.status == 200
+
+    comments = ["Check the report format", "Include the job status"]
+    for text, action in zip(comments, ("start-review-button", "add-to-review-button")):
+        editor.fill(text)
+        submit(form.get_by_test_id(action), "/drafts")
+    assert [row["note"] for row in api(review + "/draft_notes")] == comments
+    page.locator('button[data-testid="review-drawer-toggle"]').click()
+    submit(page.get_by_test_id("submit-review-button"), "/drafts/publish")
+    assert not api(review + "/draft_notes")
+    published = [note["body"] for group in api(review + "/discussions")
+                 for note in group["notes"] if note["resolvable"]]
+    assert sorted(published) == sorted(comments)
+    for text in comments:
+        expect(page.get_by_test_id("noteable-note-container").filter(has_text=text)).to_be_visible()
+    expect(page.get_by_test_id("discussions-counter-text")).to_contain_text("2 open threads")
 
 
 def sidebar_activity(page, api, api_root):
@@ -113,6 +147,7 @@ def sidebar_attributes(page, api, path):
 def live_reviewers(editor, viewer, viewer_url, project_api, api, reader_id, reviewer_id):
     """Both CE sidebars receive committed reviewer changes from different servers."""
     updates = []
+    note_updates = []
     subscribed = False
 
     def receive(payload):
@@ -123,6 +158,8 @@ def live_reviewers(editor, viewer, viewer_url, project_api, api, reader_id, revi
                 subscribed = True
         message = frame.get("message")
         if isinstance(message, dict):
+            if json.loads(frame["identifier"]).get("channel") == "Noteable::NotesChannel":
+                note_updates.append(message)
             data = (message.get("result") or {}).get("data") or {}
             updated = data.get("mergeRequestReviewersUpdated")
             if updated:
@@ -181,14 +218,23 @@ def live_reviewers(editor, viewer, viewer_url, project_api, api, reader_id, revi
             api(path + "/" + action, "POST", {}, 201, actor="reviewer")
     assert updates[4:] == [[("reviewer", "APPROVED")], [("reviewer", "UNAPPROVED")]]
     before = list(updates)
+    assert not note_updates
+    publish = path + "/draft_notes/bulk_publish"
+    api(publish, "POST", {"note": "Summary for both readers"}, 204)
+    for tab in (editor, viewer):
+        expect(tab.get_by_test_id("noteable-note-container").filter(has_text="Summary for both readers")).to_be_visible()
+    assert note_updates == [{"event": "updated"}]
 
     # Revoke while the page is open. Wait for a heartbeat after the next change
     # so a stale subscription cannot pass the test before the server delivers it.
     api(project_api + "/members/" + str(reader_id), "DELETE", status=204)
     assert viewer.request.get(viewer_url).status == 404
     select(False)
+    api(publish, "POST", {"note": "Summary after revocation"}, 204)
+    expect(editor.get_by_test_id("noteable-note-container").filter(has_text="Summary after revocation")).to_be_visible()
     socket.wait_for_event("framereceived", predicate=lambda data: json.loads(data).get("type") == "ping", timeout=10000)
     assert updates == before
+    assert note_updates == [{"event": "updated"}]
     viewer.close()
 
 
@@ -378,7 +424,10 @@ def exercise(root):
                 page.get_by_test_id("mr-code-dropdown").get_by_test_id("base-dropdown-toggle").click()
                 assert page.get_by_test_id("download-email-patches-menu-item").get_attribute("href").endswith("/1.patch")
                 assert page.get_by_test_id("download-plain-diff-menu-item").get_attribute("href").endswith("/1.diff")
-                pipeline_reports(page, api, api_root, url)
+                desktop = page.viewport_size
+                reports_iid = pipeline_reports(page, api, api_root, url)
+                page.set_viewport_size(desktop)
+                publish_review(page, api, api_root, url, reports_iid)
                 assert not errors, errors
                 browser.close()
             mr=api(api_root+"/merge_requests/1")

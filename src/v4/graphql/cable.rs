@@ -1,4 +1,6 @@
-//! Same-origin Action Cable transport for CE's GraphqlChannel.
+//! Same-origin Action Cable transport for CE's GraphQL and MR notes channels.
+mod notes;
+
 use super::{ApiRequest, ApiSchema, DENIED, mr_list};
 use crate::{App, access::WebResult, sessions};
 use async_graphql::{
@@ -25,10 +27,16 @@ use tokio::{
 };
 use tokio_stream::StreamMap;
 
-// One PostgreSQL listener per process while at least one reviewer subscription
+// One PostgreSQL listener per process while at least one subscription
 // is active. None means a reconnect may have missed changes, so refetch.
-type Events = broadcast::Sender<Option<i64>>;
-type Inbox = Mutex<broadcast::Receiver<Option<i64>>>;
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Update {
+    Reviewers(i64),
+    Notes(i64),
+}
+
+type Events = broadcast::Sender<Option<Update>>;
+type Inbox = Mutex<broadcast::Receiver<Option<Update>>>;
 
 #[derive(Clone, Default)]
 pub(super) struct Updates(Arc<Mutex<Option<Events>>>);
@@ -36,6 +44,7 @@ pub(super) struct Updates(Arc<Mutex<Option<Events>>>);
 async fn listen(db: &PgPool) -> sqlx::Result<PgListener> {
     let mut listener = PgListener::connect_with(db).await?;
     listener.listen("forge_mr_reviewers").await?;
+    listener.listen("forge_mr_notes").await?;
     Ok(listener)
 }
 
@@ -76,11 +85,17 @@ impl Updates {
                     Ok(None)
                 } => event,
             };
-            let id = match notification {
-                Ok(Some(message)) => match message.payload().parse() {
-                    Ok(id) => Some(id),
-                    Err(_) => continue,
-                },
+            let update = match notification {
+                Ok(Some(message)) => {
+                    let Ok(id) = message.payload().parse() else {
+                        continue;
+                    };
+                    Some(match message.channel() {
+                        "forge_mr_reviewers" => Update::Reviewers(id),
+                        "forge_mr_notes" => Update::Notes(id),
+                        _ => continue,
+                    })
+                }
                 Ok(None) => None,
                 Err(sqlx::Error::PoolClosed) => {
                     *self.0.lock().await = None;
@@ -91,7 +106,7 @@ impl Updates {
                     continue;
                 }
             };
-            let _ = sender.send(id);
+            let _ = sender.send(update);
         }
     }
 }
@@ -126,7 +141,7 @@ impl Subscriptions {
         Ok(async_stream::try_stream! {
             loop {
                 match events.recv().await {
-                    Ok(Some(changed)) if changed != id => continue,
+                    Ok(Some(changed)) if changed != Update::Reviewers(id) => continue,
                     Err(broadcast::error::RecvError::Closed) => break,
                     // A slow client needs only the current state.
                     Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
@@ -216,8 +231,8 @@ async fn serve(
     loop {
         let reply = tokio::select! {
             _ = ping.tick() => json!({"type":"ping", "message":chrono::Utc::now().timestamp()}),
-            Some((identifier, result)) = streams.next(), if !streams.is_empty() => {
-                json!({"identifier":identifier, "message":{"result":result, "more":true}})
+            Some((identifier, message)) = streams.next(), if !streams.is_empty() => {
+                json!({"identifier":identifier, "message":message})
             }
             incoming = socket.recv() => {
                 let Some(incoming) = incoming else {break};
@@ -234,9 +249,17 @@ async fn serve(
                 if command != "subscribe" { continue; }
                 // Register before confirming, so an immediate mutation cannot
                 // race the first poll of the lazy GraphQL response stream.
-                if streams.len() < 16 && let Some(query) = subscription(&identifier)
+                let stream = if streams.len() >= 16 {
+                    None
+                } else if let Some(query) = subscription(&identifier)
                     && let Ok(inbox) = updates.subscribe(&request.app.db).await {
-                    streams.insert(identifier.clone(), schema.execute_stream(query.data(request.clone()).data(inbox)));
+                    Some(schema.execute_stream(query.data(request.clone()).data(inbox))
+                        .map(|result| json!({"result":result, "more":true})).boxed())
+                } else {
+                    notes::subscribe(&identifier, &request, &updates).await
+                };
+                if let Some(stream) = stream {
+                    streams.insert(identifier.clone(), stream);
                     json!({"type":"confirm_subscription", "identifier":identifier})
                 } else {
                     json!({"type":"reject_subscription", "identifier":identifier})
