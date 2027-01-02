@@ -96,9 +96,15 @@ pub(in crate::v4) async fn links(app: &App, project: &Project, actor: &str) -> W
         issues,
         ..Links::default()
     };
-    let rows=sqlx::query_as::<_,Setting>(
-        "SELECT * FROM integration_sources($1,NULL) WHERE active AND slug IN ('external-wiki','confluence')"
-    ).bind(project.id).fetch_all(&app.db).await.map_err(internal)?;
+    let rows = sqlx::query_as::<_, Setting>(&format!(
+        "SELECT {} FROM integration_sources($1,NULL) i
+         WHERE i.active AND i.slug IN ('external-wiki','confluence')",
+        Setting::COLUMNS
+    ))
+    .bind(project.id)
+    .fetch_all(&app.db)
+    .await
+    .map_err(internal)?;
     for s in rows {
         if let Some(link) = safe_link(&s.slug, &s.decrypt(&app.ci_key)?) {
             if s.slug == "external-wiki" {

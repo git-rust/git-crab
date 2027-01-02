@@ -6,11 +6,11 @@ Use [Docker Hub](../deploy/dockerhub.md) for a prebuilt image or [the host deplo
 
 For a new installation, use a fresh PostgreSQL database with `public` as the current, empty schema and a separate repository directory.
 
-Migrations 401–403 establish the baseline schema, integrity constraints and initial settings. [Migration 404](upstream.md#application-settings-schema) creates an empty `application_settings` table. [Migration 405](../migrations/0405_project_references.sql) changes `project_id` in `badges`, `deploy_tokens`, `pages_deployments` and `snippets` to reference the numeric `projects.id`. [Migration 406](../migrations/0406_project_group_links.sql) does the same for `project_group_links`. Repository storage keeps its UUIDs.
+Migrations 401–403 establish the baseline schema, integrity constraints and initial settings. [Migration 404](upstream.md#application-settings-schema) creates an empty `application_settings` table. [Migration 405](../migrations/0405_project_references.sql) changes `project_id` in `badges`, `deploy_tokens`, `pages_deployments` and `snippets` to reference the numeric `projects.id`. [Migration 406](../migrations/0406_project_group_links.sql) does the same for `project_group_links` and [migration 407](../migrations/0407_integration_project_id.sql) for `integrations`. Group integrations keep a null `project_id`. Repository storage keeps its UUIDs.
 
 Databases from before migration 401 have no in-place upgrade path. Keep the original release, database, repositories and [verified backups](#backup-and-restore) together. If startup rejects the schema, check `DATABASE_URL` and the selected volumes. Never clear a database or edit `public._sqlx_migrations` to force startup.
 
-On restart, GitCrab checks the applied versions and checksums. A compatible build preserves that history and applies only pending migrations. If 405 or 406 is pending, [schedule offline maintenance](../deploy/README.md#upgrade-an-existing-host) before restarting.
+On restart, GitCrab checks the applied versions and checksums. A compatible build preserves that history and applies only pending migrations. If any of migrations 405–407 are pending, [schedule offline maintenance](../deploy/README.md#upgrade-an-existing-host) before restarting.
 
 ## Build a local instance
 
@@ -210,7 +210,7 @@ bash qa/test-upgrade.sh
 The test pins PostgreSQL 17 and Distribution by digest. It resolves the candidate to a local image ID before starting any services. Record the printed image IDs, architecture, source revision, schema version and measurements with the release. All data is synthetic. The test publishes random loopback ports and removes its own volumes on exit. Keep shell tracing off to protect temporary credentials.
 
 1. On a fresh candidate installation, create a private project, a branch and tag, a masked CI variable, an LFS object, an upload, a generic package and a completed job with a trace and ZIP. Exercise the Runner HTTP endpoints directly. Push an OCI manifest to a separate filesystem registry.
-2. Stop writers, verify the complete migration sequence for this build (401–406) and save every applied version and checksum. Run an offline backup and verify it with `verify-backup --git-fsck`. Save the registry files and token issuer separately at the same checkpoint.
+2. Stop writers, verify the complete migration sequence for this build (401–407) and save every applied version and checksum. Run an offline backup and verify it with `verify-backup --git-fsck`. Save the registry files and token issuer separately at the same checkpoint.
 3. Restart the same candidate on its original volumes, verify the migration history, permissions and contents and make an authenticated write. The test temporarily records a synthetic future migration **only in the disposable database** and checks that startup fails without changing the history or losing the write.
 4. Restore the candidate from the read-only backup on another Docker network with fresh volumes. Exercise a full temporary filesystem, an interrupted restore after file publication, a missing registry archive and a wrong CI key. Resume the matching restore and verify the original migration history and absence of the later write. Compare refs, the SSH fingerprint, decrypted value, downloaded bytes and access for an owner, a reporter and an outsider. Fetch the OCI manifest by tag and digest and compare the blob before accepting a new authenticated write.
 

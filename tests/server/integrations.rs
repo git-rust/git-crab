@@ -145,9 +145,23 @@ fn integrations_group_defaults_and_local_overrides() {
     let outsider = auth_for(&db, "integration-outsider");
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
-    let mut command = db.forge();
-    command.env("FORGE_WEBHOOK_LOCAL_ORIGINS", &origin);
-    let (_app, base) = serve(command, root.path());
+    let start = || {
+        let mut command = db.forge();
+        command.env("FORGE_WEBHOOK_LOCAL_ORIGINS", &origin);
+        serve(command, root.path())
+    };
+    let (app, base) = start();
+    let sql = |query: &str| {
+        checked(Command::new("psql").args([
+            "-XqAt",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-d",
+            db.dsn.as_str(),
+            "-c",
+            query,
+        ]))
+    };
     let group = api(
         &base,
         "/api/v4/groups",
@@ -165,7 +179,7 @@ fn integrations_group_defaults_and_local_overrides() {
         Some(json!({"user_id":user["id"],"access_level":40})),
         201,
     );
-    api(
+    let project = api(
         &base,
         "/api/v4/projects",
         &owner,
@@ -297,10 +311,10 @@ fn integrations_group_defaults_and_local_overrides() {
         Some(json!({"webhook":endpoint,"username":"updated"})),
         200,
     );
-    assert_eq!(
-        api(&base, project_path, &maintainer, "GET", None, 200)["properties"]["username"],
-        "updated"
-    );
+    let updated = api(&base, project_path, &maintainer, "GET", None, 200);
+    assert_eq!(updated["properties"]["username"], "updated");
+    assert_eq!(updated["inherited"], true);
+    assert_eq!(updated["active"], true);
 
     let child = api(
         &base,
@@ -309,6 +323,35 @@ fn integrations_group_defaults_and_local_overrides() {
         "POST",
         Some(json!({"name":"child","path":"child","parent_id":group["id"]})),
         201,
+    );
+    sql("SELECT setval(pg_get_serial_sequence('public.projects','id'), 2147483649, false)");
+    let nested = api(
+        &base,
+        "/api/v4/projects",
+        &owner,
+        "POST",
+        Some(json!({"name":"nested","namespace_id":child["id"],"visibility":"private"})),
+        201,
+    );
+    assert_eq!(nested["id"], 2_147_483_649_i64);
+    let local_path = format!("/api/v4/projects/{}/integrations/mattermost", nested["id"]);
+    api(
+        &base,
+        &local_path,
+        &owner,
+        "PUT",
+        Some(json!({"webhook":custom,"username":"local","use_inherited_settings":false})),
+        200,
+    );
+    assert_eq!(
+        sql(&format!(
+            "SELECT pg_typeof(project_id),
+                    count(*) FILTER (WHERE group_id={} AND project_id IS NULL),
+                    count(*) FILTER (WHERE group_id IS NULL AND project_id::text='{}')
+             FROM integrations GROUP BY 1",
+            group["id"], nested["id"]
+        )),
+        b"bigint|1|1\n"
     );
     // Scheduling deletion changes the path. Exercise both groups by stable ID.
     let team = format!("/api/v4/groups/{}", group["id"]);
@@ -342,6 +385,19 @@ fn integrations_group_defaults_and_local_overrides() {
         api(&base, &detail, &owner, "GET", None, 200)["active"],
         false
     );
+    let inherited_path = format!("/api/v4/projects/{}/integrations/mattermost", project["id"]);
+    let verify = |base: &str| {
+        let inherited = api(base, &inherited_path, &owner, "GET", None, 200);
+        assert_eq!(inherited["active"], false);
+        let local = api(base, &local_path, &owner, "GET", None, 200);
+        assert_eq!(local["active"], true);
+        assert_eq!(local["inherited"], false);
+        assert_eq!(local["properties"]["username"], "local");
+    };
+    verify(&base);
+    drop(app);
+    let (_app, base) = start();
+    verify(&base);
 }
 
 #[test]

@@ -606,6 +606,56 @@ async fn project_group_links_upgrade_preserves_405_shares_and_access() -> anyhow
 
 #[tokio::test]
 #[ignore = "requires local PostgreSQL executables"]
+async fn integrations_upgrade_preserves_406_project_and_group_settings() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let db = Postgres::start(root.path());
+    apply_through(&db, 406).await?;
+    sql(
+        &db,
+        "INSERT INTO namespaces(kind,path,name) VALUES('group','team','Team');
+         INSERT INTO projects(id,owner,path,ready) VALUES
+           (5000000001,'team','one',true),(5000000002,'team','two',true);
+         INSERT INTO integrations(group_id,slug,active,events)
+           SELECT id,'mattermost',false,'{}' FROM namespaces WHERE path='team';
+         INSERT INTO integrations(project_id,slug,active,events)
+           SELECT storage_id,'mattermost',false,jsonb_build_object('push_events',path='one') FROM projects",
+    );
+    let settings = |key: &str| {
+        sql(
+            &db,
+            &format!(
+                "SELECT p.id,p.storage_id,i.project_id IS NULL,to_jsonb(i)-'project_id'
+                 FROM integrations i LEFT JOIN projects p ON p.{key}=i.project_id ORDER BY p.id"
+            ),
+        )
+    };
+    let before = settings("storage_id");
+    assert_eq!(before.lines().count(), 3);
+    for user in ["alice", "bob"] {
+        checked(db.forge().args(["create-user", user]));
+        assert_eq!(
+            sql(
+                &db,
+                "SELECT version FROM _sqlx_migrations WHERE version=407 AND success;
+                 SELECT a.atttypid::regtype,a.attnotnull,p.attname
+                 FROM pg_constraint k
+                 JOIN pg_attribute a ON a.attrelid=k.conrelid AND k.conkey=ARRAY[a.attnum]
+                 JOIN pg_attribute p ON p.attrelid=k.confrelid AND k.confkey=ARRAY[p.attnum]
+                 WHERE k.conrelid='public.integrations'::regclass AND a.attname='project_id'
+                   AND k.confrelid='public.projects'::regclass AND k.confdeltype='c' AND k.convalidated;
+                 SELECT project_id,group_id IS NOT NULL FROM integrations ORDER BY project_id",
+            ),
+            "407\nbigint|f|id\n5000000001|f\n5000000002|f\n|t"
+        );
+        assert_eq!(settings("id"), before);
+    }
+    sql(&db, "DELETE FROM projects WHERE id=5000000001");
+    assert!(settings("id").lines().eq(before.lines().skip(1)));
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires local PostgreSQL executables"]
 async fn installs_current_schema_on_an_empty_database() -> anyhow::Result<()> {
     let root = tempfile::tempdir()?;
     let db = Postgres::start(root.path());

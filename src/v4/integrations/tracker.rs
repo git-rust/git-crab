@@ -136,9 +136,16 @@ pub(in crate::v4) struct Tracker {
 }
 
 pub(in crate::v4) async fn load(app: &App, project: &Project) -> WebResult<Option<Tracker>> {
-    let row=sqlx::query_as::<_,Setting>(
-        "SELECT * FROM integration_sources($1,NULL) WHERE active AND slug=ANY($2) ORDER BY id LIMIT 1"
-    ).bind(project.id).bind(SLUGS).fetch_optional(&app.db).await.map_err(internal)?;
+    let row = sqlx::query_as::<_, Setting>(&format!(
+        "SELECT {} FROM integration_sources($1,NULL) i
+         WHERE i.active AND i.slug=ANY($2) ORDER BY i.id LIMIT 1",
+        Setting::COLUMNS
+    ))
+    .bind(project.id)
+    .bind(SLUGS)
+    .fetch_optional(&app.db)
+    .await
+    .map_err(internal)?;
     let Some(row) = row else { return Ok(None) };
     let props = row.decrypt(&app.ci_key)?;
     let jira = (row.slug == "jira")

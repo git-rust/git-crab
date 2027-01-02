@@ -132,6 +132,10 @@ struct Setting {
 }
 
 impl Setting {
+    const COLUMNS: &str =
+        "i.id,i.slug,(SELECT p.id FROM forge_projects p WHERE p.api_id=i.project_id) AS project_id,
+        i.group_id,i.active,i.inherited,i.properties,i.events,i.created_at,i.updated_at";
+
     fn inherited_by(&self, target: Target) -> bool {
         self.inherited || self.project_id != target.project || self.group_id != target.group
     }
@@ -212,21 +216,24 @@ async fn active(
     event: &str,
     integration: i64,
 ) -> WebResult<Option<Configured>> {
-    sqlx::query_as::<_, Setting>("SELECT * FROM project_event_integrations($1,$2) WHERE id=$3")
-        .bind(project)
-        .bind(event)
-        .bind(integration)
-        .fetch_optional(db)
-        .await
-        .map_err(internal)?
-        .map(|s| {
-            Ok(Configured {
-                properties: s.decrypt(key)?,
-                events: s.events,
-                slug: s.slug,
-            })
+    sqlx::query_as::<_, Setting>(&format!(
+        "SELECT {} FROM project_event_integrations($1,$2) i WHERE i.id=$3",
+        Setting::COLUMNS
+    ))
+    .bind(project)
+    .bind(event)
+    .bind(integration)
+    .fetch_optional(db)
+    .await
+    .map_err(internal)?
+    .map(|s| {
+        Ok(Configured {
+            properties: s.decrypt(key)?,
+            events: s.events,
+            slug: s.slug,
         })
-        .transpose()
+    })
+    .transpose()
 }
 
 enum Change<'a> {
@@ -260,13 +267,16 @@ impl Target {
     }
 
     async fn lookup(self, db: &mut PgConnection, slug: &str) -> WebResult<Option<Setting>> {
-        sqlx::query_as("SELECT * FROM integration_sources($1,$2) WHERE slug=$3")
-            .bind(self.project)
-            .bind(self.group)
-            .bind(slug)
-            .fetch_optional(db)
-            .await
-            .map_err(internal)
+        sqlx::query_as(&format!(
+            "SELECT {} FROM integration_sources($1,$2) i WHERE i.slug=$3",
+            Setting::COLUMNS
+        ))
+        .bind(self.project)
+        .bind(self.group)
+        .bind(slug)
+        .fetch_optional(db)
+        .await
+        .map_err(internal)
     }
 
     async fn parent(self, db: &mut PgConnection, slug: &str) -> WebResult<Setting> {
@@ -299,7 +309,9 @@ impl Target {
         // Allocate before sealing so that swapping even two configurations of
         // the same kind cannot move the ciphertext to another namespace.
         let id: i64 = sqlx::query_scalar(
-            "SELECT coalesce((SELECT id FROM integrations WHERE (project_id=$1 OR group_id=$2) AND slug=$3),
+            "SELECT coalesce((SELECT id FROM integrations
+                              WHERE (project_id=(SELECT api_id FROM forge_projects WHERE id=$1) OR group_id=$2)
+                              AND slug=$3),
                               nextval('integrations_id_seq'))",
         )
         .bind(self.project)
@@ -326,7 +338,7 @@ impl Target {
             .map_err(internal)?;
         sqlx::query(
             "INSERT INTO integrations(id,project_id,group_id,slug,events,properties,inherited,active)
-             VALUES($1,$2,$3,$4,$5,$6,$7,$8)
+             VALUES($1,(SELECT api_id FROM forge_projects WHERE id=$2),$3,$4,$5,$6,$7,$8)
              ON CONFLICT(id) DO UPDATE SET events=excluded.events,properties=excluded.properties,
              inherited=excluded.inherited,active=excluded.active,updated_at=clock_timestamp()",
         )
@@ -356,9 +368,10 @@ async fn list(
     Path(id): Path<String>,
 ) -> WriteResult<Response> {
     let (target, mut tx) = authorize(&app, &headers, kind, &id, false).await?;
-    let rows = sqlx::query_as::<_, Setting>(
-        "SELECT * FROM integration_sources($1,$2) WHERE active ORDER BY slug",
-    )
+    let rows = sqlx::query_as::<_, Setting>(&format!(
+        "SELECT {} FROM integration_sources($1,$2) i WHERE i.active ORDER BY i.slug",
+        Setting::COLUMNS
+    ))
     .bind(target.project)
     .bind(target.group)
     .fetch_all(&mut *tx)
@@ -421,10 +434,11 @@ pub(super) async fn project_form(
         events["properties"] = defaults;
         events
     };
-    let parent: Option<Setting> = sqlx::query_as(
-        "SELECT * FROM integration_sources(NULL,(SELECT namespace_id FROM forge_projects WHERE id=$1))
-         WHERE slug=$2 AND active",
-    )
+    let parent: Option<Setting> = sqlx::query_as(&format!(
+        "SELECT {} FROM integration_sources(NULL,(SELECT namespace_id FROM forge_projects WHERE id=$1)) i
+         WHERE i.slug=$2 AND i.active",
+        Setting::COLUMNS
+    ))
     .bind(project)
     .bind(slug)
     .fetch_optional(db)
