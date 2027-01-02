@@ -54,7 +54,7 @@ def exercise(root):
                 code,reply=smoke.api(base,collection,access,"POST",{"user_id":member.user.id,"access_level":level})
                 assert code==201 and json.loads(reply)["expires_at"] is None
             assert smoke.api(base,f"/api/v4/groups/{top.id}/members/{owner.user.id}",access,"PUT",{"access_level":50,"expires_at":future})[0]==400
-            project_id=sql(f"SELECT id FROM projects WHERE api_id={project.id}")
+            project_id=sql(f"SELECT storage_id FROM projects WHERE id={project.id}")
             group=lambda n:f"UPDATE group_members SET expires_at={{}} WHERE namespace_id={n.id} AND username='member'"
             key,_=smoke.register_key(root,env,base,"member",auth)
             pub=smoke.run("ssh-keygen","-y","-f",root/"repos/.forge-ssh-host-key",env=env).stdout

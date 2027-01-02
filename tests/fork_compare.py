@@ -94,7 +94,7 @@ def exercise(root):
                 browser.close()
             # Neither the other side's SHA nor cross-project alternates are installed in live storage.
             for owner,name,foreign in [("owner","code",downstream),("reader","code",upstream)]:
-                repo=root/"repos"/(smoke.run("psql","-XAtq",db,"-c",f"SELECT id FROM projects WHERE owner='{owner}' AND name='{name}'",env=env).stdout.decode().strip()+".git")
+                repo=root/"repos"/(smoke.run("psql","-XAtq",db,"-c",f"SELECT storage_id FROM projects WHERE owner='{owner}' AND path='{name}'",env=env).stdout.decode().strip()+".git")
                 assert not (repo/"objects/info/alternates").exists()
                 assert smoke.git(env,"--git-dir",repo,"cat-file","-e",foreign,check=False).returncode
             assert compare(child,parent,"main","main")[0]==400

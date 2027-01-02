@@ -79,7 +79,7 @@ def exercise(root,env):
             verify(base,pr)
             pr.protectedbranches.get("main").delete()
             git("push","origin","+"+old+":refs/heads/main",old+":refs/heads/old-feature")
-            uuidval=smoke.run("psql","-XAtq",db,"-c","SELECT id FROM projects WHERE name='archive'",env=env).stdout.decode().strip()
+            uuidval=smoke.run("psql","-XAtq",db,"-c","SELECT storage_id FROM projects WHERE owner='alice' AND path='archive'",env=env).stdout.decode().strip()
             uuid.UUID(uuidval)
             bare=src/"repos"/(uuidval+".git")
             smoke.git(env,"--git-dir",bare,"reflog","expire","--expire=now","--all")

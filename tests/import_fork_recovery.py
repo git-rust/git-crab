@@ -140,7 +140,7 @@ exec {quote(shutil.which("git"))} "$@"
                 asset=next(f for f in mr.changes()["changes"] if f["new_path"]=="asset.bin")
                 assert hashlib.sha256(content).hexdigest() in asset["diff"]
             oid=hashlib.sha256(content).hexdigest()
-            bare=storage/sql(f"SELECT id||'.git' FROM projects WHERE api_id={target.id}")
+            bare=storage/sql(f"SELECT storage_id||'.git' FROM projects WHERE id={target.id}")
             assert (bare/"forge-lfs"/oid[:2]/oid[2:]).read_bytes()==content
         with smoke.application(live,env) as base:
             verify(base,repos)

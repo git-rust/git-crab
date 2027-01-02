@@ -25,8 +25,8 @@ def exercise(root):
             uid=client.user.id
             group=gl.groups.create({"name":"team","path":"team"})
             project=gl.projects.create({"name":"code","namespace_id":group.id,"initialize_with_readme":True})
-            group.members.create({"user_id":uid,"access_level":30,"expires_at":future})
             project.members.create({"user_id":uid,"access_level":20,"expires_at":future})
+            group.members.create({"user_id":uid,"access_level":30,"expires_at":future})
             project.branches.create({"branch":"topic","ref":"main"})
             issue=project.issues.create({"title":"Work","assignee_id":uid})
             mr=project.mergerequests.create({"source_branch":"topic","target_branch":"main","title":"Review","assignee_id":uid})
@@ -61,7 +61,7 @@ def exercise(root):
             project.members.update(uid,{"access_level":30,"expires_at":today})
             hidden()
             # Batched cleanup running concurrently must remove each expired row once.
-            pid=sql(f"SELECT id FROM projects WHERE api_id={project.id}")
+            pid=sql(f"SELECT storage_id FROM projects WHERE id={project.id}")
             sql("INSERT INTO accounts(username,token_digest) SELECT 'batch-'||n,decode(md5(n::text),'hex') FROM generate_series(1,270) n; "
                 f"INSERT INTO members(project_id,username,role,expires_at) SELECT '{pid}',username,'reader','{today}' FROM accounts WHERE username LIKE 'batch-%'; "
                 f"INSERT INTO group_members(namespace_id,username,access_level,expires_at) SELECT {group.id},username,20,'{today}' FROM accounts WHERE username LIKE 'batch-%'")

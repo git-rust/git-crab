@@ -67,7 +67,7 @@ def exercise(root):
                               "copy did not reach durable receipt commit")
                         parked,=stage.glob("prepared-*")
                         assert (parked/"HEAD").read_text().strip()=="ref: refs/heads/selected"
-                        assert sql("SELECT count(*) FROM projects WHERE name='copy'")==b"0"
+                        assert sql("SELECT count(*) FROM projects WHERE path='copy'")==b"0"
                         if committed:
                             publish=stack.enter_context(session(db,env))
                             hold(publish,"734902,1")
@@ -81,7 +81,7 @@ def exercise(root):
                             assert sql("SELECT pg_terminate_backend(pid,5000) FROM pg_locks WHERE locktype='advisory' AND objid=25486318 AND NOT granted")==b"t"
                     if committed:
                         held(publish)
-                        row=sql("SELECT id,api_id,ready FROM projects WHERE name='copy'").decode().split("|")
+                        row=sql("SELECT storage_id,id,ready FROM projects WHERE path='copy'").decode().split("|")
                         assert row[2]=="f" and parked.name=="prepared-"+row[0]
                         assert not (live/"repos"/(row[0]+".git")).exists()
                         assert smoke.api(base,"/api/v4/projects/"+row[1],auth)[0]==404

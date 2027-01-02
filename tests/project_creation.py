@@ -91,7 +91,7 @@ def exercise(root,env):
             retry=options|{"name":"Resume","path":"resume"}
             try:
                 assert create(retry)[0]==500
-                assert sql("SELECT ready FROM projects WHERE name='resume'")=="f"
+                assert sql("SELECT ready FROM projects WHERE path='resume'")=="f"
             finally:
                 parked.rename(repos)
             assert create(retry|{"initialize_with_readme":False})[0]==409
@@ -100,7 +100,7 @@ def exercise(root,env):
             assert resumed.repository_raw_blob(resumed.repository_tree()[0]["id"])==b"# Resume\n\nInitial content\n"
             # Already published on disk but not marked ready: retry preserves the existing commit history.
             saved=git("rev-parse","HEAD")
-            sql("UPDATE projects SET ready=false WHERE name='example-project'")
+            sql("UPDATE projects SET ready=false WHERE path='example-project'")
             assert create(options)[0]==201 and proj.branches.get("stable/main").commit["id"]==saved
             git("fsck","--full")
     print("PASS: authenticated SDK, display name and slug, private project creation, seeded and empty clones, concurrent and failed initialization, publication retry, raw and Base64 binary blobs, author aliases, non-merge statistics, 2000-commit limit and ACL")
