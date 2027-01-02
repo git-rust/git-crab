@@ -153,10 +153,25 @@ For a single job, pass `--mode run`, one target, `--shard`, a prepared
 `--root`, and an external `--output`. Provide `FORGE_BIN` for a prebuilt
 GitCrab candidate. Use the same selection and runner context as the plan.
 
-Each `result-*.json` contains `run`, `target`, `seed`, `browser`, `attempt` (1 or 2)
-and `records`. A shard that fails during teardown also includes `problems`
-with one or both codes `cleanup_failed` and `teardown_timeout`, each at most
-once. These problems preserve completed results and force exit code 2.
+Each `result-*.json` contains `run`, `target`, `shard`, `seed`, `browser`,
+`attempt` (1 or 2) and `records`. The `shard` number is a one-based integer.
+The [reporter](report.py) checks each RSpec ID against the same shard plan
+for GitLab and GitCrab. A missing number, an ID on the wrong shard or two
+files for the same `(target, shard, attempt)` make the report incomplete.
+
+If all examples finish but RSpec reports errors outside them,
+the shard records `rspec_outside_examples` in `problems`. Lab cleanup failures
+add `cleanup_failed` and teardown timeouts add `teardown_timeout`. The codes
+can occur together, each at most once. The shard keeps completed results
+and returns exit code 2 for any of these problems. Older reports used
+`cleanup_failed` for both RSpec errors outside examples and lab cleanup
+failures. Keep that code when replaying those reports.
+
+If a completed RSpec summary reports exactly one error outside examples
+and its source is unambiguous, the runner logs only the hook (`after_context`
+or `after_suite`) and a fixed failure category to stderr. It omits the raw
+message and leaves the report artifacts unchanged.
+
 Each record has `id`, `status`, `started`, `duration` in seconds, `stage`
 and `reason`. Keep raw logs, browser captures, exception text and
 credentials out of artifacts.
@@ -179,11 +194,11 @@ output directories and generate a new ID for the next comparison.
 Unpack the shards of a single run and workflow attempt below `$INPUTS`.
 The first valid receipt sets the expected `run` for offline replay. Other
 identities, missing fields or a different reference invalidate the report.
-Check `report.json` against the original run metadata. For older receipts
-without `run`, use the reporting code from the original commit to replay them.
+Check `report.json` against the original run metadata. For receipts without
+`run` or `shard`, replay with the reporter from the original commit SHA.
 
-Match the original target, suite, seed, browser and retry setting. Use the
-same checkout and runner context. Local report validation applies local
+Match the original target, suite, seed, browser, shard count and retry setting.
+Use the same checkout and runner context. Local report validation applies local
 restrictions. For trusted runner results, use the report artifact produced
 by the workflow.
 
@@ -201,6 +216,7 @@ GitCrab failed** selects first-attempt differences. The ranked reasons only
 count those examples. All rows remain readable with JavaScript disabled.
 `report.md` gives a static comparison. `report.json` includes all 368 IDs with per-target
 attempts, comparisons, totals, reason counts and reconciliation problems.
+It preserves `shard` for every valid attempt received, including retries.
 Totals count the selected IDs only. `junit.xml` separates targets and attempts.
 A separate `collection` suite records collection and teardown errors in
 `system-err` and the error totals, with zero extra test cases.

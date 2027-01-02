@@ -267,7 +267,18 @@ pub(in crate::v4) async fn application_with_profile(
         Account::load(app, &actor).await?
     };
     let explore = first == "explore";
-    let section = list(path, uri);
+    let empty_projects = matches!(path, "/" | "/dashboard" | "/dashboard/projects")
+        && uri.query().is_none()
+        && !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT FROM project_membership WHERE actor=$1)",
+        )
+        .bind(&actor)
+        .fetch_one(&app.db)
+        .await
+        .map_err(internal)?;
+    let home = path == "/dashboard/home"
+        || (path == "/" && empty_projects && !actor.is_empty() && !account.instance_admin);
+    let section = if home { None } else { list(path, uri) };
     let active = section.map(|(key, _)| key).unwrap_or_else(|| match root {
         "projects/new" => "projects",
         "search" => "search",
@@ -479,8 +490,8 @@ pub(in crate::v4) async fn application_with_profile(
     }
     let mut user = Value::Null;
     if !actor.is_empty() {
-        let avatar = (account.avatar || path == "/dashboard/home")
-            .then(|| format!("/api/v4/users/{}/avatar", account.id));
+        let avatar =
+            (account.avatar || home).then(|| format!("/api/v4/users/{}/avatar", account.id));
         user = json!({"id":account.id,"name":account.name,"username":actor,"avatar_url":avatar,"appearance":account.appearance});
         sidebar["name"] = json!(account.name);
         sidebar["username"] = json!(actor);
@@ -567,7 +578,7 @@ pub(in crate::v4) async fn application_with_profile(
         entries.push(entry);
         id = format!("snippets:{action}");
         breadcrumbs.push(json!({"text": &content.title,"href":path,"avatarPath":null}));
-    } else if path == "/dashboard/home" {
+    } else if home {
         entries.push("pages.dashboard.home");
         id = "dashboard:home".into();
         content.assets = r#"<link rel="stylesheet" href="/assets/page_bundles/personal_homepage-da4ba269444310d2d8cf0b316f40e353acf96c8cc12e136352cafa8b09c81154.css">"#.into();
@@ -717,16 +728,7 @@ pub(in crate::v4) async fn application_with_profile(
         } else {
             String::new()
         };
-        content.body = if matches!(path, "/" | "/dashboard" | "/dashboard/projects")
-            && uri.query().is_none()
-            && !sqlx::query_scalar::<_, bool>(
-                "SELECT EXISTS(SELECT FROM project_membership WHERE actor=$1)",
-            )
-            .bind(&actor)
-            .fetch_one(&app.db)
-            .await
-            .map_err(internal)?
-        {
+        content.body = if empty_projects {
             welcome(&account, ru)
         } else {
             list_body(section, explore, &account, ru)

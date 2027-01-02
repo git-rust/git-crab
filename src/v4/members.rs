@@ -4,6 +4,7 @@ pub(super) use web::group_page;
 
 use super::{
     PROJECT_MEMBERSHIP, Pagination, bad_request, find_from_connection,
+    input::Input,
     issues::{Context, snapshot},
     profiles::{PUBLIC_EMAIL, public_account},
 };
@@ -508,7 +509,7 @@ pub(super) async fn add(
     State(app): State<App>,
     headers: HeaderMap,
     Path(id): Path<String>,
-    Json(input): Json<Add>,
+    Input(input): Input<Add>,
 ) -> WebResult<(axum::http::StatusCode, Json<Value>)> {
     let role = crate::projects::Role::from_level(input.access_level)?;
     let out = modify(
