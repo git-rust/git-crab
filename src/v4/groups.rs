@@ -254,7 +254,8 @@ const SELECT:&str="SELECT n.id,n.path,n.name,n.full_path,n.kind,n.visibility,for
         AND p.id<>n.id AND p.require_two_factor_authentication) AS require_two_factor_authentication_from_ancestor,
     CASE WHEN n.kind='user' THEN (SELECT u.api_id FROM accounts u WHERE u.username=n.personal_owner) END AS personal_owner_id,
     n.shared_runners_enabled,n.allow_descendants_override_disabled_shared_runners,
-    n.description,n.default_branch_name,n.deletion_marked_at,forge_group_pending_deletion(n.id) AS pending_deletion,
+    n.description,(SELECT s.default_branch_name FROM namespace_settings s WHERE s.namespace_id=n.id) AS default_branch_name,
+    n.deletion_marked_at,forge_group_pending_deletion(n.id) AS pending_deletion,
     (n.deletion_marked_at AT TIME ZONE 'UTC')::date+forge_deletion_days() AS permanent_deletion_date,
     (SELECT string_agg(p.name,' / ' ORDER BY k.ordinality) FROM unnest(n.traversal_ids) WITH ORDINALITY k(id,ordinality)
     JOIN namespaces p ON p.id=k.id) AS full_name";
@@ -690,8 +691,14 @@ struct NewGroup {
     path: String,
     parent_id: Option<i64>,
     visibility: Option<String>,
-    setup_for_company: Option<bool>,
-    jobs_to_be_done: Option<String>,
+    #[serde(rename = "setup_for_company")]
+    _setup_for_company: Option<serde::de::IgnoredAny>,
+    #[serde(rename = "jobs_to_be_done")]
+    _jobs_to_be_done: Option<serde::de::IgnoredAny>,
+    #[serde(skip)]
+    web_company: Option<bool>,
+    #[serde(skip)]
+    web_purpose: Option<String>,
     #[serde(flatten)]
     levels: CreationLevels,
 }
@@ -790,8 +797,14 @@ pub(super) async fn create_from_form(
             .map(|s| s.parse())
             .transpose()
             .map_err(|_| bad_request("Invalid group ID"))?,
-        setup_for_company: form.company,
-        jobs_to_be_done: form.purpose.filter(|s| !s.is_empty()),
+        web_company: form.company,
+        web_purpose: match form.purpose.as_deref() {
+            None | Some("") => None,
+            Some("basics" | "move_repository" | "code_storage" | "exploring" | "ci" | "other") => {
+                form.purpose
+            }
+            _ => return Err(bad_request("Invalid group purpose")),
+        },
         ..Default::default()
     };
     let (_, Json(group)) = create(app, headers, super::input::Input(input)).await?;
@@ -876,7 +889,7 @@ async fn create(
     .bind(input.parent_id)
     .bind(input.levels.project_creation_level)
     .bind(input.levels.subgroup_creation_level)
-    .bind(visibility).bind(input.setup_for_company).bind(input.jobs_to_be_done)
+    .bind(visibility).bind(input.web_company).bind(input.web_purpose)
     .bind(input.require_two_factor_authentication).bind(input.two_factor_grace_period)
     .bind(input.description).bind(input.lfs_enabled)
     .bind(runners_enabled).bind(allow_override).bind(input.request_access_enabled)
@@ -942,6 +955,27 @@ async fn edit(
         .execute(&mut *tx)
         .await
         .map_err(internal)?;
+    if input.default_branch.is_some() {
+        // The namespace trigger skips unchanged values, even after a direct CE edit.
+        let current: Option<String> = sqlx::query_scalar(
+            "SELECT default_branch_name FROM namespace_settings WHERE namespace_id=$1 FOR UPDATE",
+        )
+        .bind(group.id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(internal)?;
+        if current.as_deref() != branch {
+            sqlx::query(
+                "UPDATE namespace_settings SET default_branch_name=$2,updated_at=statement_timestamp()
+                 WHERE namespace_id=$1",
+            )
+            .bind(group.id)
+            .bind(branch)
+            .execute(&mut *tx)
+            .await
+            .map_err(internal)?;
+        }
+    }
     let group = lifecycle::owner(&mut tx, &actor, &group.id.to_string()).await?;
     tx.commit().await.map_err(internal)?;
     Ok(Json(group.json(&app)))

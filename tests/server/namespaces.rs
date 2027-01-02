@@ -161,6 +161,121 @@ fn private_group_fields_keep_branch_separate_from_membership() -> std::io::Resul
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn group_default_branch_tracks_namespace_settings_across_restart() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let pg = Postgres::start(dir.path());
+    let owner = auth_for(&pg, "owner");
+    let reporter = auth_for(&pg, "reporter");
+    let (app, base) = serve(pg.forge(), dir.path());
+    let subject = group(&base, &owner, "branch-subject", None);
+    let control = group(&base, &owner, "branch-control", None);
+    let path = format!("/api/v4/groups/{subject}");
+    let user = api(&base, "/api/v4/user", &reporter, "GET", None, 200);
+    api(
+        &base,
+        &format!("{path}/members"),
+        &owner,
+        "POST",
+        Some(json!({"user_id":user["id"],"access_level":20})),
+        201,
+    );
+    let sql = |statement: &str| {
+        super::checked(std::process::Command::new("psql").args([
+            "-XAtqw",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-d",
+            pg.dsn.as_str(),
+            "-c",
+            statement,
+        ]))
+    };
+    let check = |base: &str, expected: Value| -> anyhow::Result<()> {
+        let get = |route: &str| api(base, route, &owner, "GET", None, 200);
+        let listed = get("/api/v4/groups?search=branch-");
+        let rows = listed
+            .as_array()
+            .ok_or_else(|| anyhow::anyhow!("group list"))?;
+        assert_eq!(rows.len(), 2);
+        let stored: Value = serde_json::from_slice(&sql(&format!(
+            "SELECT json_object_agg(namespace_id,default_branch_name)
+             FROM public.namespace_settings WHERE namespace_id IN ({subject},{control})"
+        )))?;
+        for (id, value) in [(subject, expected), (control, json!("stable"))] {
+            let detail = get(&format!("/api/v4/groups/{id}"));
+            assert_eq!(detail["id"], id);
+            assert_eq!(detail.get("default_branch"), Some(&value));
+            let item = rows.iter().find(|row| row["id"] == id);
+            assert_eq!(item.and_then(|row| row.get("default_branch")), Some(&value));
+            assert_eq!(stored.get(id.to_string()), Some(&value));
+        }
+        Ok(())
+    };
+    for (id, branch) in [(subject, "native"), (control, "stable")] {
+        api(
+            &base,
+            &format!("/api/v4/groups/{id}"),
+            &owner,
+            "PUT",
+            Some(json!({"default_branch":branch})),
+            200,
+        );
+    }
+    check(&base, json!("native"))?;
+    sql(&format!(
+        "UPDATE public.namespace_settings SET default_branch_name='external', updated_at=clock_timestamp()
+         WHERE namespace_id={subject}"
+    ));
+    check(&base, json!("external"))?;
+    drop(app);
+    let (_app, base) = serve(pg.forge(), dir.path());
+    check(&base, json!("external"))?;
+    let denied = json!({"default_branch":"denied"});
+    api(&base, &path, &reporter, "PUT", Some(denied), 403);
+    check(&base, json!("external"))?;
+    let put = |body: Value, expected: Value| {
+        let updated = api(&base, &path, &owner, "PUT", Some(body), 200);
+        assert_eq!(updated.get("default_branch"), Some(&expected));
+        check(&base, expected)
+    };
+    put(json!({"description":"edited"}), json!("external"))?;
+    let native = json!({"default_branch":"native"});
+    put(native.clone(), json!("native"))?;
+    let timestamp = || {
+        sql(&format!(
+            "SELECT updated_at FROM public.namespace_settings WHERE namespace_id={subject}"
+        ))
+    };
+    let before = timestamp();
+    put(native.clone(), json!("native"))?;
+    assert_eq!(timestamp(), before);
+    put(json!({"default_branch":null}), Value::Null)?;
+    put(native, json!("native"))?;
+
+    sql(&format!(
+        "DELETE FROM public.namespace_settings WHERE namespace_id={subject}"
+    ));
+    let invalid = json!({"description":"must roll back","default_branch":"native"});
+    api(&base, &path, &owner, "PUT", Some(invalid), 500);
+    let unchanged = sql(&format!(
+        "SELECT n.description,s.namespace_id IS NULL FROM public.namespaces n
+         LEFT JOIN public.namespace_settings s ON s.namespace_id=n.id WHERE n.id={subject}"
+    ));
+    assert_eq!(unchanged, b"edited|t\n");
+    let other = api(
+        &base,
+        &format!("/api/v4/groups/{control}"),
+        &owner,
+        "GET",
+        None,
+        200,
+    );
+    assert_eq!(other["default_branch"], "stable");
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn group_detail_distinguishes_own_and_inherited_two_factor_requirements() {
     fixture(|base, owner, parent, child| {
         let get = |path: &str| api(base, path, owner, "GET", None, 200);
