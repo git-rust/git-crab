@@ -139,7 +139,13 @@ stop
 phase='offline backup'
 echo "$phase"
 migrations > "$work/before"
-[[ $(head -n 7 "$work/before" | cut -d'|' -f1) == $'401\n402\n403\n404\n405\n406\n407' ]]
+[[ $(head -n 7 "$work/before" | cut -d'|' -f1) == $'401\n402\n403\n404\n405\n406\n407' ]] || exit 1
+for migration in migrations/*.sql; do
+    [[ $migration == *.down.sql ]] && continue
+    [[ $migration =~ ^migrations/([0-9]+)_.+\.sql$ ]] || exit 1
+    checksum=$(openssl dgst -sha384 -r < "$migration")
+    printf '%s|%s\n' "$((10#${BASH_REMATCH[1]}))" "${checksum%% *}"
+done | sort -n | cmp "$work/before" -
 schema=$(sql 'SELECT max(version) FROM _sqlx_migrations')
 begin=$(now)
 docker run --rm "${app[@]}" -v "$lab-backup:/backup" "$candidate" backup --destination /backup/snapshot

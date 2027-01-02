@@ -712,15 +712,17 @@ async fn issue_project_keys_survive_upgrade_and_reopen() -> anyhow::Result<()> {
     );
     let before = sql(
         &db,
-        "SELECT p.id,i.project_id,to_jsonb(i)-'project_id' FROM issues i
+        "SELECT p.id,i.project_id,to_jsonb(i)-'project_id',true FROM issues i
          JOIN projects p ON p.storage_id=i.project_id ORDER BY p.id",
     );
     assert_eq!(before.lines().count(), 2);
     let rows = || {
         sql(
             &db,
-            "SELECT project_id,project_storage_id,to_jsonb(i)-'project_id'-'project_storage_id'
-             FROM issues i WHERE iid=1 ORDER BY project_id",
+            "SELECT i.project_id,i.project_storage_id,
+                    to_jsonb(i)-'project_id'-'project_storage_id'-'namespace_id',i.namespace_id=p.project_namespace_id
+             FROM issues i LEFT JOIN projects p ON p.id=i.project_id
+             WHERE i.iid=1 ORDER BY i.project_id",
         )
     };
     for user in ["alice", "bob"] {
@@ -1080,15 +1082,9 @@ async fn namespace_details_upgrade_from_411_preserves_values_and_history() -> an
     Ok(())
 }
 
-#[tokio::test]
-#[ignore = "requires local PostgreSQL executables"]
-async fn project_namespaces_upgrade_from_412_preserves_identity_and_history() -> anyhow::Result<()>
-{
-    let root = tempfile::tempdir()?;
-    let db = Postgres::start(root.path());
-    apply_through(&db, 412).await?;
+fn seed_namespace_projects(db: &Postgres) {
     sql(
-        &db,
+        db,
         "ALTER SEQUENCE namespaces_id_seq RESTART WITH 5000000001;
          INSERT INTO accounts(username,token_digest) VALUES('alice',sha256('alice'::bytea));
          INSERT INTO namespaces(kind,path,name) VALUES ('group','top','Top');
@@ -1097,6 +1093,16 @@ async fn project_namespaces_upgrade_from_412_preserves_identity_and_history() ->
          INSERT INTO projects(owner,path,name,ready) VALUES
              ('alice','demo','Personal',true),('top/sub','demo','Nested',true)",
     );
+}
+
+#[tokio::test]
+#[ignore = "requires local PostgreSQL executables"]
+async fn project_namespaces_upgrade_from_412_preserves_identity_and_history() -> anyhow::Result<()>
+{
+    let root = tempfile::tempdir()?;
+    let db = Postgres::start(root.path());
+    apply_through(&db, 412).await?;
+    seed_namespace_projects(&db);
     let history = || {
         sql(
             &db,
@@ -1135,6 +1141,129 @@ async fn project_namespaces_upgrade_from_412_preserves_identity_and_history() ->
     assert!(
         database(&db) == installed,
         "retry changed project IDs, data or history"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires local PostgreSQL executables"]
+async fn features_upgrade_from_413_preserves_gates_and_history() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let db = Postgres::start(root.path());
+    apply_through(&db, 413).await?;
+    assert_eq!(
+        sql(
+            &db,
+            "SELECT to_regclass('public.features') IS NULL;
+             ALTER SEQUENCE feature_gates_id_seq RESTART WITH 5000000001;
+             INSERT INTO feature_gates(feature_key,key,value,created_at,updated_at)
+             VALUES ('one','boolean','true',now(),now()),('two','actors',NULL,now(),now())
+             RETURNING id",
+        ),
+        "t\n5000000001\n5000000002"
+    );
+    let baseline = || {
+        sql(
+            &db,
+            "SELECT to_jsonb(g) FROM feature_gates g ORDER BY id;
+             SELECT last_value,is_called FROM feature_gates_id_seq;
+             SELECT to_jsonb(m) FROM _sqlx_migrations m WHERE version<=413 AND success ORDER BY version",
+        )
+    };
+    let before = baseline();
+    assert_eq!(before.lines().count(), 16);
+    apply_through(&db, 414).await?;
+    assert_eq!(baseline(), before);
+    assert_eq!(
+        sql(
+            &db,
+            "SELECT version FROM _sqlx_migrations WHERE version=414 AND success;
+             SELECT count(*),pg_get_serial_sequence('public.features','id') FROM public.features;
+             INSERT INTO features(key,created_at,updated_at) VALUES ('one',now(),now()) RETURNING id",
+        ),
+        "414\n0|public.features_id_seq\n1"
+    );
+    let mut connection = PgConnection::connect(db.dsn.as_str()).await?;
+    for (values, state) in [
+        ("NULL,'two',now(),now()", "23502"),
+        ("2,NULL,now(),now()", "23502"),
+        ("2,'two',NULL,now()", "23502"),
+        ("2,'two',now(),NULL", "23502"),
+        ("1,'two',now(),now()", "23505"),
+        ("2,'one',now(),now()", "23505"),
+    ] {
+        let statement =
+            format!("INSERT INTO features(id,key,created_at,updated_at) VALUES ({values})");
+        let Err(sqlx::Error::Database(cause)) =
+            sqlx::query(&statement).execute(&mut connection).await
+        else {
+            anyhow::bail!("expected SQLSTATE {state} for features row {values}");
+        };
+        assert_eq!(cause.code().as_deref(), Some(state));
+    }
+    connection.close().await?;
+    let installed = database(&db);
+    apply_through(&db, 414).await?;
+    assert!(
+        database(&db) == installed,
+        "retry changed features, gates or history"
+    );
+    assert_eq!(
+        sql(&db, "INSERT INTO features(key,created_at,updated_at) VALUES ('two',now(),now()) RETURNING id;
+                  SELECT nextval('feature_gates_id_seq')"),
+        "2\n5000000003"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires local PostgreSQL executables"]
+async fn issue_namespaces_upgrade_from_414_preserves_activity_and_history() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let db = Postgres::start(root.path());
+    apply_through(&db, 414).await?;
+    seed_namespace_projects(&db);
+    sql(
+        &db,
+        "INSERT INTO issues(project_id,iid,author,title)
+         SELECT id,1,'alice',owner FROM projects",
+    );
+    let baseline = || {
+        sql(
+            &db,
+            "SELECT to_jsonb(i)-'namespace_id' FROM issues i ORDER BY id;
+             SELECT to_jsonb(p) FROM projects p ORDER BY id;
+             SELECT to_jsonb(m) FROM _sqlx_migrations m WHERE version<=414 AND success ORDER BY version",
+        )
+    };
+    let before = baseline();
+    assert_eq!(before.lines().count(), 18);
+    apply_through(&db, 415).await?;
+    assert_eq!(
+        sql(
+            &db,
+            "SELECT version FROM _sqlx_migrations WHERE version=415 AND success"
+        ),
+        "415"
+    );
+    assert_eq!(baseline(), before);
+    assert_eq!(
+        sql(
+            &db,
+            "SELECT n.full_path,i.iid FROM issues i
+             JOIN projects p ON p.id=i.project_id AND p.storage_id=i.project_storage_id
+             JOIN namespaces n ON n.id=i.namespace_id AND n.id=p.project_namespace_id
+             WHERE n.id<>p.namespace_id AND n.id>4294967295 ORDER BY n.full_path;
+             SELECT tgenabled FROM pg_trigger WHERE tgrelid='public.issues'::regclass
+             AND tgname='project_issue_activity'",
+        ),
+        "alice/demo|1\ntop/sub/demo|1\nO"
+    );
+    let installed = database(&db);
+    apply_through(&db, 415).await?;
+    assert!(
+        database(&db) == installed,
+        "retry changed issue namespaces, activity or history"
     );
     Ok(())
 }

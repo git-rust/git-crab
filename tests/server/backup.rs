@@ -409,6 +409,28 @@ fn restores_a_published_backup_to_a_fresh_database_and_repository_store() {
     FROM framework f WHERE s.namespace_id=f.namespace_id;
     UPDATE namespace_details d SET state_metadata=jsonb_build_object('recovery',true)
     FROM namespaces n WHERE n.id=d.namespace_id AND n.full_path='recovery-root'");
+    sql(
+        &postgres,
+        "ALTER SEQUENCE features_id_seq RESTART WITH 5000000001;
+         ALTER SEQUENCE feature_gates_id_seq RESTART WITH 6000000001;
+         INSERT INTO features(key,created_at,updated_at)
+             VALUES ('recovery','2025-01-02 03:04:05.123456','2025-02-03 04:05:06.234567');
+         INSERT INTO feature_gates(feature_key,key,value,created_at,updated_at)
+             VALUES ('recovery','boolean','true','2025-03-04 05:06:07.345678','2025-04-05 06:07:08.456789')",
+    );
+    let check_features = |db: &Postgres| {
+        assert_eq!(
+            sql(
+                db,
+                "SET DateStyle TO ISO;
+                 SELECT id,key,created_at,updated_at FROM features ORDER BY id;
+                 SELECT id,feature_key,key,value,created_at,updated_at FROM feature_gates ORDER BY id",
+            ),
+            b"5000000001|recovery|2025-01-02 03:04:05.123456|2025-02-03 04:05:06.234567\n\
+              6000000001|recovery|boolean|true|2025-03-04 05:06:07.345678|2025-04-05 06:07:08.456789\n"
+        );
+    };
+    check_features(&postgres);
     let check_settings = |db: &Postgres| {
         assert_eq!(
             sql(db, "SELECT s.default_branch_name,f.name,s.archived,c.archived,forge_group_archived(n.id),
@@ -465,9 +487,17 @@ fn restores_a_published_backup_to_a_fresh_database_and_repository_store() {
     fs::write(&dump, original).unwrap();
     checked(&mut restore(&fresh_db, &restored_repos));
     check_settings(&fresh_db);
+    check_features(&fresh_db);
+    let next_feature_ids = || {
+        sql(
+            &fresh_db,
+            "SELECT nextval('features_id_seq'),nextval('feature_gates_id_seq')",
+        )
+    };
+    assert_eq!(next_feature_ids(), b"5000000002|6000000002\n");
     assert_eq!(project_namespace_and_next_id(&fresh_db), expected_namespace);
 
-    let (_app, restored) =
+    let (restored_app, restored) =
         serve_with_args(fresh_db.forge(), &fresh, &["--ssh-listen", "127.0.0.1:0"]);
     replacement.bind_git(&restored);
     reader.bind_git(&restored);
@@ -543,4 +573,9 @@ fn restores_a_published_backup_to_a_fresh_database_and_repository_store() {
         204,
     );
     checked(&mut push_release());
+
+    drop(restored_app);
+    let (_restarted, _) = serve(fresh_db.forge(), &fresh);
+    check_features(&fresh_db);
+    assert_eq!(next_feature_ids(), b"5000000003|6000000003\n");
 }

@@ -28,9 +28,13 @@ The Groups API and dashboard read group descriptions from `namespace_details`. A
 
 Let GitCrab allocate the ID and update the namespace through the project. Supplying an ID on insert or reassigning it fails. Deleting a project namespace directly cascades to the project.
 
+[Migration 414](../migrations/0414_features.sql) creates an empty `public.features` table with a unique key for each feature. It preserves existing `feature_gates` rows and their ID sequence.
+
+[Migration 415](../migrations/0415_issue_namespaces.sql) fills `issues.namespace_id` from `projects.project_namespace_id`. Each issue requires a project. GitCrab rejects group-only issues and conflicting namespace IDs. Transferring a project preserves its issues’ namespace ID. Moving an issue to a different project updates that ID.
+
 Databases from before migration 401 have no in-place upgrade path. Keep the original release, database, repositories and [verified backups](#backup-and-restore) together. If startup rejects the schema, check `DATABASE_URL` and the selected volumes. Never clear a database or edit `public._sqlx_migrations` to force startup.
 
-On restart, GitCrab checks the applied versions and checksums. A compatible build preserves that history and applies only pending migrations. If any of migrations 405–408, 410 or 412–413 are pending, [schedule offline maintenance](../deploy/README.md#upgrade-an-existing-host) before restarting.
+On restart, GitCrab checks the applied versions and checksums. A compatible build preserves that history and applies only pending migrations. If any of migrations 405–408, 410, 412–413 or 415 are pending, [schedule offline maintenance](../deploy/README.md#upgrade-an-existing-host) before restarting.
 
 ## Build a local instance
 
@@ -230,7 +234,7 @@ bash qa/test-upgrade.sh
 The test pins PostgreSQL 17 and Distribution by digest. It resolves the candidate to a local image ID before starting any services. Record the printed image IDs, architecture, source revision, schema version and measurements with the release. All data is synthetic. The test publishes random loopback ports and removes its own volumes on exit. Keep shell tracing off to protect temporary credentials.
 
 1. On a fresh candidate installation, create a private project, a branch and tag, a masked CI variable, an LFS object, an upload, a generic package and a completed job with a trace and ZIP. Exercise the Runner HTTP endpoints directly. Push an OCI manifest to a separate filesystem registry.
-2. Stop writers, verify the complete migration sequence for this build (401–413) and save every applied version and checksum. Run an offline backup and verify it with `verify-backup --git-fsck`. Save the registry files and token issuer separately at the same checkpoint.
+2. Stop writers, verify the complete migration sequence for this build (401–415) and save every applied version and checksum. Run an offline backup and verify it with `verify-backup --git-fsck`. Save the registry files and token issuer separately at the same checkpoint.
 3. Restart the same candidate on its original volumes, verify the migration history, permissions and contents and make an authenticated write. The test temporarily records a synthetic future migration **only in the disposable database** and checks that startup fails without changing the history or losing the write.
 4. Restore the candidate from the read-only backup on another Docker network with fresh volumes. Exercise a full temporary filesystem, an interrupted restore after file publication, a missing registry archive and a wrong CI key. Resume the matching restore and verify the original migration history and absence of the later write. Compare refs, the SSH fingerprint, decrypted value, downloaded bytes and access for an owner, a reporter and an outsider. Fetch the OCI manifest by tag and digest and compare the blob before accepting a new authenticated write.
 
