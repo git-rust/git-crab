@@ -7,6 +7,7 @@ use sqlx_core::migrate::{MigrateError, Migration};
 use std::collections::BTreeMap;
 
 static MIGRATOR: Migrator = gitcrab_schema::migrator();
+const ISSUE_PROJECTS: i64 = 408;
 
 /// What a command expects from the schema of its target database.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,10 +62,16 @@ pub(crate) async fn prepare(db: &PgPool, access: Access) -> Result<()> {
                 );
             }
             if latest.is_some() {
-                require_project_identity(&mut tx).await?;
+                require_identity_view(&mut tx, "project").await?;
+            }
+            if latest.is_some_and(|version| version >= ISSUE_PROJECTS) {
+                require_identity_view(&mut tx, "issue").await?;
             }
             for migration in pending.into_values() {
                 tx.apply(migration).await?;
+                if migration.version == ISSUE_PROJECTS {
+                    require_identity_view(&mut tx, "issue").await?;
+                }
             }
             tx.commit().await?;
             conn.unlock().await?;
@@ -96,41 +103,52 @@ async fn has_public_ledger(conn: &mut PgConnection) -> Result<bool> {
     Ok(exists)
 }
 
-async fn require_project_identity(conn: &mut PgConnection) -> Result<()> {
+async fn require_identity_view(conn: &mut PgConnection, entity: &str) -> Result<()> {
     // Dependencies cover the entire view. Compare its deparsed projection too, so swapped
-    // columns and row filters are detected even when there are no projects.
+    // columns and row filters are detected even on empty tables.
     let valid: bool = sqlx::query_scalar(
         "WITH cols(src,dst,kind) AS (
-             VALUES ('id','api_id','int8'), ('storage_id','id','uuid'),
+             SELECT * FROM (VALUES
+                    ('id','api_id','int8'), ('storage_id','id','uuid'),
                     ('path','name','varchar'), ('name','display_name','varchar'),
                     ('owner','owner','text'), ('ready','ready','bool')
+             ) AS projects WHERE $1 = 'projects'
+             UNION ALL
+             SELECT * FROM (VALUES
+                    ('id','id','int8'), ('project_storage_id','project_id','uuid'), ('iid','iid','int8')
+             ) AS issues WHERE $1 = 'issues'
          ), projection AS (
              SELECT 'SELECT ' || pg_catalog.string_agg(
                  CASE WHEN cols.src <> cols.dst THEN pg_catalog.format('%I AS %I',cols.src,cols.dst)
                       ELSE pg_catalog.quote_ident(a.attname) END, ', ' ORDER BY a.attnum
-             ) AS fields
+             ) AS fields, count(*) AS width
              FROM pg_catalog.pg_attribute a LEFT JOIN cols ON cols.dst = a.attname
-             WHERE a.attrelid = pg_catalog.to_regclass('public.forge_projects')
+             WHERE a.attrelid = pg_catalog.to_regclass('public.forge_' || $1)
                AND a.attnum > 0 AND NOT a.attisdropped
          )
-         SELECT count(*) = 6 AND (
-             SELECT pg_catalog.regexp_replace(
+         SELECT count(*) = (SELECT count(*) FROM cols) AND (
+             SELECT ($1 <> 'issues' OR width = 22) AND pg_catalog.regexp_replace(
                  pg_catalog.btrim(pg_catalog.pg_get_viewdef(
-                     pg_catalog.to_regclass('public.forge_projects'), true)),
-                 '[[:space:]]+((public[.])?projects[.])?', ' ', 'g'
-             ) IN (fields || ' FROM projects;', fields || ' FROM public.projects;')
+                     pg_catalog.to_regclass('public.forge_' || $1), true)),
+                 '[[:space:]]+((public[.])?' || $1 || '[.])?', ' ', 'g'
+             ) IN (fields || ' FROM ' || $1 || ';', fields || ' FROM public.' || $1 || ';')
              FROM projection
          )
          FROM cols
-         JOIN pg_catalog.pg_attribute p ON p.attrelid = pg_catalog.to_regclass('public.projects')
+         JOIN pg_catalog.pg_attribute p ON p.attrelid = pg_catalog.to_regclass('public.' || $1)
               AND p.attname = cols.src AND p.atttypid = cols.kind::regtype
-         JOIN pg_catalog.pg_attribute f ON f.attrelid = pg_catalog.to_regclass('public.forge_projects')
+         JOIN pg_catalog.pg_attribute f ON f.attrelid = pg_catalog.to_regclass('public.forge_' || $1)
               AND f.attname = cols.dst AND f.atttypid = p.atttypid
          JOIN pg_catalog.pg_class v ON v.oid = f.attrelid AND v.relkind = 'v'
          WHERE (SELECT option_value::boolean FROM pg_catalog.pg_options_to_table(v.reloptions)
                 WHERE option_name = 'security_invoker')
            AND pg_catalog.pg_column_is_updatable(f.attrelid, f.attnum, false)
-           AND (p.attname <> 'id' OR (
+           AND ($1 <> 'issues' OR EXISTS (
+               SELECT FROM pg_catalog.pg_attribute a
+               WHERE a.attrelid = p.attrelid AND a.attname = 'project_id'
+                 AND a.atttypid = 'pg_catalog.int8'::regtype AND a.attnotnull AND NOT a.attisdropped
+           ))
+           AND ($1 <> 'projects' OR p.attname <> 'id' OR (
                pg_catalog.pg_get_serial_sequence('public.projects', p.attname) = 'public.projects_id_seq'
                AND EXISTS (
                    SELECT FROM pg_catalog.pg_attrdef a
@@ -145,11 +163,12 @@ async fn require_project_identity(conn: &mut PgConnection) -> Result<()> {
                WHERE r.ev_class = v.oid AND d.refobjid = p.attrelid AND d.refobjsubid = p.attnum
            )",
     )
+    .bind(format!("{entity}s"))
     .fetch_one(conn)
     .await?;
     ensure!(
         valid,
-        "incompatible schema: GitCrab project identity mapping is missing or invalid"
+        "incompatible schema: GitCrab {entity} identity mapping is missing or invalid"
     );
     Ok(())
 }
@@ -241,7 +260,8 @@ async fn require_current(db: &PgPool) -> Result<()> {
         "the target schema is missing {pending} migrations; this read-only command will not apply them. \
          Back up the target and start this GitCrab version once, or use a restored copy"
     );
-    require_project_identity(&mut conn).await
+    require_identity_view(&mut conn, "project").await?;
+    require_identity_view(&mut conn, "issue").await
 }
 
 /// Whether the current schema has a column. The table itself may be absent.

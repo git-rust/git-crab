@@ -85,7 +85,7 @@ pub(in crate::v4::graphql) async fn read_global(
 
 async fn readable_path(request: &ApiRequest, id: i64) -> Result<Option<(String, i64)>> {
     sqlx::query_as(
-        "SELECT p.owner||'/'||p.name,i.iid FROM issues i
+        "SELECT p.owner||'/'||p.name,i.iid FROM forge_issues i
          JOIN forge_visible_projects($1) p ON p.id=i.project_id
          WHERE i.id=$2 AND EXISTS(
             SELECT FROM forge_readable_issues($1,p.id) visible WHERE visible.id=i.id)",

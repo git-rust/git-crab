@@ -264,7 +264,7 @@ pub(super) async fn toggle_work_item(
     let mut tx = app.db.begin().await.map_err(internal)?;
     super::groups::lock_shared(&mut tx).await?;
     let project: Uuid = sqlx::query_scalar(
-        "SELECT i.project_id FROM issues i WHERE i.id=$2 AND EXISTS(
+        "SELECT i.project_id FROM forge_issues i WHERE i.id=$2 AND EXISTS(
              SELECT FROM forge_readable_issues($1,i.project_id) visible WHERE visible.id=i.id)",
     )
     .bind(&actor)
@@ -275,7 +275,7 @@ pub(super) async fn toggle_work_item(
     .ok_or_else(missing)?;
     super::lifecycle::writable(&mut tx, project).await?;
     // Share the issue row lock with REST writers, including changes to confidential issues.
-    sqlx::query("SELECT FROM issues WHERE id=$1 AND project_id=$2 FOR UPDATE")
+    sqlx::query("SELECT FROM forge_issues WHERE id=$1 AND project_id=$2 FOR UPDATE")
         .bind(issue)
         .bind(project)
         .fetch_optional(&mut *tx)
@@ -351,7 +351,7 @@ async fn write_scope(
     // Serialize the per-user and distinct-name limits with reactions on this target.
     match kind {
         Kind::Issue | Kind::IssueNote => {
-            sqlx::query("SELECT FROM issues WHERE project_id=$1 AND iid=$2 FOR UPDATE")
+            sqlx::query("SELECT FROM forge_issues WHERE project_id=$1 AND iid=$2 FOR UPDATE")
                 .bind(ctx.project.id)
         }
         Kind::MergeRequest | Kind::ReviewNote => {

@@ -134,7 +134,7 @@ pub async fn prepare(
 ) -> WebResult<Uuid> {
     let applicable: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT FROM forge_projects p WHERE id=$1
-        AND default_branch=$2 AND EXISTS(SELECT FROM issues i WHERE i.project_id=p.id))",
+        AND default_branch=$2 AND EXISTS(SELECT FROM forge_issues i WHERE i.project_id=p.id))",
     )
     .bind(repo.id)
     .bind(&review.target_branch)
@@ -158,7 +158,7 @@ pub async fn prepare(
     if applicable {
         sqlx::query(
             "INSERT INTO merge_issue_targets(job_id,issue_id,state_version)
-        SELECT $1,i.id,i.state_version FROM issues i JOIN forge_projects p ON p.id=i.project_id
+        SELECT $1,i.id,i.state_version FROM forge_issues i JOIN forge_projects p ON p.id=i.project_id
         WHERE p.id=$2 AND p.default_branch=$3 AND forge_issues_available(p.id,$5)
           AND (i.iid=ANY($4) OR EXISTS(
               SELECT FROM review_work_items w JOIN forge_readable_issues($5,$2) visible ON visible.id=w.issue_id
@@ -239,13 +239,13 @@ pub async fn settle(app: &App, repo: &Repo, review: Uuid) -> WebResult<()> {
             }
             sqlx::query("INSERT INTO merge_closing_links(review_id,issue_id)
                 SELECT j.review_id,t.issue_id FROM merge_issue_jobs j JOIN merge_issue_targets t ON t.job_id=j.id
-                JOIN issues i ON i.id=t.issue_id
+                JOIN forge_issues i ON i.id=t.issue_id
                 WHERE j.id=$1 AND j.review_id=$2 AND forge_issues_available(i.project_id,j.actor)
                 ON CONFLICT DO NOTHING")
                 .bind(winner).bind(review).execute(&mut *tx).await.map_err(internal)?;
             let closed = sqlx::query_as(
                 "WITH targets AS MATERIALIZED (
-                    SELECT i.id,i.updated_at,j.actor FROM issues i
+                    SELECT i.id,i.updated_at,j.actor FROM forge_issues i
                     JOIN merge_issue_targets t ON t.issue_id=i.id
                     JOIN merge_issue_jobs j ON j.id=t.job_id
                     WHERE j.id=$1 AND j.review_id=$2 AND NOT i.is_closed AND i.state_version=t.state_version

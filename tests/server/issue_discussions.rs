@@ -559,6 +559,99 @@ fn issue_discussions_keep_reply_order_and_current_visibility() {
     );
 }
 
+#[tokio::test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+async fn backup_preserves_issue_project_keys_for_the_same_iid() -> anyhow::Result<()> {
+    use super::deploy_keys::{api, auth_for};
+    use sqlx::{Connection, PgConnection};
+
+    async fn bindings(db: &Postgres) -> anyhow::Result<Vec<(i64, uuid::Uuid, String)>> {
+        let mut conn = PgConnection::connect(db.dsn.as_str()).await?;
+        let rows = sqlx::query_as(
+            "SELECT i.project_id,i.project_storage_id,i.title FROM public.issues i
+             JOIN public.projects p ON p.id=i.project_id AND p.storage_id=i.project_storage_id
+             WHERE p.visibility='private' AND i.iid=1 ORDER BY i.project_id",
+        )
+        .fetch_all(&mut conn)
+        .await?;
+        conn.close().await?;
+        Ok(rows)
+    }
+
+    let source = tempfile::tempdir()?;
+    let db = Postgres::start(source.path());
+    let alice = auth_for(&db, "alice");
+    let bob = auth_for(&db, "bob");
+    let cases = [
+        (5_000_000_001_i64, "First", &alice, &bob),
+        (5_000_000_002, "Second", &bob, &alice),
+    ];
+    let mut conn = PgConnection::connect(db.dsn.as_str()).await?;
+    sqlx::query("ALTER SEQUENCE public.projects_id_seq RESTART WITH 5000000001")
+        .execute(&mut conn)
+        .await?;
+    conn.close().await?;
+    let (app, base) = serve(db.forge(), source.path());
+    for (id, title, owner, _) in cases {
+        let project = api(
+            &base,
+            "/api/v4/projects",
+            owner,
+            "POST",
+            Some(json!({"name":"demo","visibility":"private","initialize_with_readme":true})),
+            201,
+        );
+        assert_eq!(project["id"], id);
+        let issue = api(
+            &base,
+            &format!("/api/v4/projects/{id}/issues"),
+            owner,
+            "POST",
+            Some(json!({"title":title})),
+            201,
+        );
+        assert_eq!(issue["iid"], 1);
+    }
+    drop(app);
+    let before = bindings(&db).await?;
+    assert_eq!(before.len(), cases.len());
+    let backup = source.path().join("backup");
+    checked(
+        db.forge()
+            .args(["backup", "--repos"])
+            .arg(source.path().join("repos"))
+            .arg("--destination")
+            .arg(&backup),
+    );
+    drop(db);
+    let target = tempfile::tempdir()?;
+    let restored = Postgres::start(target.path());
+    let repos = target.path().join("repos");
+    checked(
+        restored
+            .forge()
+            .args(["restore", "--source"])
+            .arg(backup)
+            .arg("--repos")
+            .arg(&repos),
+    );
+    assert_eq!(bindings(&restored).await?, before);
+    let (_app, base) = serve(restored.forge(), target.path());
+    for ((id, storage, stored_title), (expected, title, owner, other)) in
+        before.into_iter().zip(cases)
+    {
+        assert_eq!(id, expected);
+        assert_eq!(stored_title, title);
+        assert!(repos.join(format!("{storage}.git/HEAD")).is_file());
+        let route = format!("/api/v4/projects/{id}/issues/1");
+        let issue = api(&base, &route, owner, "GET", None, 200);
+        assert_eq!(issue["project_id"], id);
+        assert_eq!(issue["title"], title);
+        api(&base, &route, other, "GET", None, 404);
+    }
+    Ok(())
+}
+
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn issue_activity_tracks_visible_review_mentions_once_before_pagination() {

@@ -125,14 +125,15 @@ pub(in crate::v4::graphql) async fn move_card(
     labels::lock(&mut tx, project)
         .await
         .map_err(graphql_error)?;
-    let (issue, closed): (i64, bool) =
-        sqlx::query_as("SELECT id,is_closed FROM issues WHERE project_id=$1 AND iid=$2 FOR UPDATE")
-            .bind(project)
-            .bind(iid)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(|error| graphql_error(internal(error)))?
-            .ok_or_else(|| graphql_error(missing()))?;
+    let (issue, closed): (i64, bool) = sqlx::query_as(
+        "SELECT id,is_closed FROM forge_issues WHERE project_id=$1 AND iid=$2 FOR UPDATE",
+    )
+    .bind(project)
+    .bind(iid)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| graphql_error(internal(error)))?
+    .ok_or_else(|| graphql_error(missing()))?;
     issue_ctx
         .readable_issue_id(&mut tx, iid)
         .await

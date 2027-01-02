@@ -29,7 +29,7 @@ WITH visible AS MATERIALIZED (
     WHERE $2='project' OR $3::text IS NULL OR i.author=$3
     UNION ALL
     SELECT p.api_id,p.path,n.author,n.created_at,'commented on issue','#'||i.iid||' '||i.title,'/-/work_items/'||i.iid,n.id,'comments'
-    FROM visible p JOIN issues i ON i.project_id=p.id JOIN issue_notes n ON n.issue_id=i.id
+    FROM visible p JOIN forge_issues i ON i.project_id=p.id JOIN issue_notes n ON n.issue_id=i.id
     WHERE ($2='project' OR $3::text IS NULL OR n.author=$3)
       AND (NOT n.internal OR forge_can_read_internal_issue_notes($1,i.project_id))
       AND EXISTS(SELECT FROM forge_readable_issues($1,i.project_id) v WHERE v.id=i.id)

@@ -274,7 +274,7 @@ impl Issue {
                         AND p.visibility='public' AND p.merge_requests_access_level='enabled'
                   ))) AS merge_requests_count
              FROM unnest($1::bigint[]) WITH ORDINALITY AS page(id, pos)
-             JOIN issues i ON i.id=page.id
+             JOIN forge_issues i ON i.id=page.id
              CROSS JOIN LATERAL (
                  SELECT coalesce(sum(t.time_spent),0)::int AS total_time_spent, count(*) AS count
                  FROM timelogs t WHERE t.issue_id=i.id
@@ -787,7 +787,7 @@ pub(super) async fn create_locked(
         ON CONFLICT(project_id) DO UPDATE SET last_iid=issue_counters.last_iid+1 RETURNING last_iid")
         .bind(ctx.project.id).fetch_one(&mut **tx).await.map_err(internal)?;
     sqlx::query(
-        "INSERT INTO issues(project_id,iid,title,description,author,milestone_id,due_date,confidential,issue_type,description_is_null,start_date) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
+        "INSERT INTO forge_issues(project_id,iid,title,description,author,milestone_id,due_date,confidential,issue_type,description_is_null,start_date) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
     )
     .bind(ctx.project.id)
     .bind(iid)
@@ -887,7 +887,7 @@ async fn confidentiality_error(
     confidential: bool,
 ) -> WebResult<Option<&'static str>> {
     let conflict: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM issues i JOIN work_item_parent_links l
+        "SELECT EXISTS(SELECT FROM forge_issues i JOIN work_item_parent_links l
           ON i.id=CASE WHEN $3 THEN l.parent_id ELSE l.child_id END
           JOIN issues related ON related.id=CASE WHEN $3 THEN l.child_id ELSE l.parent_id END
           WHERE i.project_id=$1 AND i.iid=$2 AND related.confidential<>$3)",
@@ -1075,7 +1075,7 @@ pub(super) async fn edit_report(
         due_date: old_due,
     } = sqlx::query_as(
         "SELECT author,is_closed,issue_type,title,description,description_is_null,start_date,due_date
-         FROM issues WHERE project_id=$1 AND iid=$2 FOR UPDATE",
+         FROM forge_issues WHERE project_id=$1 AND iid=$2 FOR UPDATE",
     )
     .bind(ctx.project.id)
     .bind(iid)
@@ -1175,7 +1175,7 @@ pub(super) async fn edit_report(
         commands.apply(&mut tx, &ctx, iid, false).await?;
     }
     let changed = sqlx::query(
-        "UPDATE issues SET title=coalesce($3,title),description=coalesce($4,description),
+        "UPDATE forge_issues SET title=coalesce($3,title),description=coalesce($4,description),
         description_is_null=coalesce($15,description_is_null),
         issue_type=coalesce($13,issue_type),
         discussion_locked=coalesce($14,discussion_locked),
@@ -1280,7 +1280,7 @@ pub(super) async fn close_locked(
         None
     };
     sqlx::query(
-        "UPDATE issues SET is_closed=true,closed_at=now(),closed_by=$3,updated_at=now()
+        "UPDATE forge_issues SET is_closed=true,closed_at=now(),closed_by=$3,updated_at=now()
         WHERE project_id=$1 AND id=$2",
     )
     .bind(ctx.project.id)
@@ -1409,7 +1409,7 @@ pub(super) async fn delete(
         return Err(project_error(missing()));
     }
     let (id, updated, is_author, kind): (i64, DateTime<Utc>, bool, String) = sqlx::query_as(
-        "SELECT id,updated_at,author=$1,issue_type FROM issues WHERE project_id=$2 AND iid=$3 FOR UPDATE",
+        "SELECT id,updated_at,author=$1,issue_type FROM forge_issues WHERE project_id=$2 AND iid=$3 FOR UPDATE",
     )
     .bind(&ctx.actor)
     .bind(ctx.project.id)

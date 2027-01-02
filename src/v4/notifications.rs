@@ -352,7 +352,7 @@ pub(super) async fn note(
     editor: Option<&str>,
 ) -> WebResult<()> {
     let (iid,author,body):(i64,String,String)=sqlx::query_as(match kind{
-        Kind::Issue=>"SELECT i.iid,n.author,n.body FROM issue_notes n JOIN issues i ON i.id=n.issue_id WHERE n.id=$1 AND i.project_id=$2",
+        Kind::Issue=>"SELECT i.iid,n.author,n.body FROM issue_notes n JOIN forge_issues i ON i.id=n.issue_id WHERE n.id=$1 AND i.project_id=$2",
         Kind::Review=>"SELECT r.iid,n.author,n.body FROM review_comments n JOIN reviews r ON r.id=n.review_id WHERE n.id=$1 AND r.project_id=$2"
     }).bind(id).bind(project).fetch_one(&mut *db).await.map_err(internal)?;
     let mut users = BTreeMap::new();
@@ -412,7 +412,7 @@ async fn enqueue(
         INSERT INTO notification_deliveries(project_id,issue_iid,review_iid,issue_note_id,review_note_id,author,username,event,mentioned,revision)
         SELECT $1,$2,$3,$4,$5,$6,v.username,$9,v.direct IS NOT NULL,
             CASE WHEN $9 IN ('new_issue','new_merge_request','new_note','edited_note') THEN '-infinity'::timestamptz
-                 WHEN $2 IS NOT NULL THEN (SELECT updated_at FROM issues WHERE project_id=$1 AND iid=$2)
+                 WHEN $2 IS NOT NULL THEN (SELECT updated_at FROM forge_issues WHERE project_id=$1 AND iid=$2)
                  ELSE (SELECT updated_at FROM reviews WHERE project_id=$1 AND iid=$3) END
         FROM visible v
         WHERE has_email AND ($9<>'edited_note' OR v.username IN (SELECT username FROM todos))

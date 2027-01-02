@@ -192,7 +192,7 @@ async fn designs(
     // Legacy pins have no recorded original position or verified Git parent.
     // They remain readable, but silently guessing either would rewrite history.
     let blocked: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM issue_design_discussions t JOIN issues i
+        "SELECT EXISTS(SELECT FROM issue_design_discussions t JOIN forge_issues i
          ON i.id=t.issue_id JOIN issue_design_versions v ON v.id=t.version_id
          WHERE i.project_id=$1 AND (t.original_x IS NULL OR v.parent_sha IS NULL
            OR i.discussion_locked IS TRUE OR NOT $2
@@ -207,7 +207,7 @@ async fn designs(
         "design annotations require original coordinates, verified history, unlocked issues and LFS"
     );
     let design:Option<(Vec<u8>,i32,i64)>=sqlx::query_as(
-        "SELECT bundle,versions,(SELECT count(*) FROM issue_design_versions v JOIN issues i
+        "SELECT bundle,versions,(SELECT count(*) FROM issue_design_versions v JOIN forge_issues i
             ON i.id=v.issue_id WHERE i.project_id=$1) FROM project_design_bundles WHERE project_id=$1")
         .bind(id).fetch_optional(&mut *db).await?;
     if let Some((bundle, expected, actual)) = design {
@@ -219,7 +219,7 @@ async fn designs(
         if lfs {
             let mut rows = sqlx::query_as::<_, (String, Vec<u8>)>(
                 "SELECT a.oid,a.content FROM issue_design_actions a
-                JOIN issues i ON i.id=a.issue_id WHERE i.project_id=$1 AND a.oid IS NOT NULL",
+                JOIN forge_issues i ON i.id=a.issue_id WHERE i.project_id=$1 AND a.oid IS NOT NULL",
             )
             .bind(id)
             .fetch(db);
@@ -488,7 +488,7 @@ pub(super) async fn generate(
     }
     if include("issues") {
         designs(&mut snapshot, &mut tx, project, include("lfs_objects")).await?;
-        let max:Option<i64>=sqlx::query_scalar("SELECT max(d.iid) FROM issue_designs d JOIN issues i ON i.id=d.issue_id WHERE i.project_id=$1").bind(project).fetch_one(&mut *tx).await?;
+        let max:Option<i64>=sqlx::query_scalar("SELECT max(d.iid) FROM issue_designs d JOIN forge_issues i ON i.id=d.issue_id WHERE i.project_id=$1").bind(project).fetch_one(&mut *tx).await?;
         if let Some(max) = max {
             high["design_management_designs"] = json!(max);
         }

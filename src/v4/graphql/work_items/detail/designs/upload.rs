@@ -128,7 +128,7 @@ async fn changes<'a>(
             let id = sqlx::query_scalar(
                 "INSERT INTO issue_designs(issue_id,iid,filename,imported)
                  SELECT $1,coalesce(max(d.iid),0)+1,$2,false FROM issue_designs d
-                 JOIN issues i ON i.id=d.issue_id WHERE i.project_id=$3 RETURNING id",
+                 JOIN forge_issues i ON i.id=d.issue_id WHERE i.project_id=$3 RETURNING id",
             )
             .bind(scope.issue)
             .bind(&file.name)
@@ -181,7 +181,7 @@ async fn persist(
         .await
         .map_err(internal)?;
     let issue: i64 =
-        sqlx::query_scalar("SELECT id FROM issues WHERE project_id=$1 AND iid=$2 FOR UPDATE")
+        sqlx::query_scalar("SELECT id FROM forge_issues WHERE project_id=$1 AND iid=$2 FOR UPDATE")
             .bind(project)
             .bind(iid)
             .fetch_optional(&mut *tx)

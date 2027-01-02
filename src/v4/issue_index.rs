@@ -66,7 +66,7 @@ impl Filter {
         container: Option<Scope>,
     ) -> WebResult<QueryBuilder<'a, Postgres>> {
         let mut q = QueryBuilder::new(format!(
-            "SELECT {projection} FROM issues raw {VISIBLE} WHERE p.actor="
+            "SELECT {projection} FROM forge_issues raw {VISIBLE} WHERE p.actor="
         ));
         q.push_bind(actor);
         match container {

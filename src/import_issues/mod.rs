@@ -178,7 +178,7 @@ pub async fn run(db: &PgPool, options: IssueOptions) -> Result<()> {
     }
     if !batch.restricted_iids.is_empty() {
         let conflict: Option<i64> = sqlx::query_scalar(
-            "SELECT iid FROM issues WHERE project_id=$1 AND iid=ANY($2) LIMIT 1",
+            "SELECT iid FROM forge_issues WHERE project_id=$1 AND iid=ANY($2) LIMIT 1",
         )
         .bind(project)
         .bind(&batch.restricted_iids)
@@ -299,7 +299,7 @@ pub async fn run(db: &PgPool, options: IssueOptions) -> Result<()> {
             continue;
         }
         let milestone = records::milestone(&mut tx, project, source, issue.milestone).await?;
-        let id:i64=sqlx::query_scalar("INSERT INTO issues(project_id,iid,title,description,author,created_at,updated_at,
+        let id:i64=sqlx::query_scalar("INSERT INTO forge_issues(project_id,iid,title,description,author,created_at,updated_at,
             is_closed,closed_at,closed_by,due_date,milestone_id,confidential,description_is_null,start_date)
             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
             ON CONFLICT(project_id,iid) DO NOTHING RETURNING id")

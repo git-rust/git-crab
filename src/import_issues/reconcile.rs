@@ -163,7 +163,7 @@ async fn issues(db: &mut PgConnection, target: Uuid, project: i64) -> Result<BTr
                  WHERE x.milestone_id=i.milestone_id AND x.target_project=r.target_project
                    AND x.source_project=r.source_project) AS milestone
          FROM gitlab_issue_imports r
-         LEFT JOIN issues i ON i.id=r.issue_id AND i.project_id=r.target_project
+         LEFT JOIN forge_issues i ON i.id=r.issue_id AND i.project_id=r.target_project
          WHERE r.target_project=$1 AND r.source_project=$2",
     )
     .bind(target)

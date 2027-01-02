@@ -37,14 +37,14 @@ impl Assignments {
         project: Uuid,
         iid: i64,
     ) -> WebResult<Self> {
-        let id = match kind {
-            Kind::Issue => "id",
-            Kind::Review => "api_id",
+        let (id, table) = match kind {
+            Kind::Issue => ("id", "forge_issues"),
+            Kind::Review => ("api_id", "reviews"),
         };
         let prefix = kind.prefix();
         sqlx::query_as(&format!("SELECT p.{id} AS id,p.milestone_id AS milestone,
             ARRAY(SELECT label_id FROM {prefix}_labels WHERE project_id=$1 AND {prefix}_iid=$2 ORDER BY label_id) AS labels
-            FROM {prefix}s p WHERE project_id=$1 AND iid=$2"))
+            FROM {table} p WHERE project_id=$1 AND iid=$2"))
             .bind(project).bind(iid).fetch_one(db).await.map_err(internal)
     }
 

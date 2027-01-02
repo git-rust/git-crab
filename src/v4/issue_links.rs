@@ -49,7 +49,7 @@ async fn locate(conn: &mut PgConnection, actor: &str, project: &str, iid: i64) -
 
 async fn visible(conn: &mut PgConnection, actor: &str, id: i64) -> WebResult<Visible> {
     sqlx::query_as(&format!(
-        "SELECT {FIELDS} FROM issues raw {VISIBLE} WHERE raw.id=$2"
+        "SELECT {FIELDS} FROM forge_issues raw {VISIBLE} WHERE raw.id=$2"
     ))
     .bind(actor)
     .bind(id)
@@ -75,7 +75,7 @@ async fn list(
     let mut tx = issues::snapshot(&app.db).await?;
     let id = locate(&mut tx, &actor, &project, iid).await?;
     let related: Vec<Linked> = sqlx::query_as(&format!("SELECT {FIELDS}, l.id AS link, l.created_at AS linked_at
-        FROM issue_links l JOIN issues raw ON raw.id=CASE WHEN l.source_id=$2 THEN l.target_id ELSE l.source_id END
+        FROM issue_links l JOIN forge_issues raw ON raw.id=CASE WHEN l.source_id=$2 THEN l.target_id ELSE l.source_id END
         {VISIBLE} WHERE l.source_id=$2 OR l.target_id=$2 ORDER BY l.created_at,l.id"))
         .bind(&actor).bind(id).fetch_all(&mut *tx).await.map_err(internal)?;
     tx.commit().await.map_err(internal)?;
@@ -161,7 +161,7 @@ struct NewLink {
 async fn lock_endpoints(tx: &mut Transaction<'_, Postgres>, ids: &[i64]) -> WebResult<()> {
     // Use one order for A->B and B->A, including links between projects.
     sqlx::query(
-        "SELECT p.id FROM forge_projects p WHERE p.id IN (SELECT project_id FROM issues WHERE id=ANY($1))
+        "SELECT p.id FROM forge_projects p WHERE p.id IN (SELECT project_id FROM forge_issues WHERE id=ANY($1))
         ORDER BY p.id FOR SHARE",
     )
     .bind(ids)

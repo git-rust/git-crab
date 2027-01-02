@@ -184,7 +184,7 @@ mod tests {
         .fetch_one(&db)
         .await?;
         sqlx::query(
-            "INSERT INTO issues(project_id,iid,title,author,confidential)
+            "INSERT INTO forge_issues(project_id,iid,title,author,confidential)
              VALUES($1,2,'Ordinary issue','owner',false),($1,3,'Confidential issue','owner',true)",
         )
         .bind(project_id)
@@ -195,7 +195,7 @@ mod tests {
             .execute(&db)
             .await?;
         let issue_id: i64 = sqlx::query_scalar(
-            "INSERT INTO issues(project_id,iid,title,author) VALUES($1,1,'Reporter issue','reporter') RETURNING id",
+            "INSERT INTO forge_issues(project_id,iid,title,author) VALUES($1,1,'Reporter issue','reporter') RETURNING id",
         )
         .bind(project_id)
         .fetch_one(&db)
@@ -337,7 +337,7 @@ mod tests {
                 .await?;
         let mut assigning = db.begin().await?;
         let blocker: i32 = sqlx::query_scalar(
-            "SELECT pg_backend_pid() FROM issues WHERE project_id=$1 AND iid=2 FOR UPDATE",
+            "SELECT pg_backend_pid() FROM forge_issues WHERE project_id=$1 AND iid=2 FOR UPDATE",
         )
         .bind(project_id)
         .fetch_one(&mut *assigning)

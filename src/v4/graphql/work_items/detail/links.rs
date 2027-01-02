@@ -117,11 +117,11 @@ impl WorkItemWidgetLinkedItems {
                 let rows: Vec<StoredLink> = sqlx::query_as(&format!(
                     "SELECT {PROJECT_FIELDS},raw.iid,l.id AS link,l.created_at AS linked_at,i.is_closed
                      FROM issue_links l
-                     JOIN issues raw ON raw.id=CASE WHEN l.source_id=$2 THEN l.target_id ELSE l.source_id END
+                     JOIN forge_issues raw ON raw.id=CASE WHEN l.source_id=$2 THEN l.target_id ELSE l.source_id END
                      {VISIBLE}
                      JOIN namespaces n ON n.id=p.namespace_id
                      WHERE (l.source_id=$2 OR l.target_id=$2) AND EXISTS (
-                         SELECT FROM issues source
+                         SELECT FROM forge_issues source
                          JOIN LATERAL forge_readable_issues($1,source.project_id) readable ON readable.id=source.id
                          WHERE source.id=$2
                      )
