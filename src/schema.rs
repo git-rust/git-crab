@@ -263,7 +263,7 @@ fn embedded_up_migrations_start_with_fresh_baseline() {
         .filter(|migration| migration.migration_type.is_up_migration())
         .map(|migration| migration.version)
         .collect();
-    assert!(versions.starts_with(&[401, 402, 403]));
+    assert!(versions.starts_with(&[401, 402, 403, 404]));
     assert!(versions.windows(2).all(|pair| pair[0] < pair[1]));
 }
 

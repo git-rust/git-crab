@@ -327,6 +327,113 @@ async fn repeated_startup_preserves_project_and_instance_settings() -> anyhow::R
     Ok(())
 }
 
+fn check_application_settings(db: &Postgres) {
+    assert_eq!(
+        sql(
+            db,
+            "SELECT id FROM public.application_settings ORDER BY id DESC LIMIT 1"
+        ),
+        ""
+    );
+    // CE 1d622aee db/structure.sql:14395. Hash the ordered names, types, nullability and default presence.
+    assert_eq!(
+        sql(
+            db,
+            "SELECT count(*),count(*) FILTER (WHERE attnotnull),count(*) FILTER (WHERE atthasdef),
+                    encode(sha256(convert_to(string_agg(attname||':'||format_type(atttypid,atttypmod)
+                      ||':'||attnotnull||':'||atthasdef,'|' ORDER BY attnum),'UTF8')),'hex')
+             FROM pg_attribute WHERE attrelid='public.application_settings'::regclass
+               AND attnum>0 AND NOT attisdropped",
+        ),
+        "607|371|416|6ffd89b791ff523d50bb8fcdd8bfb56d3933eda7895a43d18d8abcf56efbd5d5"
+    );
+    assert_eq!(
+        sql(
+            db,
+            "SELECT pg_get_constraintdef(oid),convalidated FROM pg_constraint
+             WHERE conrelid='public.application_settings'::regclass AND contype IN ('f','p')
+             ORDER BY contype,conname",
+        ),
+        "FOREIGN KEY (duo_template_project_id) REFERENCES projects(id) ON DELETE SET NULL|t\n\
+         FOREIGN KEY (o11y_oauth_application_id) REFERENCES oauth_applications(id) ON DELETE SET NULL|t\n\
+         FOREIGN KEY (workspaces_oauth_application_id) REFERENCES oauth_applications(id) ON DELETE SET NULL|t\n\
+         FOREIGN KEY (web_ide_oauth_application_id) REFERENCES oauth_applications(id) ON DELETE SET NULL|t\n\
+         PRIMARY KEY (id)|t"
+    );
+    assert_eq!(
+        sql(
+            db,
+            "SELECT count(*),count(*) FILTER (WHERE convalidated) FROM pg_constraint
+             WHERE conrelid='public.application_settings'::regclass AND contype='c';
+             SELECT count(*),bool_and(indisvalid) FROM pg_index
+             WHERE indrelid='public.application_settings'::regclass",
+        ),
+        "104|103\n9|t"
+    );
+    assert_eq!(
+        sql(
+            db,
+            "SELECT pg_get_serial_sequence('public.application_settings','id'),last_value,is_called,column_default
+             FROM public.application_settings_id_seq CROSS JOIN information_schema.columns
+             WHERE table_schema='public' AND table_name='application_settings' AND column_name='id';
+             SELECT column_default FROM information_schema.columns
+             WHERE table_schema='public' AND table_name='application_settings' AND column_name='public_runner_releases_url'",
+        ),
+        "public.application_settings_id_seq|1|f|nextval('application_settings_id_seq'::regclass)\n\
+         'https://gitlab.com/api/v4/projects/gitlab-org%2Fgitlab-runner/releases'::text"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires local PostgreSQL executables"]
+async fn application_settings_upgrade_preserves_403_data_and_history() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let db = Postgres::start(root.path());
+    apply_through(&db, 403).await?;
+    sql(
+        &db,
+        "INSERT INTO public.accounts(username,token_digest,display_name)
+         VALUES('alice',sha256('fixture-alice'::bytea),'Alice');
+         INSERT INTO public.projects(owner,path,name,ready) VALUES('alice','demo','Demo title',true);
+         UPDATE public.instance_settings SET signup_enabled=false",
+    );
+    assert_eq!(
+        sql(
+            &db,
+            "SELECT to_regclass('public.application_settings') IS NULL"
+        ),
+        "t"
+    );
+    let baseline = || {
+        sql(
+            &db,
+            "SELECT to_jsonb(a),to_jsonb(p),to_jsonb(s),
+                    (SELECT jsonb_agg(m ORDER BY version) FROM public._sqlx_migrations m WHERE version<=403)
+             FROM public.accounts a JOIN public.projects p ON a.username=p.owner
+             CROSS JOIN public.instance_settings s WHERE a.username='alice' AND NOT s.signup_enabled",
+        )
+    };
+    let before = baseline();
+    assert!(!before.is_empty());
+    for user in ["bob", "carol"] {
+        checked(db.forge().args(["create-user", user]));
+        assert!(
+            baseline() == before,
+            "upgrade changed existing rows or SQLx history"
+        );
+        assert_eq!(
+            sql(
+                &db,
+                "SELECT array_agg(version ORDER BY version) FROM public._sqlx_migrations
+                 WHERE success AND version<=404",
+            ),
+            "{401,402,403,404}"
+        );
+        check_application_settings(&db);
+    }
+    Ok(())
+}
+
 #[tokio::test]
 #[ignore = "requires local PostgreSQL executables"]
 async fn installs_current_schema_on_an_empty_database() -> anyhow::Result<()> {
@@ -334,6 +441,7 @@ async fn installs_current_schema_on_an_empty_database() -> anyhow::Result<()> {
     let db = Postgres::start(root.path());
     checked(db.forge().args(["create-user", "alice"]));
     check_new_project(&db);
+    check_application_settings(&db);
     let expected: Vec<_> = gitcrab_schema::migrator()
         .iter()
         .filter(|m| m.migration_type.is_up_migration())

@@ -14,3 +14,5 @@
 9e6323224b0d0ebeb6b4e3ddfc57bc956200c3c1:tests/server/import_accounts.rs:discord-client-id:389
 # The account export test moved the same synthetic profile ID into its shared fixture.
 2c9000950f759c85ab244354e40e6690456f7dbe:tests/server/import_accounts.rs:discord-client-id:144
+# Public GitLab FOSS CE 19.6.2 commit SHA identifying the source of db/structure.sql.
+e32b536fdb296ea8b4b09373e013155aa3ab84cf:migrations/0404_application_settings.sql:sourcegraph-access-token:1

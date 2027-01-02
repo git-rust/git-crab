@@ -872,7 +872,7 @@ async fn project_members_upgrade_without_inventing_a_grantor() {
     assert!(!preview.status.success());
     assert!(String::from_utf8_lossy(&preview.stderr).contains("target schema is missing"));
     let pending: bool =
-        sqlx::query_scalar("SELECT NOT EXISTS(SELECT FROM _sqlx_migrations WHERE version=403)")
+        sqlx::query_scalar("SELECT NOT EXISTS(SELECT FROM _sqlx_migrations WHERE version>402)")
             .fetch_one(&mut conn)
             .await
             .unwrap();
