@@ -106,6 +106,8 @@ class Cli(unittest.TestCase):
             run = options["expected_run"]
             self.assertGreater(len(receipts), 1)
             self.assertTrue(all(r["run"] == run for r in receipts))
+            self.assertEqual(options["shard_by_id"], {row["id"]: 1 for row in ROWS[:4]})
+            self.assertTrue(all(type(r["shard"]) is int and r["shard"] == 1 for r in receipts))
             self.assertEqual(set(run), {"reference", "local_id"})
             self.assertEqual(run["reference"], CE)
             self.assertRegex(run["local_id"], r"^[a-f0-9]{32}$")
@@ -142,6 +144,20 @@ class Cli(unittest.TestCase):
         self.assertEqual([(job["shard"], job["profile"], job["target"]) for job in jobs],
                          [(n, profile, target) for n, profile in expected for target in ("gitcrab", "gitlab")])
 
+    def test_local_and_report_use_partition_numbers_before_priority_sorting(self):
+        expected = {"a[1]": 1, "a[2]": 1, "b[1]": 2, "c[1]": 2, "f[1]": 3, "d[1]": 4, "e[1]": 5, "g[1]": 6}
+        options = ["--target", "both", "--suite", "all", "--shard-count", "2"]
+        with patch("qa.gitlab_e2e.report.report", self.report), redirect_stdout(StringIO()), \
+                patch.dict(os.environ, FORGE_BIN="prebuilt"):
+            for mode, source in (("local", "--root"), ("report", "--inputs")):
+                with self.subTest(mode=mode):
+                    self.report.reset_mock()
+                    cli.main(["--mode", mode, *options, source, str(self.root), "--output", str(self.root / mode)])
+                    self.report.assert_called_once()
+                    by_id = self.report.call_args.kwargs["shard_by_id"]
+                    self.assertEqual(by_id, expected)
+                    self.assertTrue(all(type(number) is int for number in by_id.values()))
+
     def test_selection_and_balancing_preserve_files(self):
         shards = cli.partition(ROWS, 2)
         self.assertEqual(shards, cli.partition(list(reversed(ROWS)), 2))
@@ -154,7 +170,10 @@ class Cli(unittest.TestCase):
 
     def test_blocked_needs_no_dependencies(self):
         self.assertEqual(self.execute("--suite", "geo"), 2)
-        record, = self.documents()[0]["records"]
+        shard, = self.documents()
+        self.assertIs(type(shard["shard"]), int)
+        self.assertEqual(shard["shard"], 1)
+        record, = shard["records"]
         self.assertEqual(record["status"], "blocked")
         self.assertEqual(record["reason"], ROWS[-1]["reason"])
         self.assertEqual(self.labs, [])
@@ -282,10 +301,25 @@ class Cli(unittest.TestCase):
         self.assertEqual(self.execute("--suite", "ordinary", "--retry-failed"), 1)
         first, retry = self.documents()
         self.assertEqual((first["attempt"], retry["attempt"]), (1, 2))
+        for result in (first, retry):
+            self.assertIs(type(result["shard"]), int)
+            self.assertEqual(result["shard"], 1)
         self.assertEqual(len(first["records"]), 4)
         self.assertEqual(first["records"][0]["status"], "failed")
         self.assertEqual([r["id"] for r in retry["records"]], [first["records"][0]["id"]])
         self.assertEqual(len(self.labs), 2)
+
+    def test_retry_preserves_the_planned_smtp_shard_on_both_attempts(self):
+        passed = dict(id="d[1]", status="passed", started=True, duration=0.1, stage="rspec", reason="")
+        self.runner.side_effect = [[dict(passed, status="failed", reason="assertion")], [passed]]
+        code = cli.main(["--mode", "run", "--suite", "all", "--shard-count", "2", "--shard", "4",
+                         "--root", str(self.root), "--output", str(self.output), "--retry-failed"])
+        self.assertEqual(code, 1)
+        first, retry = self.documents()
+        for attempt, result in enumerate((first, retry), 1):
+            self.assertIs(type(result["shard"]), int)
+            self.assertEqual((result["shard"], result["attempt"]), (4, attempt))
+            self.assertEqual([row["id"] for row in result["records"]], ["d[1]"])
 
     def test_timeout_stays_in_first_attempt_and_keeps_shard_incomplete(self):
         def partial(*args, **kwargs):
