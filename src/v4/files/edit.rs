@@ -185,8 +185,13 @@ pub(in crate::v4) async fn batch(
     State(app): State<App>,
     headers: HeaderMap,
     Path(id): Path<String>,
-    crate::v4::input::NestedInput(input): crate::v4::input::NestedInput<Batch>,
+    crate::v4::input::NestedInput(mut input): crate::v4::input::NestedInput<Batch>,
 ) -> WebResult<Response> {
+    for action in &mut input.actions {
+        if matches!(action.action, Operation::Create) {
+            action.file.content.get_or_insert_default();
+        }
+    }
     let (repo, sha) = publish_batch(&app, &headers, &id, input, None).await?;
     commit_response(repo, sha, StatusCode::CREATED).await
 }

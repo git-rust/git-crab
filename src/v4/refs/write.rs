@@ -2,9 +2,14 @@ use super::{Reference, branch_values, read_tags};
 use crate::{
     App,
     access::{Permission, WebError, WebResult, authenticated_v4, internal},
-    projects::{locked_git, pack_git},
-    repository::Repo,
-    v4::{Project, bad_request, json, repository_for, tree},
+    projects::{git, locked_git, pack_git},
+    repository::{LIST_LIMIT, Repo},
+    v4::{
+        Project, bad_request,
+        compare::object_view,
+        files::edit::{oid, stage_command},
+        json, repository_for, tree,
+    },
 };
 use axum::{
     extract::{Path, State},
@@ -73,13 +78,17 @@ pub(in crate::v4) async fn new_name(repo: &Repo, prefix: &str, name: &str) -> We
 }
 
 pub(in crate::v4) async fn source_commit(repo: &Repo, source: &str) -> WebResult<String> {
-    tree::resolve(repo, Some(source)).await.map_err(|err| {
-        if err.0 == StatusCode::NOT_FOUND {
-            bad_request("Source reference does not exist")
-        } else {
-            err
-        }
-    })
+    tree::resolve(repo, Some(source))
+        .await
+        .map_err(source_error)
+}
+
+fn source_error(err: WebError) -> WebError {
+    if err.0 == StatusCode::NOT_FOUND {
+        bad_request("Source reference does not exist")
+    } else {
+        err
+    }
 }
 
 pub(in crate::v4) fn input(bytes: &[u8]) -> WebResult<Stdio> {
@@ -144,13 +153,35 @@ pub(in crate::v4) async fn publish_update(
     update: Update<'_>,
     rebase: Option<&crate::v4::rebase::Job>,
 ) -> WebResult<()> {
+    receive_pack(app, repo, digest, update, None, rebase).await
+}
+
+async fn receive_pack(
+    app: &App,
+    repo: &Repo,
+    digest: [u8; 32],
+    update: Update<'_>,
+    initial_default: Option<&str>,
+    rebase: Option<&crate::v4::rebase::Job>,
+) -> WebResult<()> {
     let Update {
         full,
         old,
         new,
         pack,
     } = update;
-    let mut request = packet(&format!("{old} {new} {full}\0report-status\n"));
+    let mut ok = packet("unpack ok\n");
+    let mut request = if let Some(default) = initial_default {
+        // Reject both creations if either ref is protected or has appeared meanwhile.
+        ok.extend(packet(&format!("ok {default}\n")));
+        let mut commands = packet(&format!("{ZERO} {new} {default}\0report-status atomic\n"));
+        commands.extend(packet(&format!("{old} {new} {full}\n")));
+        commands
+    } else {
+        packet(&format!("{old} {new} {full}\0report-status\n"))
+    };
+    ok.extend(packet(&format!("ok {full}\n")));
+    ok.extend_from_slice(b"0000");
     request.extend_from_slice(b"0000");
     if new != ZERO {
         request.extend_from_slice(pack);
@@ -183,9 +214,6 @@ pub(in crate::v4) async fn publish_update(
     if !status.success() {
         return Err(internal("receive-pack failed to process reference update"));
     }
-    let mut ok = packet("unpack ok\n");
-    ok.extend(packet(&format!("ok {full}\n")));
-    ok.extend_from_slice(b"0000");
     if report != ok {
         return Err(bad_request(
             "Reference update rejected by policy or concurrent change",
@@ -225,6 +253,77 @@ pub(in crate::v4) async fn annotated(
     Ok(String::from_utf8(oid).map_err(internal)?.trim().to_owned())
 }
 
+async fn initial_branches(
+    app: &App,
+    repo: &Repo,
+    digest: [u8; 32],
+    default: &str,
+    full: &str,
+) -> WebResult<String> {
+    let (_temporary, staging) = object_view(repo, None).await?;
+    let stage = Repo::for_import(repo.id, staging, repo.actor.clone());
+    // CE's first branch request seeds a zero-byte README, unlike project initialization.
+    let blob = stage_command(
+        &stage,
+        git(),
+        &["hash-object", "-w", "--stdin"],
+        Stdio::null(),
+        128,
+    )
+    .await?;
+    stage_command(
+        &stage,
+        git(),
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            "100644",
+            oid(&blob)?,
+            "README.md",
+        ],
+        Stdio::null(),
+        128,
+    )
+    .await?;
+    let tree = stage_command(&stage, git(), &["write-tree"], Stdio::null(), 128).await?;
+    let identity = crate::commit_identity::load(&app.db, &repo.actor)
+        .await
+        .map_err(internal)?;
+    let email = identity.email();
+    let mut command = git();
+    command
+        .env("GIT_AUTHOR_NAME", &identity.name)
+        .env("GIT_AUTHOR_EMAIL", &email)
+        .env("GIT_COMMITTER_NAME", &identity.name)
+        .env("GIT_COMMITTER_EMAIL", &email);
+    let commit = stage_command(
+        &stage,
+        command,
+        &["commit-tree", oid(&tree)?],
+        input(b"Add README.md")?,
+        128,
+    )
+    .await?;
+    let new = oid(&commit)?;
+    let pack = stage_command(
+        &stage,
+        git(),
+        &["pack-objects", "--stdout", "--revs"],
+        input(format!("{new}\n").as_bytes())?,
+        LIST_LIMIT,
+    )
+    .await?;
+    let update = Update {
+        full,
+        old: ZERO,
+        new,
+        pack: &pack,
+    };
+    receive_pack(app, repo, digest, update, Some(default), None).await?;
+    Ok(new.to_owned())
+}
+
 pub(in crate::v4) async fn create_branch(
     State(app): State<App>,
     headers: HeaderMap,
@@ -233,15 +332,40 @@ pub(in crate::v4) async fn create_branch(
 ) -> WebResult<Response> {
     let (project, repo, digest) = writable(&app, &headers, &id).await?;
     let full = new_name(&repo, "refs/heads/", &data.branch).await?;
-    let oid = source_commit(&repo, &data.source).await?;
+    match tree::resolve(&repo, Some(&data.source)).await {
+        Ok(oid) => {
+            let response = created_branch(&repo, &project, data.branch, &oid).await?;
+            publish(&app, &repo, digest, &full, ZERO, &oid).await?;
+            Ok(response)
+        }
+        Err(WebError(StatusCode::NOT_FOUND, _))
+            if data.source == project.default_branch
+                && data.branch != data.source
+                && repo
+                    .read(&["for-each-ref", "--count=1", "--format=%(refname)"], 8192)
+                    .await?
+                    .is_empty() =>
+        {
+            let default = new_name(&repo, "refs/heads/", &data.source).await?;
+            let oid = initial_branches(&app, &repo, digest, &default, &full).await?;
+            created_branch(&repo, &project, data.branch, &oid).await
+        }
+        Err(err) => Err(source_error(err)),
+    }
+}
+
+async fn created_branch(
+    repo: &Repo,
+    project: &Project,
+    name: String,
+    oid: &str,
+) -> WebResult<Response> {
     let item = Reference {
-        name: data.branch,
-        oid: oid.clone(),
+        name,
+        oid: oid.to_owned(),
         kind: "commit".into(),
     };
-    let mut response =
-        json::response(&branch_values(&repo, &project, vec![item]).await?.remove(0))?;
-    publish(&app, &repo, digest, &full, ZERO, &oid).await?;
+    let mut response = json::response(&branch_values(repo, project, vec![item]).await?.remove(0))?;
     *response.status_mut() = StatusCode::CREATED;
     Ok(response)
 }

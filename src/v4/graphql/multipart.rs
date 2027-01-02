@@ -1,13 +1,13 @@
-//! Keep JSON requests on the existing query budget. Multipart operations use
+//! Keep JSON and form requests on the same query budget. Multipart operations use
 //! the same schema and authorization path, with a separate bounded file budget.
 use crate::{
     App,
-    access::{WebError, WebResult, authenticated_v4},
+    access::{WebError, WebResult, authenticated_v4, v4_header_token},
     v4::bad_request,
 };
 use async_graphql::{BatchRequest, InputValueError, InputValueResult, Scalar, ScalarType, Value};
 use axum::{
-    Json,
+    Form, Json,
     body::{Body, Bytes, to_bytes},
     extract::{FromRequest, Multipart, Request},
     http::{StatusCode, header},
@@ -21,6 +21,14 @@ pub(super) const BODY_LIMIT: usize = 16 * 1024 * 1024;
 pub(super) const MAX_FILES: usize = 10;
 
 pub(super) struct Payload(pub(super) BatchRequest);
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct QueryForm {
+    query: String,
+    operation_name: Option<String>,
+    variables: Option<String>,
+}
 
 pub(super) struct File {
     pub(super) name: String,
@@ -61,12 +69,28 @@ impl FromRequest<App> for Payload {
             let bytes = to_bytes(body, DOCUMENT_LIMIT)
                 .await
                 .map_err(|_| StatusCode::PAYLOAD_TOO_LARGE.into_response())?;
-            let Json(query) = Json::<BatchRequest>::from_request(
-                Request::from_parts(parts, Body::from(bytes)),
-                app,
-            )
-            .await
-            .map_err(IntoResponse::into_response)?;
+            let request = Request::from_parts(parts, Body::from(bytes));
+            if crate::v4::input::is_form(&request) {
+                if v4_header_token(request.headers())
+                    .map_err(IntoResponse::into_response)?
+                    .is_none()
+                {
+                    return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response());
+                }
+                let Form(fields) = Form::<QueryForm>::from_request(request, app)
+                    .await
+                    .map_err(|_| bad_request("Invalid GraphQL form").into_response())?;
+                let mut query = async_graphql::Request::new(fields.query);
+                query.operation_name = fields.operation_name;
+                if let Some(variables) = fields.variables {
+                    query.variables = serde_json::from_str(&variables)
+                        .map_err(|_| bad_request("Invalid GraphQL variables").into_response())?;
+                }
+                return Ok(Self(BatchRequest::Single(query)));
+            }
+            let Json(query) = Json::<BatchRequest>::from_request(request, app)
+                .await
+                .map_err(IntoResponse::into_response)?;
             return Ok(Self(query));
         }
         authenticated_v4(&app.db, request.headers())

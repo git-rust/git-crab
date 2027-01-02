@@ -45,6 +45,41 @@ fn fixture_with_db(
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn commit_create_action_without_content_writes_an_empty_file() {
+    fixture(|base, scope, _, owner, other| {
+        let commits = format!("{scope}/repository/commits");
+        let commit = |actor: &NamedTempFile, action: &str, path: &str, content: Option<&str>| {
+            let mut form = url::form_urlencoded::Serializer::new(String::new());
+            form.append_pair("branch", "main")
+                .append_pair("commit_message", "Add new file")
+                .append_pair("actions[][action]", action)
+                .append_pair("actions[][file_path]", path);
+            if let Some(text) = content {
+                form.append_pair("actions[][content]", text);
+            }
+            let header = format!("@{}", actor.path().display());
+            super::request(base, &commits, &["-H", &header, "--data", &form.finish()]).0
+        };
+        let read = |name: &str| {
+            let file = format!("{scope}/repository/files/{name}?ref=main");
+            api(base, &file, owner, "GET", None, 200)
+        };
+        assert_eq!(commit(owner, "create", "filled", Some("one\n")), 201);
+        assert_eq!(read("filled")["content"], "b25lCg==");
+        assert_eq!(commit(other, "create", "empty", None), 404);
+        assert_eq!(commit(owner, "create", "empty", None), 201);
+        let empty = read("empty");
+        assert_eq!(empty["size"], 0);
+        assert_eq!(empty["content"], "");
+        assert_eq!(commit(owner, "create", "empty", None), 400);
+        assert_eq!(read("empty")["blob_id"], empty["blob_id"]);
+        assert_eq!(commit(owner, "update", "filled", None), 400);
+        assert_eq!(read("filled")["content"], "b25lCg==");
+    });
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn merge_request_detail_includes_legacy_and_detailed_merge_status() {
     fixture(|base, scope, _, owner, other| {
         let post = |path: &str, data: Value| api(base, path, owner, "POST", Some(data), 201);

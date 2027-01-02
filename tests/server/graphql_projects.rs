@@ -955,6 +955,111 @@ fn tag_mutations_validate_skip_and_use_the_repository_write_policy() {
 
 #[test]
 #[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn project_ci_update_accepts_qa_form_and_query_token() -> anyhow::Result<()> {
+    use super::{Api, GitAccount};
+    let root = tempfile::tempdir()?;
+    let db = Postgres::start(root.path());
+    let (_app, base) = serve(db.forge(), root.path());
+    let account = |name: &str| -> anyhow::Result<_> {
+        let bytes = checked(db.forge().args(["create-user", name]));
+        let token = std::str::from_utf8(&bytes)?.trim();
+        let path = root.path().join(format!("{name}.token"));
+        std::fs::write(&path, token)?;
+        Ok((
+            GitAccount::with_token(root.path(), &base, name, token),
+            format!("private_token@{}", path.display()),
+        ))
+    };
+    let (owner, owner_query) = account("ciowner")?;
+    let (_, outsider_query) = account("cipeer")?;
+    let api = Api::new(&base, &owner);
+    let project = api.post(
+        "/api/v4/projects",
+        json!({"name":"pipelines","visibility":"private","initialize_with_readme":true}),
+    );
+    let path = format!("/api/v4/projects/{}", project["id"]);
+    let read = || api.get(&path)["ci_skip_branch_pipelines_for_mrs"].clone();
+    assert_eq!(read(), false);
+
+    let update = |auth: &str, enabled: bool| -> serde_json::Result<Value> {
+        let form = format!(
+            r#"query=mutation {{
+                projectCiCdSettingsUpdate(input: {{
+                    fullPath: "ciowner/pipelines"
+                    skipBranchPipelinesForMrs: {enabled}
+                }}) {{ ciCdSettings {{ skipBranchPipelinesForMrs }} errors }}
+            }}"#
+        );
+        let (status, body) = request(
+            &base,
+            "/api/graphql",
+            &["--url-query", auth, "--data-urlencode", &form],
+        );
+        assert_eq!(status, 200);
+        serde_json::from_str(&body)
+    };
+    for enabled in [true, true, false] {
+        let response = update(&owner_query, enabled)?;
+        assert!(response.get("errors").is_none());
+        let payload = &response["data"]["projectCiCdSettingsUpdate"];
+        assert_eq!(payload["errors"], json!([]));
+        assert_eq!(
+            payload["ciCdSettings"]["skipBranchPipelinesForMrs"],
+            enabled
+        );
+        assert_eq!(read(), enabled);
+        let denied = update(&outsider_query, !enabled)?;
+        assert!(denied["errors"].as_array().is_some_and(|e| !e.is_empty()));
+        assert_eq!(read(), enabled);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
+fn graphql_form_selects_the_named_operation_and_limits_the_document() -> anyhow::Result<()> {
+    use super::{Api, GitAccount};
+    let root = tempfile::tempdir()?;
+    let db = Postgres::start(root.path());
+    let (_app, base) = serve(db.forge(), root.path());
+    let owner = GitAccount::create(&db, root.path(), &base, "formowner");
+    let api = Api::new(&base, &owner);
+    api.post(
+        "/api/v4/projects",
+        json!({"name":"forms","visibility":"private"}),
+    );
+    let form = |variables: &str| {
+        request(
+            &base,
+            "/api/graphql",
+            &[
+                "-H",
+                &owner.private,
+                "--data-urlencode",
+                "query=query Other { __typename } query Read($path: ID!) { project(fullPath: $path) { name } }",
+                "--data-urlencode",
+                "operationName=Read",
+                "--data-urlencode",
+                variables,
+            ],
+        )
+    };
+    let (status, body) = form(r#"variables={"path":"formowner/forms"}"#);
+    assert_eq!(status, 200);
+    let result: Value = serde_json::from_str(&body)?;
+    assert_eq!(result["data"]["project"]["name"], "forms");
+    let anonymous = request(&base, "/api/graphql", &["--data", "query={__typename}"]);
+    assert_eq!(anonymous.0, 415);
+    assert_eq!(form("variables={").0, 400);
+    assert_eq!(form("query=duplicate").0, 400);
+    let large = root.path().join("large");
+    std::fs::write(&large, vec![b' '; 128 * 1024])?;
+    assert_eq!(form(&format!("variables@{}", large.display())).0, 413);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires local PostgreSQL executables, Git and curl"]
 fn project_ci_switches_persist_independently_of_shared_runners() {
     use super::deploy_keys::{api, auth_for};
     let root = tempfile::tempdir().expect("tempdir");
