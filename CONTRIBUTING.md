@@ -151,6 +151,6 @@ report=$(mktemp -d)
 python3 scripts/coverage.py "$report"
 ```
 
-The `rust-coverage` artifact contains the tested SHA, test counts, elapsed time, LCOV and Cobertura. The uploader sends Cobertura to GitHub Code Quality for pushes to `main` and same-repository PRs. Forks, Dependabot PRs and manual measurements keep their artifacts without a write token. GitHub needs a completed default-branch report for comparisons.
+The `rust-coverage` artifact contains the tested SHA, test counts, elapsed time, LCOV and Cobertura. Its `summary.md` records the server and `tools/ce` revisions and SHA-256 hashes of the instrumented `forge-server` and `forge-ce-web` binaries used for coverage. The uploader sends Cobertura to GitHub Code Quality for pushes to `main` and same-repository PRs. Forks, Dependabot PRs and manual measurements keep their artifacts without a write token. GitHub needs a completed default-branch report for comparisons.
 
 Line totals use unique production file and line pairs from the server and three adapters. The test binaries add hits without adding test-only lines. Continuous LLVM profiles preserve hits in servers stopped by the harness. The gateway test uses the instrumented binary and a local job archive fixture. The summary records hits for readiness, gateway startup, job routing and archive download. Missing hits, absent packages and failed tests stop collection. The paired CE crash replay, official Runner and browser exercises need separate fixtures.
