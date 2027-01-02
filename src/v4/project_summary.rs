@@ -469,7 +469,7 @@ pub(super) async fn page(
             row["package_registry_access_level"] = json!(meta.package_registry_level);
             if let Some(policy) = &meta.container_expiration_policy {
                 row["container_expiration_policy"] = policy.clone();
-            } else if app.registry_signer.is_some() {
+            } else {
                 row["container_expiration_policy"] =
                     super::registry_repositories::cleanup::default_policy(meta.created_at);
             }

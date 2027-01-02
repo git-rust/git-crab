@@ -1,3 +1,4 @@
+import hashlib
 import json
 import tempfile
 import tomllib
@@ -10,6 +11,74 @@ import coverage
 
 
 class CoverageTest(unittest.TestCase):
+    def test_summary_identifies_the_instrumented_executables(self):
+        server, compat = "a" * 40, "b" * 40
+        for prepare in (False, True):
+            with self.subTest(prepare=prepare), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder).resolve()
+                work = root / "work"
+                work.mkdir()
+                debug = (root if prepare else work) / "target/debug"
+                debug.mkdir(parents=True)
+                binaries = [debug / "forge-server", debug / "forge-ce-web"]
+                for binary in binaries:
+                    binary.write_bytes(binary.name.encode())
+                    binary.chmod(0o700)
+
+                def output(*args):
+                    return {
+                        ("git", "-C", root, "rev-parse", "--show-toplevel", "HEAD"): f"{root}\n{server}",
+                        ("git", "-C", root / "tools/ce", "rev-parse", "--show-toplevel", "HEAD"):
+                            f"{root}/tools/ce\n{compat}",
+                        ("git", "-C", root, "ls-tree", server, "--", "tools/ce"): f"160000 commit {compat}\ttools/ce",
+                    }.get(args, "fixture")
+
+                with (patch.dict(coverage.os.environ), patch.object(coverage, "ROOT", root),
+                      patch.object(coverage, "output_of", side_effect=output),
+                      patch.object(coverage, "objects", return_value=set(map(str, binaries))),
+                      patch.object(coverage, "run_tests", return_value="tests"),
+                      patch.object(coverage, "run_manual_bridge", return_value="bridge"),
+                      patch.object(coverage.subprocess, "run") as run, patch.object(coverage, "finish") as finish):
+                    run.return_value.returncode = 0
+                    coverage.measure(work, root, prepare)
+                    self.assertEqual(coverage.os.environ["FORGE_BIN"], str(binaries[0]))
+                    self.assertEqual(run.call_args.args[0][-1], binaries[1])
+                    if prepare:
+                        shard = work / "profiles/postgres-0"
+                        shard.mkdir()
+                        (shard / "passed").write_text("fixture\n")
+                        (shard / "test.profraw").write_bytes(b"test")
+                        coverage.merge_shards(work, root, 1)
+                    summary = finish.call_args.args[4]
+                    self.assertIn(f"- tools/ce revision `{compat}`", summary)
+                    self.assertIn(f"## Rust coverage for {server}", summary)
+                    self.assertNotIn(str(root), "\n".join(summary))
+                    for binary in binaries:
+                        digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+                        self.assertIn(f"- Instrumented `{binary.name}` SHA-256 `{digest}`", summary)
+
+    def test_revisions_require_the_pinned_submodule_checkout(self):
+        root = coverage.ROOT
+        server, compat = "a" * 40, "b" * 40
+        for top, pin in [(root, compat), (root / "tools/ce", server)]:
+            with self.subTest(top=top), patch.object(coverage, "output_of", side_effect=[
+                f"{root}\n{server}", f"{top}\n{compat}", f"160000 commit {pin}\ttools/ce",
+            ]):
+                with self.assertRaises(ValueError):
+                    coverage.coverage_revisions()
+
+    def test_binary_summary_requires_the_production_executable(self):
+        with tempfile.TemporaryDirectory() as folder:
+            binary = Path(folder) / "forge-server"
+            binary.write_bytes(b"server")
+            binary.chmod(0o700)
+            with self.assertRaises(ValueError):
+                coverage.binary_summary(binary, {str(binary.with_name("server-tests"))})
+            link = binary.with_name("forge-ce-web")
+            link.symlink_to(binary)
+            with self.assertRaises(ValueError):
+                coverage.binary_summary(link, {str(link)})
+
     def test_package_artifacts_use_the_owning_manifest(self):
         for name, manifest in coverage.PACKAGES.items():
             with self.subTest(package=name):

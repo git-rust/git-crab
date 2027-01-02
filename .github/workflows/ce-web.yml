@@ -9,6 +9,7 @@ on:
       - tools/ce
       - src/v4/web_repository/stock_job/**
       - qa/ce-web.compose.yaml
+      - qa/ce_lab.py
       - qa/test-ce-web.sh
 
 permissions:
@@ -21,11 +22,20 @@ concurrency:
 jobs:
   reference:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 70
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Check native QA startup without the CE gateway
+        run: |
+          test ! -e tools/ce/interop/ce-web
+          python3 -B - <<'PY'
+          from qa.ce_lab import disposable, require
+
+          with disposable() as env:
+              require(env["FORGE_TEST_CE_URL"] and env["QA_TOKEN"])
+          PY
       - name: Check out the pinned CE gateway
         run: git submodule update --init --depth 1 -- tools/ce
       - name: Check startup, restart and port conflict on GitLab CE 19.6.2

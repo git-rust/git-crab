@@ -64,6 +64,7 @@ jobs:
           bundler-cache: false
       - run: python3 -B -m unittest discover -s qa/gitlab_e2e -t .
       - run: ruby -c qa/gitlab_e2e/events.rb
+      - run: ruby qa/gitlab_e2e/test_events.rb
       - run: bash qa/test-prepare-gitlab-qa.sh
       - run: bash qa/test-prepare-gitlab-qa-browser.sh
       - run: env -i HOME="$HOME" PATH="$PATH" TMPDIR="$RUNNER_TEMP" LANG=C.UTF-8 python3 -B tests/compat/test_qa_report.py
