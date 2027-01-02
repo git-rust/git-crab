@@ -150,7 +150,13 @@ fn verifies_snapshots_offline_and_restores_identical_history_after_rejections() 
         assert_eq!(report["git_fsck"], json!(true));
         assert_eq!(report["version"], json!(1));
         assert_eq!(report["ssh_host_key"], json!(true));
-        assert!(report["database_schema"].as_i64().unwrap() >= 42);
+        let latest = gitcrab_schema::migrator()
+            .iter()
+            .filter(|m| m.migration_type.is_up_migration())
+            .map(|m| m.version)
+            .max();
+        assert!(latest.is_some_and(|version| version >= 404));
+        assert_eq!(report["database_schema"].as_i64(), latest);
         assert_eq!(report["pending_reviews"], json!(0));
         assert_eq!(state(&snapshot), before);
         // A readable snapshot can still contain a repository that was already damaged on disk.
