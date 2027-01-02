@@ -192,7 +192,8 @@ def run_shard(args, root, output, target, number, profile, cases, pulled):
     for index in range(1, 3 if args.retry_failed else 2):
         problems = []
         records = attempt(root, target, profile, cases, args, problems)
-        shard = dict(run=args.run, target=target, seed=args.seed, browser=args.browser, attempt=index, records=records)
+        shard = dict(run=args.run, target=target, seed=args.seed, browser=args.browser,
+                     shard=number, attempt=index, records=records)
         if problems:
             shard["problems"] = sorted(set(problems))
         with (output / f"result-{target}-{number}-{index}.json").open("x") as handle:
@@ -283,7 +284,8 @@ def main(argv=None):
         return run_shard(args, None if args.setup_failed else root, output, args.target,
                          args.shard, *shards[args.shard - 1], pulled)
     selected = [r["id"] for r in chosen]
-    options = dict(seed=args.seed, browser=args.browser, retry_failed=args.retry_failed, expected_run=args.run)
+    options = dict(seed=args.seed, browser=args.browser, retry_failed=args.retry_failed, expected_run=args.run,
+                   shard_by_id={row["id"]: number for number, (_, cases) in enumerate(shards, 1) for row in cases})
     if args.mode == "report":
         return report(rows, selected, targets, args.inputs, output, **options)
 
